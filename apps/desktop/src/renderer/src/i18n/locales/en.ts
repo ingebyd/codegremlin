@@ -24,6 +24,7 @@ import { polish081En } from "./polish081";
 import { polish109En } from "./polish109";
 import { polish113En } from "./polish113";
 import { polish117En } from "./polish117";
+import { rel129En } from "./rel129";
 import { talk120En } from "./talk120";
 import { talk121En } from "./talk121";
 import { talk122En } from "./talk122";
@@ -81,6 +82,7 @@ export const en: PluralFree<Dictionary> = {
   ...polish109En,
   ...polish113En,
   ...polish117En,
+  ...rel129En,
   ...talk120En,
   ...talk121En,
   ...talk122En,

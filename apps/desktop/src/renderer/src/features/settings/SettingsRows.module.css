@@ -226,3 +226,9 @@
   font-family: var(--font);
   font-size: 13px;
 }
+/* Buttons under a block's rows (REL-129: «Проверить обновления»). */
+.actions {
+  display: flex;
+  gap: 8px;
+  padding-top: 12px;
+}

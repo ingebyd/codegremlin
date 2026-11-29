@@ -146,3 +146,15 @@ test("language (POLISH-075): ru and en are kept, system and anything else mean a
   expect(a.load()).toEqual({ lastSessionId: "s1" });
   expect(PrefsFile.in(dir).load()).toEqual({ lastSessionId: "s1" });
 });
+
+test("«Проверять автоматически» (REL-129): on by default, only false is kept", async () => {
+  expect(sanitizePrefs({ autoUpdate: true })).toEqual({});
+  expect(sanitizePrefs({ autoUpdate: "no" })).toEqual({});
+  expect(sanitizePrefs({ autoUpdate: false })).toEqual({ autoUpdate: false });
+  dir = await mkdtemp(join(tmpdir(), "prefs-"));
+  const file = PrefsFile.in(dir);
+  file.save({ autoUpdate: false });
+  expect(PrefsFile.in(dir).load().autoUpdate).toBe(false);
+  file.save({ autoUpdate: true });
+  expect(PrefsFile.in(dir).load().autoUpdate).toBeUndefined();
+});

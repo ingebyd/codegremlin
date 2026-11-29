@@ -1,6 +1,6 @@
 # Unsigned macOS build (GUI-018, REL-127) that runs on a clean Mac: no repository, Bun or Node needed.
 # Apple Silicon (arm64) only: macOS 28 drops Rosetta, and an Intel component makes macOS warn that the
-# app needs an update. No signing, no notarization, no auto-update. The version comes from package.json.
+# app needs an update. No signing, no notarization; the app updates itself (src/main/updater.ts, REL-129). The version comes from package.json.
 appId: dev.codegremlin.app
 productName: Code Gremlin
 directories:

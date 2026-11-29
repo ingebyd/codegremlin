@@ -174,6 +174,12 @@ const ROW_CONTENT_10: Rect[] = rowContent().flatMap(([x, y, w, h]): Rect[] => {
 
 export const sidebarScreens: StandScreen[] = [
   {
+    id: "sidebar-update",
+    title: "Сайдбар: значок обновления у «Настройки» (нет в макете)",
+    task: "REL-129",
+    render: () => <Window sidebar={<Sidebar tree={<Tree />} update={{ version: "0.3.0", onInstall: () => {} }} forceUpdateHover />} />,
+  },
+  {
     id: "sidebar-1",
     title: "Сайдбар и шапка чата (экран 1)",
     task: "GUI-012",

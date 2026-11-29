@@ -3,7 +3,7 @@
 // «Новая сессия» and «Настройки» show no key hints (⌘N, ⌘,): the user's decision 2026-11-20; the
 // shortcuts themselves still work (app/windowBehaviour.ts).
 import { useState, type ReactNode } from "react";
-import { FolderCode, MessageSquare, PanelLeft, Search, Settings, SquarePen } from "lucide-react";
+import { ArrowDown, FolderCode, MessageSquare, PanelLeft, Search, Settings, SquarePen } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { SHORTCUTS } from "@/app/shortcuts";
 import { DaemonDownRow } from "@/features/connection/DaemonBanner";
@@ -33,6 +33,10 @@ export interface SidebarProps {
   /** «Чат / Проекты» (POLISH-113): the switch in the title bar shows with `onMode`. */
   mode?: SidebarMode;
   onMode?(mode: SidebarMode): void;
+  /** A downloaded update (REL-129): the badge at the right of «Настройки»; a click installs it and restarts. */
+  update?: { version: string; onInstall(): void };
+  /** Stand only: the update badge as under the pointer, with its tooltip. */
+  forceUpdateHover?: boolean;
 }
 
 /** Title bar of the sidebar: room for the traffic lights, «sidebar» and «search». Also the settings menu's (CONN-039). */
@@ -92,7 +96,38 @@ export function ModeSwitch({ mode, onMode }: { mode: SidebarMode; onMode(mode: S
   );
 }
 
-export function Sidebar({ tree, footerExtra, onNewSession, onOpenSettings, onToggleSidebar, onSearch, overlay, forceToggleHover, offline, mode, onMode }: SidebarProps) {
+/**
+ * The update badge (REL-129, the user's decision): a circle in the accent colour with an arrow down at the right
+ * of the «Настройки» row, as in Claude Code in our colours. Hover and keyboard focus show «Обновить до X.Y.Z и
+ * перезапустить» above it; a click installs at once, without a question.
+ */
+export function UpdateBadge({ version, onInstall, forceHover }: { version: string; onInstall(): void; forceHover?: boolean }) {
+  const { t } = useTranslation();
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const label = t("updates.badge", { version });
+  return (
+    <>
+      <button
+        type="button"
+        className={s.updateBadge}
+        aria-label={label}
+        data-update-badge=""
+        data-force-state={forceHover ? "hover" : undefined}
+        onClick={onInstall}
+        onPointerEnter={() => setHover(true)}
+        onPointerLeave={() => setHover(false)}
+        onFocus={() => setFocus(true)}
+        onBlur={() => setFocus(false)}
+      >
+        <Icon icon={ArrowDown} size={12} />
+      </button>
+      {(hover || focus || forceHover) && <Tooltip className={s.updateTip}>{label}</Tooltip>}
+    </>
+  );
+}
+
+export function Sidebar({ tree, footerExtra, onNewSession, onOpenSettings, onToggleSidebar, onSearch, overlay, forceToggleHover, offline, mode, onMode, update, forceUpdateHover }: SidebarProps) {
   const { t } = useTranslation();
   const [toggleHover, setToggleHover] = useState(false);
   const showTip = overlay && (toggleHover || forceToggleHover);
@@ -117,10 +152,13 @@ export function Sidebar({ tree, footerExtra, onNewSession, onOpenSettings, onTog
       <div className={s.footer} data-stroke="line" data-edge="top">
         {offline && <DaemonDownRow />}
         {footerExtra}
-        <button type="button" className={s.footerItem} onClick={onOpenSettings}>
-          <Icon icon={Settings} size={16} />
-          <span className={s.footerLabel}>{t("sidebar.settings")}</span>
-        </button>
+        <div className={s.settingsRow}>
+          <button type="button" className={s.footerItem} onClick={onOpenSettings}>
+            <Icon icon={Settings} size={16} />
+            <span className={s.footerLabel}>{t("sidebar.settings")}</span>
+          </button>
+          {update && <UpdateBadge version={update.version} onInstall={update.onInstall} forceHover={forceUpdateHover} />}
+        </div>
       </div>
       {showTip && (
         <Tooltip className={s.pinTip} shortcut={SHORTCUTS.toggleSidebar}>

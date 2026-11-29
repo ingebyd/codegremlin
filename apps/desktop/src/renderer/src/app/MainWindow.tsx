@@ -18,6 +18,7 @@ import { Transcript } from "@/features/transcript";
 import { ConnectedChatHeader, ConnectedSidebar, SessionPopovers, SidebarEdge } from "@/features/sidebar/connected";
 import { Sidebar } from "@/features/sidebar/Sidebar";
 import { useSidebarStore } from "@/features/sidebar/sidebarStore";
+import { useUpdateBadge } from "@/features/updates/updateStore";
 import { isChatSession } from "@/features/sidebar/chatMode";
 import { WindowLayer } from "@/features/sidebar/WindowLayer";
 import { ConnectedSettings, ConnectedSettingsSidebar, useSettingsBehaviour } from "@/features/settings/connected";
@@ -37,10 +38,12 @@ import s from "./MainWindow.module.css";
 export function MainWindow({ failure }: { failure?: Extract<DaemonStatus, { state: "failed" }> }) {
   const { t } = useTranslation();
   const busy = useDaemonStatusStore((x) => x.busy);
+  // A downloaded update installs from here too: it may be what fixes a daemon that does not start (REL-129).
+  const update = useUpdateBadge();
   const banner = failure && <DaemonBanner meta={failure.code} busy={busy} onRetry={() => void loadDaemonStatus()} />;
   return (
     <AppShell
-      sidebar={<Sidebar offline={!!failure} />}
+      sidebar={<Sidebar offline={!!failure} update={update} />}
       chat={<ChatCard header={<ChatTitle>{t("chat.newSessionTitle")}</ChatTitle>} banner={banner} offline={!!failure} />}
     />
   );

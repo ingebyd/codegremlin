@@ -8,13 +8,14 @@ import { panelActions } from "@/features/right-panel/panelStore";
 import { defaultsActions } from "@/features/settings/defaults/defaultsStore";
 import { themeActions } from "@/features/settings/themeStore";
 import { useSidebarStore } from "@/features/sidebar/sidebarStore";
+import { updateActions } from "@/features/updates/updateStore";
 import { languageActions } from "@/i18n/languageStore";
 import type { UiPrefs } from "../../../shared/api";
 import { loadDaemonStatus, useDaemonStatus } from "./daemonStatus";
 import { ConnectedMainWindow, MainWindow } from "./MainWindow";
 import { useOpenSessionStore } from "./openSession";
 
-/** Puts the remembered window state (last open session, project order and collapsed projects, sidebar mode, right panel, drafts, language, theme) into the stores. */
+/** Puts the remembered window state (last open session, project order and collapsed projects, sidebar mode, right panel, drafts, language, theme, automatic update checks) into the stores. */
 function applyPrefs(prefs: UiPrefs) {
   if (prefs.lastSessionId) useOpenSessionStore.setState({ openSessionId: prefs.lastSessionId });
   if (prefs.projectOrder) useSidebarStore.setState({ projectOrder: prefs.projectOrder });
@@ -25,6 +26,7 @@ function applyPrefs(prefs: UiPrefs) {
   defaultsActions.load(prefs.defaults);
   languageActions.load(prefs.language);
   themeActions.load(prefs.theme);
+  updateActions.loadAuto(prefs.autoUpdate);
 }
 
 export function AppRoot() {
@@ -34,6 +36,7 @@ export function AppRoot() {
     let live = true;
     let stopSaving: (() => void) | undefined;
     void loadDaemonStatus();
+    const stopUpdates = updateActions.follow();
     void (window.agent?.prefs.load() ?? Promise.resolve({}))
       .then((p) => {
         if (!live) return;
@@ -47,6 +50,7 @@ export function AppRoot() {
     return () => {
       live = false;
       stopSaving?.();
+      stopUpdates();
     };
   }, []);
   if (!prefsLoaded) return <MainWindow />;

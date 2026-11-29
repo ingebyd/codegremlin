@@ -3,8 +3,8 @@
 import { createRequire } from "node:module";
 import { isAbsolute, join } from "node:path";
 import { DaemonClient } from "@code-gremlin/client";
-import { app, BrowserWindow, ipcMain, nativeTheme, shell, systemPreferences, type IpcMainEvent } from "electron";
-import { IPC, type DaemonStatus } from "../shared/api";
+import { app, BrowserWindow, ipcMain, nativeTheme, net, shell, systemPreferences, type IpcMainEvent } from "electron";
+import { IPC, type DaemonStatus, type UpdateInstallResult, type UpdateState } from "../shared/api";
 import { resolveLanguage } from "../shared/language";
 import dockIcon from "./assets/code-gremlin-icon.png?asset";
 import { DaemonController, daemonLaunch } from "./daemon";
@@ -16,6 +16,7 @@ import { SessionWatcher } from "./sessionWatcher";
 import { registerTerminalHandlers } from "./terminalIpc";
 import { TerminalManager, terminalEnv, userShell } from "./terminals";
 import { applyTheme } from "./theme";
+import { bundleOf, cleanupLeftovers, GITHUB_API, UPDATE_API_ENV, Updater } from "./updater";
 import { createMainWindow, isAppUrl } from "./window";
 
 /** electron-vite sets this in dev: the renderer comes from the Vite server. */
@@ -118,6 +119,8 @@ ipcMain.on(IPC.prefsSave, (event, patch: unknown) => {
   }
   // A new «Тема» applies at once, even if the file could not be written.
   if (patch && typeof patch === "object" && "theme" in patch) applyTheme(nativeTheme, prefs.load().theme);
+  // «Проверять автоматически» (REL-129) applies at once too.
+  if (patch && typeof patch === "object" && "autoUpdate" in patch) updater?.setAuto(prefs.load().autoUpdate !== false);
 });
 
 // «Системный» (POLISH-075): the page asks for the system's languages on every load, from the same source
@@ -166,14 +169,58 @@ const terminals = new TerminalManager({
 });
 registerTerminalHandlers(terminals, fromAppPage);
 
+// The app's own updates (REL-129): only in the packaged app; a dev run checks nothing. The release server is
+// GitHub's API unless the process was started with UPDATE_API_ENV (the live check's local server).
+const updateBundle = app.isPackaged ? bundleOf(process.execPath) : null;
+const updater = app.isPackaged
+  ? new Updater({
+      currentVersion: app.getVersion(),
+      arch: process.arch,
+      cacheDir: join(userData, "updates"),
+      bundlePath: updateBundle,
+      apiBase: process.env[UPDATE_API_ENV] || GITHUB_API,
+      fetch: (url, init) => net.fetch(url, init),
+      log: (line) => console.log(`[update] ${line}`),
+    })
+  : null;
+updater?.onState((state) => {
+  for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.updateChanged, state);
+});
+const updateState = (): UpdateState => updater?.state ?? { state: "disabled" };
+ipcMain.handle(IPC.updateState, (event) => {
+  if (!fromAppPage(event)) throw new Error("updates are for the app window only");
+  return updateState();
+});
+ipcMain.handle(IPC.updateCheck, (event) => {
+  if (!fromAppPage(event)) throw new Error("updates are for the app window only");
+  return updater ? updater.check(true) : updateState();
+});
+ipcMain.handle(IPC.updateInstall, async (event, version: unknown): Promise<UpdateInstallResult> => {
+  if (!fromAppPage(event)) throw new Error("updates are for the app window only");
+  if (!updater) return { ok: false, code: "install_failed", detail: "updates are off in a dev run" };
+  const result = await updater.install(typeof version === "string" ? version : undefined);
+  if (!result.ok) return result;
+  // The new app is in place: quit the usual way (the windows save their drafts, `before-quit` stops the shells
+  // and the daemon of this one), then the new version starts.
+  console.log("[update] restarting into the new version");
+  app.relaunch();
+  app.quit();
+  return result;
+});
+
 let quitting = false;
+/** Main's own connection, the shells and the daemon this app started. */
+const shutdown = () => {
+  updater?.stop();
+  watcher?.stop();
+  return Promise.all([terminals.closeAll(), daemon.stop()]).then(() => undefined, () => undefined);
+};
 app.on("before-quit", (e) => {
   if (quitting) return;
   // Stop our daemon first; the app quits once it has exited.
   e.preventDefault();
   quitting = true;
-  watcher?.stop();
-  void Promise.all([terminals.closeAll(), daemon.stop()]).finally(() => app.quit());
+  void shutdown().finally(() => app.quit());
 });
 
 app.on("window-all-closed", () => {
@@ -196,6 +243,12 @@ void app.whenReady().then(() => {
     if (status.state === "failed") console.error(`daemon: ${status.code}${status.detail ? ` (${status.detail})` : ""}`);
   });
   createMainWindow(rendererUrl);
+  if (updater) {
+    // The old app an update put aside, removed now that the new one runs.
+    void updater.pruneInstalled();
+    if (updateBundle) void cleanupLeftovers(updateBundle).then((gone) => gone.forEach((p) => console.log(`[update] removed ${p}`)));
+    updater.setAuto(prefs.load().autoUpdate !== false);
+  }
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow(rendererUrl);
   });

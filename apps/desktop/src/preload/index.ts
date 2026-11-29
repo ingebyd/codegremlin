@@ -1,6 +1,6 @@
 // Preload (sandboxed, contextIsolation on, nodeIntegration off): exposes only `window.agent`.
 import { contextBridge, ipcRenderer } from "electron";
-import { APP_VERSION_ARG, HOME_DIR_ARG, IPC, type AgentApi, type DaemonStatus, type TerminalOpenResult, type UiPrefs } from "../shared/api";
+import { APP_VERSION_ARG, HOME_DIR_ARG, IPC, type AgentApi, type DaemonStatus, type TerminalOpenResult, type UiPrefs, type UpdateInstallResult, type UpdateState } from "../shared/api";
 import { isLanguageChoice, type LanguageChoice } from "../shared/language";
 import { languageFeed } from "./languageFeed";
 
@@ -69,6 +69,18 @@ const api: AgentApi = {
       };
       ipcRenderer.on(IPC.terminalExit, handler);
       return () => ipcRenderer.removeListener(IPC.terminalExit, handler);
+    },
+  },
+  updates: {
+    state: () => ipcRenderer.invoke(IPC.updateState) as Promise<UpdateState>,
+    check: () => ipcRenderer.invoke(IPC.updateCheck) as Promise<UpdateState>,
+    install: (version) => ipcRenderer.invoke(IPC.updateInstall, version) as Promise<UpdateInstallResult>,
+    onState: (listener) => {
+      const handler = (_e: unknown, state: unknown) => {
+        if (state && typeof state === "object" && typeof (state as { state?: unknown }).state === "string") listener(state as UpdateState);
+      };
+      ipcRenderer.on(IPC.updateChanged, handler);
+      return () => ipcRenderer.removeListener(IPC.updateChanged, handler);
     },
   },
 };

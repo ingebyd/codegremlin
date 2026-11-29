@@ -121,6 +121,44 @@
   text-align: left;
   cursor: default;
 }
+/* «Настройки» and the update badge at its right (REL-129). */
+.settingsRow {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+/* The badge: an 18 circle in the accent, an arrow down in accent-ink, 7 from the row's right edge. */
+.updateBadge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  cursor: default;
+}
+.updateBadge:hover,
+.updateBadge[data-force-state="hover"] {
+  background: var(--accent-hover);
+}
+.updateBadge:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 1px;
+}
+.updateTip {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 2;
+  white-space: nowrap;
+}
 .footerLabel {
   flex: 1;
   min-width: 0;

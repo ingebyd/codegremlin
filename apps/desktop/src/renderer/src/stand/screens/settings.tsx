@@ -137,6 +137,22 @@ export const settingsScreens: StandScreen[] = [
     ),
   },
   {
+    id: "settings-updates",
+    title: "Настройки: общие, обновление скачано (нет в макете)",
+    task: "REL-129",
+    render: () => (
+      <SettingsWindow section="general">
+        <GeneralSection
+          version="0.2.0"
+          language="system"
+          systemLanguage="ru"
+          onLanguage={() => {}}
+          updates={{ update: { state: "ready", version: "0.3.0" }, auto: true, onAuto: () => {}, onCheck: () => {}, onInstall: () => {} }}
+        />
+      </SettingsWindow>
+    ),
+  },
+  {
     id: "settings-notifications",
     title: "Настройки: уведомления (нет в макете)",
     task: "CONN-039",

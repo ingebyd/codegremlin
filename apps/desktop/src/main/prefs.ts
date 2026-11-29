@@ -1,5 +1,5 @@
 // Window state the app remembers between launches (GUI-012): the last open session, the order of
-// projects in the sidebar and the collapsed ones (POLISH-081), the sidebar mode (POLISH-113), the UI language (POLISH-075), the theme (POLISH-116). Kept in Electron's userData, not in the daemon (docs/prd/gui.md, Decisions).
+// projects in the sidebar and the collapsed ones (POLISH-081), the sidebar mode (POLISH-113), the UI language (POLISH-075), the theme (POLISH-116), automatic update checks (REL-129). Kept in Electron's userData, not in the daemon (docs/prd/gui.md, Decisions).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isLanguageChoice } from "../shared/language";
@@ -51,6 +51,8 @@ export function sanitizePrefs(raw: unknown): UiPrefs {
   if (r.sidebarMode === "chat") out.sidebarMode = "chat";
   // `system` is the default: not written (POLISH-116).
   if (isThemeChoice(r.theme) && r.theme !== "system") out.theme = r.theme;
+  // On is the default: only `false` is written (REL-129).
+  if (r.autoUpdate === false) out.autoUpdate = false;
   return out;
 }
 
@@ -127,7 +129,7 @@ export class PrefsFile {
   save(patch: unknown): void {
     const p = patch && typeof patch === "object" ? (patch as Record<string, unknown>) : {};
     const next: Record<string, unknown> = { ...this.load() };
-    for (const key of ["lastSessionId", "projectOrder", "collapsedProjects", "rightPanel", "drafts", "defaults", "language", "sidebarMode", "theme"] as const) if (key in p) next[key] = p[key];
+    for (const key of ["lastSessionId", "projectOrder", "collapsedProjects", "rightPanel", "drafts", "defaults", "language", "sidebarMode", "theme", "autoUpdate"] as const) if (key in p) next[key] = p[key];
     this.prefs = sanitizePrefs(next);
     mkdirSync(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.tmp`;

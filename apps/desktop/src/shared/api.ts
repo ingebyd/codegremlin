@@ -56,6 +56,8 @@ export interface UiPrefs {
   sidebarMode?: SidebarMode;
   /** «Тема» (POLISH-116): absent is `system`, the theme of macOS. */
   theme?: ThemeChoice;
+  /** «Проверять автоматически» of «Обновления» (REL-129): absent is on; only `false` is written. */
+  autoUpdate?: boolean;
 }
 
 /** What the sidebar lists (POLISH-113): chat sessions, or projects with their sessions. */
@@ -140,6 +142,67 @@ export interface AgentApi {
   onNotificationClick(listener: (sessionId: string) => void): () => void;
   /** The user's shells of the «Терминал» tab (PANEL-094): see `TerminalApi`. */
   terminal: TerminalApi;
+  /** The app's own updates (REL-129): see `UpdatesApi`. */
+  updates: UpdatesApi;
+}
+
+/** Why there is no update to install: codes, the renderer writes the text (REL-129). */
+export type UpdateErrorCode =
+  /** The release list or a file of the release could not be fetched (no network, a server error). */
+  | "network"
+  /** GitHub's API limit for this address is used up. */
+  | "rate_limited"
+  /** A newer release has no archive for this Mac (`code-gremlin-X.Y.Z-mac-arm64.zip`). */
+  | "no_archive"
+  /** The release has no `SHA256SUMS`, or it does not list the archive. */
+  | "no_checksums"
+  /** The downloaded archive does not match its SHA-256 in `SHA256SUMS`. */
+  | "checksum_mismatch"
+  /** The archive does not unpack to one `Code Gremlin.app` of this app. */
+  | "bad_archive"
+  /** The app in the archive has another version than its release. */
+  | "version_mismatch"
+  /** The app runs from a disk image (`.dmg`): it cannot be replaced there. */
+  | "dmg"
+  /** macOS runs the app from a read-only copy (App Translocation): it was opened where it was downloaded. */
+  | "translocated"
+  /** The app's folder cannot be written by this user. */
+  | "not_writable"
+  /** A local file error while downloading or unpacking (a full disk, no rights to the cache). */
+  | "storage"
+  /** Replacing the app failed; the old version stays as it was. */
+  | "install_failed";
+
+/**
+ * The updater's state (REL-129). `disabled`: a dev run, nothing is checked. `idle`: nothing to do;
+ * `latest` is the newest release seen at the last check (`checkedAt`, ms).
+ */
+export type UpdateState =
+  | { state: "disabled" }
+  | { state: "idle"; checkedAt?: number; latest?: string }
+  | { state: "checking" }
+  | { state: "downloading"; version: string; received: number; total: number }
+  | { state: "ready"; version: string }
+  | { state: "installing"; version: string }
+  | { state: "error"; code: UpdateErrorCode; detail?: string; version?: string };
+
+export type UpdateInstallResult = { ok: true } | { ok: false; code: UpdateErrorCode; detail?: string };
+
+/**
+ * The app's updates (REL-129): main checks the releases of the public repository, downloads and checks
+ * the archive of a newer version in the background; `install` replaces the app and restarts it.
+ */
+export interface UpdatesApi {
+  state(): Promise<UpdateState>;
+  /** «Проверить обновления»: checks now; a failure shows as `error`, not silently as on a timer. */
+  check(): Promise<UpdateState>;
+  /**
+   * Installs the downloaded update `version` (the one the badge or the settings showed) and restarts the app;
+   * resolves only when it could not, also when another version was downloaded meanwhile.
+   */
+  install(version: string): Promise<UpdateInstallResult>;
+  /** Every change of the state. Returns the unsubscribe. */
+  onState(listener: (state: UpdateState) => void): () => void;
 }
 
 /** Why a shell did not open: codes, the renderer writes the text. */
@@ -206,6 +269,11 @@ export const IPC = {
   /** Main to the window that owns the shell: `(id, data)` and `(id, exitCode)`. */
   terminalData: "terminal:data",
   terminalExit: "terminal:exit",
+  updateState: "update:state",
+  updateCheck: "update:check",
+  updateInstall: "update:install",
+  /** Main to the windows: the new `UpdateState`. */
+  updateChanged: "update:changed",
 } as const;
 
 /** Command-line switch that hands the home folder to the sandboxed preload. */

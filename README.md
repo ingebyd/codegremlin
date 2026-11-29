@@ -24,7 +24,7 @@ over its API.
 
 ## Requirements
 
-- macOS.
+- macOS on Apple Silicon (arm64).
 - A model server or a cloud key, one of:
   - llama.app or [LM Studio](https://lmstudio.ai) running locally (or another
     OpenAI compatible server such as Ollama or llama-server);
@@ -44,6 +44,12 @@ over its API.
 
 4. Start the app, add a connection to your model server (or a cloud key) in the settings, pick a
    model and a project folder, and write a task.
+
+From version 0.2.0 the app updates itself: it checks the releases of this repository at launch and
+every 6 hours (Settings, General, Updates), downloads a newer version in the background and checks
+it against the release's `SHA256SUMS`. When it is ready, a badge at the right of Settings in the
+sidebar installs it and restarts the app. The app must run from a folder you can write to, such as
+Applications, not from the disk image.
 
 The data folder is `~/.code-gremlin` (override with `GREMLIN_HOME`): connections, settings and
 sessions. API keys are kept in `~/.code-gremlin/secrets.json` with mode 0600, not encrypted.
