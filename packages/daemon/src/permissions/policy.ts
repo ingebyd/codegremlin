@@ -49,9 +49,11 @@ export type Decision =
  * list; `propose_chip` (CHAT-099) only shows a card, the user starts the chip;
  * `turn_summary` (CHAT-100) only shows the turn's summary. Code Mode (MCP-050):
  * `script` itself only runs code in the sandbox (each call it makes is checked like a direct call), and
- * `mcp_search` / `mcp_describe` only read the session's MCP tool list.
+ * `mcp_search` / `mcp_describe` only read the session's MCP tool list. `memory_read` / `memory_write` (MEM-128) touch
+ * only the daemon's own memory files, which the user sees and edits; `chats_search` / `chat_read` (MEM-129) only read
+ * the user's own chats.
  */
-const ALWAYS_ALLOWED = new Set(["start_task", "message_task", "list_tasks", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe"]);
+const ALWAYS_ALLOWED = new Set(["start_task", "message_task", "list_tasks", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read"]);
 const FILE_EDIT_TOOLS = new Set(["write", "edit"]);
 
 export async function decide(call: CallContext, rules: PermissionRules, home: string = homedir()): Promise<Decision> {

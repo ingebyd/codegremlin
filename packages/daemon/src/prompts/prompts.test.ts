@@ -56,3 +56,40 @@ describe("notify_parent (TALK-122)", () => {
     expect(root).not.toContain("notify_parent");
   });
 });
+
+describe("memory (MEM-128)", () => {
+  test("code and chips: the tools, what to save and the digest, before the reply; none without memory", () => {
+    const build = systemPromptBuilder();
+    for (const isChip of [false, true]) {
+      const on = build({ cwd: "/w", isChip, memory: "This project in projects.md: `/w` w" });
+      expect(on).toContain("`memory_read`, `memory_write`");
+      expect(on).toContain("# Memory");
+      expect(on).toContain("Pointers only");
+      expect(on).toContain("Never save secrets");
+      expect(on).toContain("This project in projects.md: `/w` w\n\n# Reply");
+      expect(on.indexOf("# Memory")).toBeGreaterThan(on.indexOf("# Rules"));
+      const off = build({ cwd: "/w", isChip });
+      expect(off).not.toContain("memory");
+      expect(off).not.toContain("{{");
+    }
+  });
+
+  test("chat: what to save about the owner and the digest; text from memory is not filled in", () => {
+    const build = systemPromptBuilder();
+    const on = build({ cwd: "", chat: true, memory: "## About the owner (owner.md)\n\n- likes {{cwd}} and $& and {{platform}}" });
+    expect(on).toContain("# Memory");
+    expect(on).toContain("Save to `owner` with `memory_write`");
+    expect(on).toContain("«Recent chats»");
+    expect(on).not.toContain("Pointers only");
+    expect(on).toContain("- likes {{cwd}} and $& and {{platform}}\n\n# Reply");
+    const off = build({ cwd: "", chat: true });
+    expect(off).not.toContain("memory");
+    expect(off).not.toContain("{{");
+  });
+
+  test("Code Mode keeps the memory section", () => {
+    const on = systemPromptBuilder()({ cwd: "/w", codeMode: true, memory: "digest" });
+    expect(on).toContain("# MCP tools and scripts");
+    expect(on).toContain("digest\n\n# Reply");
+  });
+});

@@ -13,6 +13,7 @@ import { ConnectedAutoRules } from "./autoRules/connected";
 import { ConnectedProfiles } from "./profiles/connected";
 import { ConnectedMcp } from "./mcp/connected";
 import { ConnectedCompaction } from "./compaction/connected";
+import { ConnectedMemory } from "./memory/connected";
 import { ConnectedConnectors } from "./connectors/connected";
 import { SettingsCard } from "./SettingsCard";
 import { SettingsSidebar } from "./SettingsSidebar";
@@ -65,6 +66,8 @@ export function ConnectedSettings() {
         <ConnectedConnectors />
       ) : section === "compaction" ? (
         <ConnectedCompaction />
+      ) : section === "memory" ? (
+        <ConnectedMemory />
       ) : (
         <NotificationsSection />
       )}

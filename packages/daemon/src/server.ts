@@ -1,6 +1,10 @@
 import { selectCompactionMethod } from "./compaction/jev.ts";
 import { OpenRouter } from "./compaction/openrouter.ts";
 import { CompactionSettingsStore } from "./compaction/settings.ts";
+import { canEmbed, settingsEmbedder } from "./memory/embeddings.ts";
+import { MemorySettingsStore } from "./memory/settings.ts";
+import { resolve } from "node:path";
+import { MEMORY_FILES, MEMORY_LIMITS, normalizeMemory, type MemoryFile, type MemoryStore } from "./memory/store.ts";
 import type { ServerWebSocket } from "bun";
 import { getModels } from "@mariozechner/pi-ai";
 import { ConnectionRegistry } from "./connection-registry.ts";
@@ -20,7 +24,7 @@ import { OAUTH_CALLBACK_PATH } from "./mcp/oauth.ts";
 import { sessionFolder } from "./mcp/tools.ts";
 import { McpRegistry } from "./mcp/registry.ts";
 import { Connectors, type ConnectorSpec } from "./mcp/connectors.ts";
-import { PROTOCOL_VERSION, type ClientMessage, type ConnectionInput, type McpServerInput, type ModelInfo, type ModelProfile, type ModelProfileDefaults, type ModelProfileInput, type ServerMessage } from "./protocol.ts";
+import { PROTOCOL_VERSION, type ClientMessage, type ConnectionInput, type McpServerInput, type MemoryFileState, type ModelInfo, type ModelProfile, type ModelProfileDefaults, type ModelProfileInput, type ServerMessage } from "./protocol.ts";
 import type { SessionManager } from "./sessions.ts";
 
 export interface DaemonServerOptions {
@@ -74,6 +78,11 @@ export interface DaemonServerOptions {
    * method choice to its own store and this.
    */
   openRouter?: OpenRouter;
+  /**
+   * Memory settings (MEM-129): the embedding model of the manager's chat index. Default: in memory only, none set;
+   * the server then wires the index's embedder to it and to `connections`.
+   */
+  memorySettings?: MemorySettingsStore;
   /** For `connections.test` (tests shorten the timeout). */
   testOptions?: TestOptions;
   /** How often the model server is polled while a client is connected. Default 5 s. */
@@ -179,6 +188,17 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     manager.setCompactionThreshold(() => compaction.settings().threshold);
     manager.setCompactionMethod(selectCompactionMethod(() => compaction.settings().method, openRouter));
   }
+  const memorySettings =
+    opts.memorySettings ??
+    new MemorySettingsStore(undefined, (id) => {
+      const c = registry.get(id);
+      return c !== undefined && canEmbed(c);
+    });
+  if (!opts.memorySettings) manager.chatIndex?.setEmbedder(settingsEmbedder(() => memorySettings.settings(), registry));
+  const memoryMessage = (reqId?: string): ServerMessage => {
+    const index = manager.chatIndex?.stats();
+    return { t: "memorySettings", ...(reqId !== undefined ? { reqId } : {}), settings: memorySettings.settings(), ...(index ? { index } : {}) };
+  };
 
   const modelsMessage = (state: ModelsProbe): ServerMessage => ({
     t: "models",
@@ -508,6 +528,11 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     // The threshold is part of every session's context fill (PANEL-090).
     if (!closing) manager.remeasureContext();
   });
+  const unsubscribeMemory = memorySettings.subscribe(() => {
+    // Another model: its vectors are made from now on, a waiting retry goes at once.
+    manager.chatIndex?.wake();
+    if (!closing) server.publish(TOPIC, JSON.stringify(memoryMessage()));
+  });
   const unsubscribeOpenRouter = openRouter.subscribe((hasKey) => {
     if (!closing) server.publish(TOPIC, JSON.stringify({ t: "openRouterKey", hasKey } satisfies ServerMessage));
   });
@@ -613,6 +638,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         profiles: profiles.all(),
         compactionSettings: compaction.settings(),
         openRouterKey: hasOpenRouterKey,
+        ...(manager.chatIndex ? { memorySettings: memorySettings.settings() } : {}),
         modelLoads: autoloader.states(),
       });
       ws.subscribe(TOPIC);
@@ -1137,6 +1163,31 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         return;
       }
       // The OpenRouter key (COMPACT-058): its value is never sent back, only whether there is one.
+      case "memory.settings": {
+        const r = requireReqId(msg.reqId);
+        const changes = msg.changes;
+        if (changes === undefined || changes === null) {
+          send(ws, memoryMessage(r));
+          return;
+        }
+        if (typeof changes !== "object" || Array.isArray(changes)) throw new DaemonError("memory_settings_invalid", { field: "changes" });
+        detach(ws, r, async () => {
+          await memorySettings.set(changes);
+          send(ws, memoryMessage(r));
+        });
+        return;
+      }
+      case "memory.reindex": {
+        const r = requireReqId(msg.reqId);
+        manager.reindexChats();
+        send(ws, memoryMessage(r));
+        return;
+      }
+      case "memory.file": {
+        const r = requireReqId(msg.reqId);
+        send(ws, { t: "memoryFile", reqId: r, memory: memoryFileCommand(manager.memoryStore, msg) });
+        return;
+      }
       case "openrouter.key": {
         const r = requireReqId(msg.reqId);
         detach(ws, r, async () => send(ws, { t: "openRouterKey", reqId: r, hasKey: await openRouter.hasKey() }));
@@ -1351,6 +1402,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       connectors.close();
       unsubscribeCompaction();
       unsubscribeOpenRouter();
+      unsubscribeMemory();
       mcp.setOAuthRedirectUrl(null);
       if (ownProfiles) profiles.close();
       if (ownMcp) await mcp.close();
@@ -1431,4 +1483,34 @@ function checkShown(shown: unknown): { base: string; branch: string | null } | u
   const v = shown as { base?: unknown; branch?: unknown } | null;
   if (!v || typeof v !== "object" || typeof v.base !== "string" || (v.branch !== null && typeof v.branch !== "string")) throw new DaemonError("invalid_message");
   return { base: v.base, branch: v.branch };
+}
+
+/**
+ * `memory.file` (protocol 28, MEM-130): reads a memory file, or with `content` replaces it whole; with `revision` only
+ * when the file is still that one. The answer is the file as it is after.
+ */
+export function memoryFileCommand(store: MemoryStore | undefined, msg: { file?: unknown; content?: unknown; revision?: unknown }): MemoryFileState {
+  if (!store) throw new DaemonError("memory_unavailable");
+  const file = msg.file as MemoryFile;
+  if (typeof msg.file !== "string" || !(MEMORY_FILES as readonly string[]).includes(file)) throw new DaemonError("memory_file_invalid", { field: "file" });
+  if (msg.content !== undefined && typeof msg.content !== "string") throw new DaemonError("memory_file_invalid", { field: "content" });
+  if (msg.revision !== undefined && typeof msg.revision !== "string") throw new DaemonError("memory_file_invalid", { field: "revision" });
+  const failed = (err: unknown): never => {
+    if (err instanceof DaemonError) throw err;
+    throw new DaemonError("memory_file_failed", { file }, err instanceof Error ? err.message : String(err));
+  };
+  try {
+    if (msg.content !== undefined) {
+      const next = normalizeMemory(msg.content);
+      const limit = MEMORY_LIMITS[file];
+      if (next.length > limit) throw new DaemonError("memory_file_too_long", { file, limit, length: next.length });
+      // A write over a newer file (the model wrote a line meanwhile) would lose it: the user reads it again.
+      if (msg.revision !== undefined && store.readWithRevision(file).revision !== msg.revision) throw new DaemonError("memory_file_conflict", { file });
+      store.write(file, next);
+    }
+    const now = store.readWithRevision(file);
+    return { file, text: now.text, revision: now.revision, limit: MEMORY_LIMITS[file], dir: resolve(store.dir) };
+  } catch (err) {
+    return failed(err);
+  }
 }

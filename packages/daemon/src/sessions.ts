@@ -115,6 +115,8 @@ import type {
   PlanStep,
   ChipProposal,
   TurnSummary,
+  MemoryWrite,
+  ChatHit,
   QueueReason,
   ServerMessage,
   SessionChanges,
@@ -144,6 +146,11 @@ import { CHAPTER_CHECK_MAX_TOKENS, CHAPTER_CHECK_TIMEOUT_MS, chapterCheckContext
 import { createPlanTool, UPDATE_PLAN_TOOL, type PlanHost } from "./tools/plan.ts";
 import { createProposeChipTool, PROPOSE_CHIP_TOOL, type ChipProposalHost } from "./tools/propose-chip.ts";
 import { createTurnSummaryTool, TURN_SUMMARY_TOOL } from "./tools/turn-summary.ts";
+import { createMemoryTools, MEMORY_WRITE_TOOL } from "./tools/memory.ts";
+import { chatDigest, codeDigest } from "./memory/digest.ts";
+import type { MemoryStore } from "./memory/store.ts";
+import type { ChatIndex, IndexedChat } from "./memory/chat-index.ts";
+import { CHAT_READ_TOOL, CHATS_SEARCH_TOOL, createChatReadTool, createChatsSearchTool } from "./tools/chats.ts";
 import { snapshotTree, turnChanges } from "./turn-changes.ts";
 import { modelChangeMessage, modelRefOf, restoreModelChanges, sameModel, type ModelChangeRecord } from "./model-change.ts";
 import {
@@ -262,7 +269,19 @@ export interface SessionManagerOptions {
    * System prompt of a session, or a builder that gets the session's working folder, whether the
    * session is a chip (chips have no chip tools) and its model's edit mode (`write`: no `edit` tool).
    */
-  systemPrompt?: string | ((ctx: { cwd: string; isChip: boolean; editMode: EditMode; codeMode?: boolean; scratch?: boolean; chat?: boolean }) => string);
+  systemPrompt?: string | ((ctx: { cwd: string; isChip: boolean; editMode: EditMode; codeMode?: boolean; scratch?: boolean; chat?: boolean; memory?: string; search?: boolean }) => string);
+  /**
+   * The agent's memory (MEM-128): every session gets `memory_read` and `memory_write`, its system prompt the memory
+   * digest (taken again at the start of each turn), and a project session's folder its line in `projects.md`.
+   * Absent: no memory.
+   */
+  memory?: MemoryStore;
+  /**
+   * The search index of past chats (MEM-129): chat sessions get `chats_search` and `chat_read`; a chat is indexed
+   * after each turn, removed from it with the chat, and the index is brought in line with the chats at `restore`.
+   * Owned by the caller (closed by it). Absent: no search.
+   */
+  chatIndex?: ChatIndex;
   /** Root sessions get `start_task`, `message_task`, `list_tasks` (SPEC 5.2). Default true. */
   taskTools?: boolean;
   /** Root sessions get `ask_user` (CHAT-097). Default true. */
@@ -416,6 +435,8 @@ interface LiveSession {
   preparing?: AgentMessage[];
   /** Prompts waiting for a run slot. */
   pending: AgentMessage[];
+  /** The memory digest of the system prompt (MEM-128), as of the current turn's start; absent without memory. */
+  memory?: string;
   /**
    * Messages handed to the running agent (follow-ups, steering) that have not entered its transcript
    * yet. Saved with the record, so a restart keeps them (a chip's report included); a stopped run puts
@@ -735,6 +756,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   /** `start_task` calls still making their chip's worktree, per parent: they count toward the limit. */
   private readonly startingTasks = new Map<string, number>();
   private closed = false;
+  /** `restore` is bringing records back (MEM-128): chats take their memory digest at its end. */
+  private restoring = false;
   /** Allowlist, denylist and project rules of the permission modes (SPEC 7). */
   readonly permissions: PermissionRules;
   /** Runs back from a permission wait, waiting for a slot of their connection, oldest first. */
@@ -983,6 +1006,15 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       createdAt: now,
       updatedAt: now,
     };
+    // The project's line in `projects.md` (MEM-128): the daemon adds it at the first session in the folder; the
+    // model writes what the project is and where to look. Chips share their parent's project.
+    if (this.opts.memory && !parent && !folderless(meta)) {
+      try {
+        this.opts.memory.ensureProject(meta.repoRoot);
+      } catch (err) {
+        console.warn(`[memory] cannot add the project ${meta.repoRoot}:`, err instanceof Error ? err.message : err);
+      }
+    }
     const s = this.attach(meta, []);
     onCreated?.(id);
     this.emit({ t: "session", session: { ...meta } });
@@ -1440,6 +1472,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     if (next !== s.meta.title) {
       s.meta.title = next;
       this.emit({ t: "session", session: { ...s.meta } });
+      if (s.meta.chat) this.indexOp(() => this.opts.chatIndex?.setTitle(id, next));
     }
     // Saved even when unchanged: retrying after a failed save must reach the disk.
     const saveError = await this.persist(s);
@@ -1566,6 +1599,15 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         // through a link put in its place (that would stop another folder's servers).
         if (dir === this.scratchFolderOf(id) && state !== "other") this.opts.onWorktreeRemoved?.(dir);
       }
+      // A deleted chat leaves the search at once, its pieces and vectors (MEM-129): before the record goes, so a
+      // delete the index refused fails and can be tried again.
+      if (s.meta.chat && this.opts.chatIndex) {
+        try {
+          this.opts.chatIndex.remove(id);
+        } catch (err) {
+          throw new DaemonError("delete_failed", { id }, `the chat index: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       if (store) {
         try {
           await this.storeOp(id, () => store.delete(id));
@@ -1628,6 +1670,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     const store = this.opts.store;
     if (!store) return [];
     const restored: SessionMeta[] = [];
+    this.restoring = true;
     /** «Всегда» rules of sessions without a folder saved under their old folder (`GREMLIN_HOME` moved): old to new. */
     const moved: [string, string][] = [];
     for (const record of await store.load()) {
@@ -1766,6 +1809,15 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     // One the parent's save missed never reached it, and its messages stay plain.
     const askingParents = new Set([...this.sessions.values()].flatMap((c) => (c.parentOwes?.length && c.meta.parentId ? [c.meta.parentId] : [])));
     for (const id of askingParents) for (const m of this.sessions.get(id)?.agent.state.messages ?? []) this.questionSeen(m);
+    // A chat's digest lists the other chats (MEM-128): taken once all of them are back (`attach` skipped it meanwhile).
+    this.restoring = false;
+    if (this.opts.memory) for (const s of this.sessions.values()) if (!this.turnUnderWay(s)) this.refreshMemory(s);
+    // The chat index follows the chats there are (MEM-129): ones deleted while the daemon was down go, changed ones
+    // are indexed again.
+    this.indexOp(() => {
+      const r = this.opts.chatIndex?.sync(this.indexedChats());
+      if (r && (r.removed > 0 || r.indexed > 0)) console.log(`[chat-index] ${r.indexed} chat(s) indexed, ${r.removed} removed`);
+    });
     return restored;
   }
 
@@ -3435,6 +3487,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       tokens: fill.tokens,
       window,
       threshold: this.threshold(),
+      ...(s.memory ? { memory: s.memory } : {}),
     });
   }
 
@@ -3782,11 +3835,26 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     if (!isChip && !folderless(meta) && this.opts.chipProposalTool !== false) tools.push(createProposeChipTool(this, meta.id));
     // Every session ends its turns with a summary, chips too: it shows in their own transcript (CHAT-100).
     if (this.opts.turnSummaryTool !== false) tools.push(createTurnSummaryTool());
+    // Memory (MEM-128): in every session, chips and chats included.
+    // A session in a project may replace its own line of `projects.md` (MEM-129); chips share their parent's project.
+    if (this.opts.memory) tools.push(...createMemoryTools(this.opts.memory, meta.chat || meta.scratch ? undefined : meta.repoRoot || undefined));
+    // Past chats (MEM-129): only a chat searches them, never the current one.
+    const chatIndex = this.opts.chatIndex;
+    if (meta.chat && chatIndex) {
+      const host = { chatIndex, chatOf: (id: string) => this.chatOf(id) };
+      tools.push(createChatsSearchTool(host, meta.id), createChatReadTool(host, meta.id));
+    }
+    const model = this.modelFactory(meta.model.modelId, meta.model.connectionId);
+    // While records come back the other chats are not all there: `restore` takes a chat's digest at its end.
+    const memory = this.restoring && meta.chat ? undefined : this.memoryDigest(meta, model.contextWindow);
     const stream = this.opts.streamFn ?? streamSimple;
     const agent = new Agent({
       initialState: {
-        systemPrompt: typeof prompt === "function" ? prompt({ cwd: meta.cwd, isChip, editMode: "edit", ...placeOf(meta) }) : (prompt ?? ""),
-        model: this.modelFactory(meta.model.modelId, meta.model.connectionId),
+        systemPrompt:
+          typeof prompt === "function"
+            ? prompt({ cwd: meta.cwd, isChip, editMode: "edit", ...placeOf(meta), ...(memory !== undefined ? { memory } : {}), ...(meta.chat && chatIndex ? { search: true } : {}) })
+            : (prompt ?? ""),
+        model,
         tools,
         messages,
       },
@@ -3894,6 +3962,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       truncations,
       cuts: new WeakMap(),
       compactWaiters: [],
+      ...(memory !== undefined ? { memory } : {}),
     };
     s.unsubscribe = agent.subscribe((event) => this.onAgentEvent(s, event));
     this.sessions.set(meta.id, s);
@@ -4299,7 +4368,11 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
           prepared = false;
         }
       }
-      if (prepared) await s.agent.prompt(batch);
+      if (prepared) {
+        // A turn that goes on after an outage keeps the prompt it had (`carry`): only a new turn takes memory again.
+        if (carry === undefined) this.refreshMemory(s);
+        await s.agent.prompt(batch);
+      }
       for (;;) {
         if (!prepared) break;
         // Before any follow-up: a dead server would only fail it too. The slot stays taken while the
@@ -4400,6 +4473,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     s.savingOutcome = outcome;
     s.outcomeOnDisk = undefined;
     const saveError = await this.persist(s, outcome);
+    // The chat's new messages go into the search (MEM-129).
+    if (s.meta.chat && !s.deleted && !s.deleting) this.indexOp(() => this.opts.chatIndex?.update(this.indexedChat(s)));
     // A status change while saving (a queued prompt, an abort) supersedes this outcome.
     const current = outcome !== undefined && s.savingOutcome === outcome;
     if (current) s.savingOutcome = undefined;
@@ -4783,9 +4858,83 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         editMode: s.editMode,
         codeMode: !!code,
         ...placeOf(s.meta),
+        ...(s.memory !== undefined ? { memory: s.memory } : {}),
+        ...(s.meta.chat && this.opts.chatIndex ? { search: true } : {}),
       });
     }
     this.measureContext(s);
+  }
+
+  /**
+   * The memory digest of a session (MEM-128): a chat's `owner.md` and latest other chats, a code session's (and a
+   * chip's) project line and owner's short part. Undefined without memory.
+   */
+  private memoryDigest(meta: SessionMeta, contextWindow: number): string | undefined {
+    const store = this.opts.memory;
+    if (!store) return undefined;
+    const owner = store.readOrEmpty("owner.md");
+    if (meta.chat) {
+      const chats = [...this.sessions.values()]
+        .filter((o) => o.meta.chat && o.meta.id !== meta.id && !o.deleting && !o.deleted)
+        .map((o) => ({ title: o.meta.title, at: o.meta.updatedAt, ...(o.meta.chapters ? { chapters: o.meta.chapters } : {}) }));
+      return chatDigest({ owner, chats, window: contextWindow > 0 ? contextWindow : DEFAULT_CONTEXT_WINDOW });
+    }
+    return codeDigest({ owner, projects: store.readOrEmpty("projects.md"), project: meta.scratch ? "" : meta.repoRoot });
+  }
+
+  /**
+   * The memory digest taken again at the start of a turn (MEM-128): what `memory_write` saved shows from the turn
+   * after it. Within a turn the prompt stays as it was (follow-ups included).
+   */
+  /** A chat that is there (MEM-129): not a code session, not being deleted. */
+  private chatOf(id: string): { title: string; messages: readonly AgentMessage[]; updatedAt: number } | undefined {
+    const s = this.sessions.get(id);
+    if (!s || !s.meta.chat || s.deleting || s.deleted) return undefined;
+    return { title: s.meta.title, messages: s.agent.state.messages, updatedAt: s.meta.updatedAt };
+  }
+
+  private indexedChat(s: LiveSession): IndexedChat {
+    return { id: s.meta.id, title: s.meta.title, updatedAt: s.meta.updatedAt, messages: s.agent.state.messages };
+  }
+
+  /** Every chat that is there, for the index. */
+  private indexedChats(): IndexedChat[] {
+    return [...this.sessions.values()].filter((s) => s.meta.chat && !s.deleting && !s.deleted).map((s) => this.indexedChat(s));
+  }
+
+  /** A change of the chat index: its failure is only logged (the search is a help, never a turn's failure). */
+  private indexOp(op: () => void): void {
+    if (!this.opts.chatIndex) return;
+    try {
+      op();
+    } catch (err) {
+      console.warn("[chat-index] update failed:", err instanceof Error ? err.message : err);
+    }
+  }
+
+  /** Makes the chat index again from the chats (`memory.reindex`, MEM-129); vectors follow in the background. */
+  reindexChats(): void {
+    // The user's own command: a failure reaches them (the background updates only log theirs).
+    this.opts.chatIndex?.clear();
+    this.opts.chatIndex?.sync(this.indexedChats());
+  }
+
+  /** The chat index, when the daemon has one (MEM-129). */
+  get chatIndex(): ChatIndex | undefined {
+    return this.opts.chatIndex;
+  }
+
+  /** The memory files, when the daemon has them (MEM-128; the settings read and edit them, MEM-130). */
+  get memoryStore(): MemoryStore | undefined {
+    return this.opts.memory;
+  }
+
+  private refreshMemory(s: LiveSession): void {
+    if (s.deleted) return;
+    const next = this.memoryDigest(s.meta, s.agent.state.model.contextWindow);
+    if (next === undefined || next === s.memory) return;
+    s.memory = next;
+    this.applyTools(s);
   }
 
   /**
@@ -5651,6 +5800,13 @@ export function toChatMessage(m: AgentMessage, llmUrl = ""): ChatMessage | null 
       if (typeof proposalId === "string" && proposalId) msg.chipProposal = proposalId;
       const summary = m.toolName === TURN_SUMMARY_TOOL && !m.isError ? summaryOf(m.details) : undefined;
       if (summary) msg.summary = summary;
+      const memory = m.toolName === MEMORY_WRITE_TOOL && !m.isError ? memoryWriteOf(m.details) : undefined;
+      if (memory) msg.memory = memory;
+      // Past chats (MEM-129): the pieces found and the chat read, for the GUI's compact view.
+      const hits = m.toolName === CHATS_SEARCH_TOOL && !m.isError ? chatHitsOf(m.details) : undefined;
+      if (hits) msg.chatHits = hits;
+      const read = m.toolName === CHAT_READ_TOOL && !m.isError ? chatReadOf(m.details) : undefined;
+      if (read) msg.chatRead = read;
       // An MCP tool's details name its server and tool (`McpToolDetails`).
       const ref = m.toolName.startsWith("mcp__") ? mcpRefOf(m.details) : undefined;
       if (ref) msg.mcp = ref;
@@ -5788,6 +5944,35 @@ export function turnChangesOf(x: unknown): TurnChanges | undefined {
   }
   if (files.length === 0) return undefined;
   return { files, added: files.reduce((k, f) => k + f.added, 0), deleted: files.reduce((k, f) => k + f.deleted, 0) };
+}
+
+/** The pieces a `chats_search` result found (MEM-129), when its details have them. */
+export function chatHitsOf(details: unknown): ChatHit[] | undefined {
+  const x = (details as { chatHits?: unknown } | null | undefined)?.chatHits;
+  if (!Array.isArray(x)) return undefined;
+  const out: ChatHit[] = [];
+  for (const h of x as Record<string, unknown>[]) {
+    if (!h || typeof h !== "object") continue;
+    if (typeof h.chatId !== "string" || typeof h.title !== "string" || typeof h.at !== "number" || typeof h.message !== "number" || typeof h.text !== "string") continue;
+    if (h.role !== "user" && h.role !== "assistant") continue;
+    out.push({ chatId: h.chatId, title: h.title, at: h.at, message: h.message, role: h.role, text: h.text });
+  }
+  return out;
+}
+
+/** The chat a `chat_read` result read (MEM-129), when its details name it. */
+export function chatReadOf(details: unknown): { chatId: string; title: string } | undefined {
+  const x = (details as { chatRead?: unknown } | null | undefined)?.chatRead as Record<string, unknown> | undefined;
+  if (!x || typeof x !== "object" || typeof x.chatId !== "string" || typeof x.title !== "string") return undefined;
+  return { chatId: x.chatId, title: x.title };
+}
+
+/** What a `memory_write` result saved (MEM-128), when its details have it. */
+export function memoryWriteOf(details: unknown): MemoryWrite | undefined {
+  const x = (details as { memory?: unknown } | null | undefined)?.memory as Record<string, unknown> | undefined;
+  if (!x || typeof x !== "object" || (x.file !== "owner.md" && x.file !== "projects.md")) return undefined;
+  if ((x.mode !== "append" && x.mode !== "replace" && x.mode !== "project") || typeof x.text !== "string") return undefined;
+  return { file: x.file, mode: x.mode, text: x.text };
 }
 
 /** The summary in a `turn_summary` result's details (CHAT-100), when it is one. */

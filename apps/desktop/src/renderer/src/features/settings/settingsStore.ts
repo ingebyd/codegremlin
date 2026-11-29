@@ -2,7 +2,7 @@
 // settings keeps the open session (app/openSession.ts): «Назад к сессиям» and esc return to it.
 import { create } from "zustand";
 
-export const SETTINGS_SECTIONS = ["general", "connections", "profiles", "autoRules", "mcp", "connectors", "compaction", "notifications"] as const;
+export const SETTINGS_SECTIONS = ["general", "connections", "profiles", "autoRules", "mcp", "connectors", "compaction", "memory", "notifications"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 /** The model «Профили моделей» shows (CONN-040); without `modelId` the connection's first one. */

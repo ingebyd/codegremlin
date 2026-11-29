@@ -30,6 +30,12 @@ import type {
   ChipProposal,
   ChipProposalStatus,
   TurnSummary,
+  MemoryWrite,
+  ChatHit,
+  MemoryIndexState,
+  MemoryFileName,
+  MemoryFileState,
+  MemorySettings,
   ModelInfo,
   ModelLoadState,
   ModelProfile,
@@ -122,6 +128,12 @@ export type {
   ChipProposal,
   ChipProposalStatus,
   TurnSummary,
+  MemoryWrite,
+  ChatHit,
+  MemoryIndexState,
+  MemoryFileName,
+  MemoryFileState,
+  MemorySettings,
   QuestionOutcome,
   QuestionRequest,
   QueueReason,
@@ -382,6 +394,12 @@ export interface ToolCallState {
   chipProposal?: string;
   /** A `turn_summary` call (CHAT-100): the summary as the daemon checked it, from its result (`ChatMessage.summary`). */
   summary?: TurnSummary;
+  /** A `memory_write` call (MEM-128, protocol 26): what it saved, from its result (`ChatMessage.memory`). */
+  memory?: MemoryWrite;
+  /** A `chats_search` call (MEM-129, protocol 27): the pieces found, from its result (`ChatMessage.chatHits`). */
+  chatHits?: ChatHit[];
+  /** A `chat_read` call (MEM-129, protocol 27): the chat it read, from its result (`ChatMessage.chatRead`). */
+  chatRead?: { chatId: string; title: string };
   /**
    * A `script` call (Code Mode, MCP-050): the calls it made, in order. Live from `toolStart`/`toolEnd` while
    * it runs, then from its result (`ChatMessage.calls`), also after a reload. Absent when it made none.
@@ -490,6 +508,9 @@ export type CommandName =
   | "connectors.disconnect"
   | "compact"
   | "compaction.settings"
+  | "memory.settings"
+  | "memory.reindex"
+  | "memory.file"
   | "openrouter.key"
   | "openrouter.key.set"
   | "openrouter.key.delete"
@@ -619,7 +640,17 @@ export interface ClientState {
   connectors: ConnectorsState;
   /** Context compaction (M6). A compaction under way is `SessionMeta.compacting`; a done one is in the transcript. */
   compaction: CompactionState;
+  /** Memory settings and the chat index (MEM-129). */
+  memory: MemoryState;
   errors: readonly ErrorEntry[];
+}
+
+/** Memory settings and the chat index (MEM-129). */
+export interface MemoryState {
+  /** From `init`, `memorySettings()` and every change; null until then, or with a daemon before protocol 27. */
+  settings: MemorySettings | null;
+  /** The index's state as of the last `memorySettings()` / `reindexMemory()` answer (or change); null until then. */
+  index: MemoryIndexState | null;
 }
 
 /** Context compaction (M6). */

@@ -25,6 +25,8 @@ export interface ContextUsageInput {
   threshold: number;
   /** Fill at which the automatic compaction runs, tokens, when not the threshold's (less: room for the reply). */
   autoCompactAt?: number;
+  /** The memory digest inside `systemPrompt` (MEM-128): its part of the prompt's tokens is `memory`. */
+  memory?: string;
 }
 
 /** The parts of the used tokens, in the order clients draw them. */
@@ -48,13 +50,18 @@ export function contextUsage(input: ContextUsageInput): ContextUsage {
   // The buffer is what the threshold keeps back; what the used tokens took of it is no longer there.
   const buffer = Math.max(0, Math.min(window - autoCompactAt, window - used));
   const categories = Object.fromEntries(USED.map((k, i) => [k, parts[i]!])) as Omit<ContextCategories, "buffer" | "free">;
-  return {
+  const out: ContextUsage = {
     window,
     tokens: used,
     threshold: input.threshold,
     autoCompactAt,
     categories: { ...categories, buffer, free: Math.max(0, window - used - buffer) },
   };
+  // The digest's part of the system prompt's share, in the same scale (MEM-128).
+  if (input.memory && estimates.systemPrompt > 0) {
+    out.memory = Math.min(categories.systemPrompt, Math.round((categories.systemPrompt * Math.ceil(estimateText(input.memory))) / estimates.systemPrompt));
+  }
+  return out;
 }
 
 /**
@@ -77,5 +84,6 @@ export function share(weights: readonly number[], total: number): number[] {
 export function sameContextUsage(a: ContextUsage | undefined, b: ContextUsage | undefined): boolean {
   if (!a || !b) return a === b;
   if (a.window !== b.window || a.tokens !== b.tokens || a.threshold !== b.threshold || a.autoCompactAt !== b.autoCompactAt) return false;
+  if (a.memory !== b.memory) return false;
   return (Object.keys(a.categories) as (keyof ContextCategories)[]).every((k) => a.categories[k] === b.categories[k]);
 }

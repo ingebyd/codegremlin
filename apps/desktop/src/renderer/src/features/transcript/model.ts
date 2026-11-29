@@ -26,6 +26,8 @@ import {
   type TurnStats,
   type TurnSummary,
   type TurnChanges,
+  type ChatHit,
+  type MemoryWrite,
 } from "@code-gremlin/client";
 
 export type ToolStatus = "running" | "done" | "error";
@@ -206,6 +208,16 @@ export type TranscriptItem =
    * the whole card; else the collapsed line «План: N из M» that opens the card.
    */
   | { kind: "plan"; key: string; steps: readonly PlanStep[]; live: boolean }
+  /**
+   * A `memory_write` call that saved (MEM-130): the quiet line «Запомнил: …»; a click opens «Память» of the settings.
+   * A running or failed call stays a tool row.
+   */
+  | { kind: "memoryNote"; key: string; callId: string; memory: MemoryWrite }
+  /**
+   * A `chats_search` call with its result (`hits`, maybe none) or a `chat_read` call that read a chat (`read`)
+   * (MEM-130): the pieces found with their dates and chats' titles, compact; a click opens that chat.
+   */
+  | { kind: "chatFinds"; key: string; callId: string; query?: string; hits?: readonly ChatHit[]; read?: { chatId: string; title: string } }
   /** The context was compacted here (M6, COMPACT-059): the strip «Контекст сжат: было N, стало M, способ». */
   | { kind: "compaction"; key: string; info: CompactionInfo }
   /** The session's model changed here (POLISH-085): the thin bar «Модель: A → B». */
@@ -399,9 +411,31 @@ export const PROPOSE_CHIP = "propose_chip";
 /** Tool name of the end-of-turn summary tool (packages/daemon/src/tools/turn-summary.ts). */
 export const TURN_SUMMARY = "turn_summary";
 
+/** Tool names of the memory (packages/daemon/src/tools/memory.ts, chats.ts; MEM-128, MEM-129). */
+export const MEMORY_WRITE = "memory_write";
+export const CHATS_SEARCH = "chats_search";
+export const CHAT_READ = "chat_read";
+
+/** The item of a memory call that has its result (MEM-130); null: a tool row (running, failed, an older daemon). */
+function memoryItem(key: string, state: ToolCallState): TranscriptItem | null {
+  // A result the model got cut (COMPACT-063) stays a tool row: it says so and has the whole result.
+  if (state.status !== "done" || state.truncated) return null;
+  if (state.name === MEMORY_WRITE && state.memory) return { kind: "memoryNote", key, callId: state.id, memory: state.memory };
+  if (state.name === CHATS_SEARCH && state.chatHits) {
+    const q = (state.args as { query?: unknown } | null | undefined)?.query;
+    // As the tool takes it (packages/daemon/src/tools/chats.ts: trimmed, at most 500 characters).
+    const query = typeof q === "string" ? q.trim().slice(0, 500) : "";
+    return { kind: "chatFinds", key, callId: state.id, hits: state.chatHits, ...(query ? { query } : {}) };
+  }
+  if (state.name === CHAT_READ && state.chatRead) return { kind: "chatFinds", key, callId: state.id, read: state.chatRead };
+  return null;
+}
+
 /** The item of a tool call: a script's block, a question card, a plan update, a chip proposal, a summary, or a tool row. */
 function callItem(key: string, state: ToolCallState): TranscriptItem {
   if (state.name === SCRIPT) return scriptItem(key, state);
+  const memory = memoryItem(key, state);
+  if (memory) return memory;
   // A failed `turn_summary` (bad arguments, a stop) stays a row: it says why no summary is shown.
   if (state.name === TURN_SUMMARY && state.status !== "error") return { kind: "summaryCall", key, callId: state.id, ...(state.summary ? { summary: state.summary } : {}) };
   // A failed `update_plan` (bad arguments, a stop) stays a row: it says why the plan did not change.
@@ -509,7 +543,7 @@ const TURN_START: readonly TranscriptItem["kind"][] = ["user", "brief", "taskRep
 const RUN_END: readonly TranscriptItem["kind"][] = ["turnStats", "turnError", "stopped", "chipStopped"];
 
 /** What the agent did in a turn. */
-const AGENT_WORK: readonly TranscriptItem["kind"][] = ["text", "thinking", "tool", "script", "planUpdate", "summaryCall", "question", "chipProposal", "chips"];
+const AGENT_WORK: readonly TranscriptItem["kind"][] = ["text", "thinking", "tool", "script", "planUpdate", "summaryCall", "question", "chipProposal", "chips", "memoryNote", "chatFinds"];
 
 /** Items that close a turn after its last reply: the plan and the summary go before them (the plan before the summary). */
 const TURN_TAIL: readonly TranscriptItem["kind"][] = ["turnSummary", "turnChanges", "turnStats", "turnError", "stopped", "chipStopped", "openError", "taskReport", "taskQuestion", "taskNote", "compaction", "compacting", "compactionFailed", "modelChange"];
@@ -827,6 +861,8 @@ function sameItem(a: TranscriptItem, b: TranscriptItem): boolean {
     case "planUpdate":
     case "plan":
     case "chipProposal":
+    case "memoryNote":
+    case "chatFinds":
     case "summaryCall":
     case "turnSummary":
       return b.kind === a.kind && JSON.stringify(a) === JSON.stringify(b);

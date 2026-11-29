@@ -8,6 +8,9 @@ import type {
   CompactionInfo,
   ContextUsage,
   CompactionSettings,
+  MemorySettings,
+  MemoryFileName,
+  MemoryFileState,
   ConnectionInfo,
   ConnectionInput,
   ConnectionModels,
@@ -38,7 +41,7 @@ import type {
   ChipProposal,
 } from "@code-gremlin/daemon/src/protocol.ts";
 import { PROTOCOL_VERSION } from "@code-gremlin/daemon/src/protocol.ts";
-import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
+import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
 import type {
   BackoffOptions,
   DeleteOptions,
@@ -65,6 +68,7 @@ import type {
   NestedCallState,
   ToolCallState,
   TranscriptState,
+  MemoryState,
 } from "./types.ts";
 
 /** WebSocket close code the daemon uses after `auth_failed` (policy violation). */
@@ -231,6 +235,8 @@ type Pending =
   | { kind: "mcp.settings"; seq: number; resolve: (r: McpToolSettings) => void; reject: (e: CommandError) => void }
   | { kind: "compact"; seq: number; resolve: (r: CompactionInfo) => void; reject: (e: CommandError) => void }
   | { kind: "compaction.settings"; seq: number; resolve: (r: CompactionSettings) => void; reject: (e: CommandError) => void }
+  | { kind: "memory.settings" | "memory.reindex"; seq: number; resolve: (r: MemoryState) => void; reject: (e: CommandError) => void }
+  | { kind: "memory.file"; seq: number; resolve: (r: MemoryFileState) => void; reject: (e: CommandError) => void }
   | { kind: "openrouter.key" | "openrouter.key.set" | "openrouter.key.delete"; seq: number; resolve: (hasKey: boolean) => void; reject: (e: CommandError) => void }
   | { kind: "openrouter.key.test"; seq: number; resolve: (r: OpenRouterKeyTest) => void; reject: (e: CommandError) => void }
   /** The changes view (PANEL-093): `changes` and `changes.revert` are answered by `changes`. */
@@ -257,9 +263,10 @@ const EMPTY_STATE: ClientState = {
   mcp: { loaded: false, servers: [], status: {}, settings: null, logins: {} },
   connectors: { loaded: false, list: [] },
   compaction: { settings: null, failed: {}, openRouterKey: null },
+  memory: { settings: null, index: null },
 };
 
-export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload };
+export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles };
 
 /** Key of a model of a connection in `ClientState.modelLoads` (CONN-120). */
 export function modelLoadKey(connectionId: string, modelId: string): string {
@@ -822,6 +829,19 @@ export class DaemonClient {
         if (p?.kind === "compaction.settings") p.resolve(settings);
         return;
       }
+      case "memorySettings": {
+        const memory: MemoryState = { settings: msg.settings, index: msg.index ?? this.state.memory.index };
+        this.update({ memory });
+        if (msg.reqId === undefined) return;
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "memory.settings" || p?.kind === "memory.reindex") p.resolve(memory);
+        return;
+      }
+      case "memoryFile": {
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "memory.file") p.resolve(msg.memory);
+        return;
+      }
       case "openRouterKey": {
         this.update({ compaction: { ...this.state.compaction, openRouterKey: msg.hasKey } });
         if (msg.reqId === undefined) return;
@@ -927,6 +947,9 @@ export class DaemonClient {
       // A daemon from before M6 sends no compaction settings.
       // A daemon from before COMPACT-058 says nothing of an OpenRouter key.
       compaction: { settings: msg.compactionSettings ? withMethod(msg.compactionSettings) : null, failed: {}, openRouterKey: typeof msg.openRouterKey === "boolean" ? msg.openRouterKey : null },
+      // A daemon before protocol 27 (or one without the chat index) sends no memory settings; the index's state comes
+      // with `memorySettings()`.
+      memory: { settings: msg.memorySettings ?? null, index: null },
     });
     // The global MCP servers (a daemon from before M5 refuses: the list stays not loaded).
     this.listMcpServers().catch(() => {});
@@ -1265,6 +1288,9 @@ export class DaemonClient {
       case "connectors.disconnect":
       case "compact":
       case "compaction.settings":
+      case "memory.settings":
+      case "memory.reindex":
+      case "memory.file":
       case "openrouter.key":
       case "openrouter.key.set":
       case "openrouter.key.delete":
@@ -1863,6 +1889,58 @@ export class DaemonClient {
     });
   }
 
+  /**
+   * Reads the memory settings and the chat index's state, or with `changes` changes the settings (MEM-129). Also
+   * kept in `state.memory`. Fails with `memory_settings_invalid` (params.field) or `config_write_failed`; a daemon
+   * before protocol 27 with `unsupported_by_daemon` (nothing sent).
+   */
+  memorySettings(changes?: Partial<MemorySettings>): Promise<MemoryState> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsMemorySearch(this.state.protocol)) {
+        reject(new CommandError("memory.settings", { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const msg: ClientMessage = { t: "memory.settings", reqId: "", ...(changes !== undefined ? { changes } : {}) };
+      const sent = this.sendCommand(msg, (seq) => ({ kind: "memory.settings", seq, resolve, reject }));
+      if (sent === null) reject(new CommandError("memory.settings", { code: "not_connected" }));
+    });
+  }
+
+  /** Makes the chat index again from the chats (MEM-129); resolves with the state after it. */
+  reindexMemory(): Promise<MemoryState> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsMemorySearch(this.state.protocol)) {
+        reject(new CommandError("memory.reindex", { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const sent = this.sendCommand({ t: "memory.reindex", reqId: "" }, (seq) => ({ kind: "memory.reindex", seq, resolve, reject }));
+      if (sent === null) reject(new CommandError("memory.reindex", { code: "not_connected" }));
+    });
+  }
+
+  /**
+   * Reads a memory file (MEM-130), or with `content` replaces it whole; with `revision` (of the last read) only when
+   * the file did not change since (else `memory_file_conflict`). Resolves with the file as it is now. Other errors:
+   * `memory_file_too_long`, `memory_file_failed`, `memory_file_invalid`, `memory_unavailable`; a daemon before
+   * protocol 28 `unsupported_by_daemon` (nothing sent).
+   */
+  memoryFile(file: MemoryFileName, write?: { content: string; revision?: string }): Promise<MemoryFileState> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsMemoryFiles(this.state.protocol)) {
+        reject(new CommandError("memory.file", { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const msg: ClientMessage = {
+        t: "memory.file",
+        reqId: "",
+        file,
+        ...(write ? { content: write.content, ...(write.revision !== undefined ? { revision: write.revision } : {}) } : {}),
+      };
+      const sent = this.sendCommand(msg, (seq) => ({ kind: "memory.file", seq, resolve, reject }));
+      if (sent === null) reject(new CommandError("memory.file", { code: "not_connected" }));
+    });
+  }
+
   // ---- the OpenRouter key of the `jev` method (COMPACT-058); its value never comes back ----
 
   /** Whether the daemon has an OpenRouter key (also in `state.compaction.openRouterKey`). */
@@ -2236,6 +2314,9 @@ function foldToolMessage(
     if (m.plan) next.plan = m.plan;
     if (m.chipProposal) next.chipProposal = m.chipProposal;
     if (m.summary) next.summary = m.summary;
+    if (m.memory) next.memory = m.memory;
+    if (m.chatHits) next.chatHits = m.chatHits;
+    if (m.chatRead) next.chatRead = m.chatRead;
     const nested = resultCalls(m.calls, live?.get(m.toolCallId) ?? prev.calls);
     if (nested) next.calls = nested;
     else delete next.calls;

@@ -17,6 +17,10 @@ import { PermissionRules } from "./permissions/store.ts";
 import { describeMigration, legacyHome, migrateHome } from "./migrate-home.ts";
 import { SessionStore, defaultSessionsDir, gremlinHome } from "./store.ts";
 import { createTools } from "./tools/index.ts";
+import { MemoryStore } from "./memory/store.ts";
+import { ChatIndex } from "./memory/chat-index.ts";
+import { canEmbed, settingsEmbedder } from "./memory/embeddings.ts";
+import { MemorySettingsStore } from "./memory/settings.ts";
 import { McpManager } from "./mcp/manager.ts";
 import { McpRegistry } from "./mcp/registry.ts";
 import { sessionMcpRevision, sessionMcpTools } from "./mcp/tools.ts";
@@ -85,6 +89,14 @@ for (const w of compactionWarnings) console.warn(w);
 // The `jev` method's OpenRouter key (COMPACT-058) lives in `secrets.json` with the connections' keys.
 const openRouter = new OpenRouter(keys);
 
+// Memory settings and the search index of past chats (MEM-129): `memory` in `config.json`, `memory.sqlite`.
+const { store: memorySettings, warnings: memoryWarnings } = await MemorySettingsStore.load(configPath(), (id) => {
+  const c = registry.get(id);
+  return c !== undefined && canEmbed(c);
+});
+for (const w of memoryWarnings) console.warn(w);
+const chatIndex = new ChatIndex(undefined, { embedder: settingsEmbedder(() => memorySettings.settings(), registry) });
+
 const sessionsDir = defaultSessionsDir();
 const manager = new SessionManager({
   // The files each turn of a session in git changed (CHAT-101).
@@ -98,6 +110,9 @@ const manager = new SessionManager({
   toolsFactory: createTools,
   store: new SessionStore<SessionRecord>(sessionsDir),
   systemPrompt: systemPromptBuilder(),
+  // The agent's memory (MEM-128): `<GREMLIN_HOME>/memory/owner.md` and `projects.md`.
+  memory: new MemoryStore(),
+  chatIndex,
   permissions: permissions.rules,
   // MCP tools reach the model before each turn (MCP-048); a removed worktree's servers stop.
   mcpTools: sessionMcpTools(mcp, () => mcpRegistry.settings()),
@@ -127,6 +142,7 @@ const server = startServer({
   mcp: { registry: mcpRegistry, manager: mcp },
   compaction,
   openRouter,
+  memorySettings,
 });
 
 // Clients find the port and the token here. Never printed: the file is owner-only.
@@ -146,6 +162,7 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
   await removeDaemonInfo(infoPath).catch((err) => console.error(`cannot remove ${infoPath}:`, err));
   await server.stop();
   await drained;
+  chatIndex.close();
   // MCP server processes end with the daemon (stdin closed, then SIGTERM, then SIGKILL).
   await mcp.close().catch((err) => console.error("cannot stop the MCP servers:", err));
   process.exit(exitCode);

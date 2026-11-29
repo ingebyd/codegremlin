@@ -29,6 +29,13 @@ export interface PromptVars {
   scratch?: boolean;
   /** A chat session (POLISH-113): drops `{{#files}}` sections (no file tools). Default false. */
   chat?: boolean;
+  /**
+   * The memory digest (MEM-128): keeps `{{#memory}}` sections and fills `{{memory}}` with it. Absent: a daemon
+   * without memory, the sections go.
+   */
+  memory?: string;
+  /** Past chats can be searched (MEM-129): keeps `{{#search}}` sections. Default false. */
+  search?: boolean;
 }
 
 const EMBEDDED: Record<string, string> = {
@@ -50,19 +57,38 @@ export function loadPromptTemplate(path: string = SYSTEM_PROMPT_PATH): string {
  * folder keeps neither, only `{{#scratch}}...{{/scratch}}`), and
  * `{{#edit}}...{{/edit}}` or `{{#write}}...{{/write}}` by the edit mode (the markers go, the other kind of
  * section goes whole), then fills `{{cwd}}` and `{{platform}}`. Other `{{...}}` text is left as is.
- * `{{#files}}...{{/files}}` (about the file tools) stays unless `chat`.
+ * `{{#files}}...{{/files}}` (about the file tools) stays unless `chat`; `{{#memory}}...{{/memory}}` only with `memory`,
+ * which also fills `{{memory}}`.
  * Sections of one kind group do not nest; an edit-mode section may sit inside a root, chip or scratch one.
  */
 export function renderPrompt(template: string, vars: PromptVars): string {
   const place = vars.scratch ? "scratch" : vars.isChip ? "chip" : "root";
-  const keep = new Set([place, vars.editMode === "write" ? "write" : "edit", ...(vars.chat ? [] : ["files"])]);
+  const keep = new Set([
+    place,
+    vars.editMode === "write" ? "write" : "edit",
+    ...(vars.chat ? [] : ["files"]),
+    ...(vars.memory !== undefined ? ["memory"] : []),
+    ...(vars.search ? ["search"] : []),
+  ]);
   const section = (kinds: string) => new RegExp(`\\{\\{#(${kinds})\\}\\}\\n?([\\s\\S]*?)\\{\\{\\/\\1\\}\\}\\n?`, "g");
   const pick = (_m: string, kind: string, body: string) => (keep.has(kind) ? body : "");
-  const sections = template.replace(section("root|chip|scratch"), pick).replace(section("edit|write"), pick).replace(section("files"), pick);
-  const values: Record<string, string> = { cwd: vars.cwd, platform: vars.platform ?? process.platform };
+  const sections = template.replace(section("root|chip|scratch"), pick).replace(section("edit|write"), pick).replace(section("files"), pick).replace(section("memory"), pick).replace(section("search"), pick);
+  const values: Record<string, string> = { cwd: vars.cwd, platform: vars.platform ?? process.platform, memory: vars.memory?.trim() ?? "" };
   return sections.replace(/\{\{(\w+)\}\}/g, (match, key: string) =>
     Object.hasOwn(values, key) ? values[key]! : match,
   ).trimEnd();
+}
+
+/** What `systemPromptBuilder` builds a prompt from. `memory`: the digest (MEM-128), absent without memory. */
+export interface PromptContext {
+  cwd: string;
+  isChip?: boolean;
+  editMode?: "edit" | "write";
+  codeMode?: boolean;
+  scratch?: boolean;
+  chat?: boolean;
+  memory?: string;
+  search?: boolean;
 }
 
 /**
@@ -73,17 +99,17 @@ export function systemPromptBuilder(
   path?: string,
   codeModePath: string = CODE_MODE_PROMPT_PATH,
   chatPath: string = CHAT_PROMPT_PATH,
-): (ctx: { cwd: string; isChip?: boolean; editMode?: "edit" | "write"; codeMode?: boolean; scratch?: boolean; chat?: boolean }) => string {
+): (ctx: PromptContext) => string {
   const template = loadPromptTemplate(path);
   const code = loadPromptTemplate(codeModePath);
   const withCode = insertSection(template, code);
   // A chat session (POLISH-113) has a prompt of its own: nothing about files, folders or a repository.
   const chat = loadPromptTemplate(chatPath);
   const chatWithCode = insertSection(chat, code);
-  return ({ cwd, isChip, editMode, codeMode, scratch, chat: isChat }) =>
+  return ({ cwd, isChip, editMode, codeMode, scratch, chat: isChat, memory, search }) =>
     isChat
-      ? renderPrompt(codeMode ? chatWithCode : chat, { cwd: "", editMode, chat: true })
-      : renderPrompt(codeMode ? withCode : template, { cwd, isChip, editMode, scratch });
+      ? renderPrompt(codeMode ? chatWithCode : chat, { cwd: "", editMode, chat: true, memory, search: !!search })
+      : renderPrompt(codeMode ? withCode : template, { cwd, isChip, editMode, scratch, memory });
 }
 
 /** Puts `section` before the `# Rules` heading, or at the end when there is none (from the Code Mode spike). */

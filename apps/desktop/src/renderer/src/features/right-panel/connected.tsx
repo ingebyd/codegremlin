@@ -20,7 +20,7 @@ import { projectKey, splitPath, tildify } from "@/features/sidebar/tree";
 import { ContextBlock } from "./ContextBlock";
 import { ToolsBlock } from "./ToolsBlock";
 import { ChaptersBlock } from "@/features/chapters/ChaptersBlock";
-import { requestChapterJump } from "@/features/chapters/jump";
+import { requestChapterJump, setActiveChapter, useActiveChapter } from "@/features/chapters/jump";
 import { countToolCalls } from "./toolCounts";
 import { EnvRow, PanelBlock, PanelBody, PanelTab, RightPanel } from "./RightPanel";
 import { useSidebarStore } from "@/features/sidebar/sidebarStore";
@@ -85,6 +85,8 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
   const contextCollapsed = usePanelStore((x) => x.collapsed.includes("context"));
   const toolsCollapsed = usePanelStore((x) => x.collapsed.includes("tools"));
   const chaptersCollapsed = usePanelStore((x) => x.collapsed.includes("chapters"));
+  // The chapter the reader is in (POLISH-127): the transcript reports it as it scrolls, a click sets it.
+  const activeChapter = useActiveChapter((x) => (x.active && x.active.sessionId === openId ? x.active.n : undefined));
   // The open session's tool calls only (another transcript, still loading the switch, never counts here). Selected
   // alone: a streamed text delta replaces the transcript but keeps `toolCalls`, so it does not rerender the panel.
   const toolCalls = useDaemonState((st) => (st.transcript && st.transcript.sessionId === openId ? st.transcript.toolCalls : null));
@@ -182,9 +184,13 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
         {session?.chapters && session.chapters.length > 0 && (
           <ChaptersBlock
             chapters={session.chapters}
+            current={activeChapter}
             collapsed={chaptersCollapsed}
             onToggle={() => panelActions.toggleBlock("chapters")}
-            onOpen={(c) => requestChapterJump(session.id, c.toolCallId, c.nth, c.userAt)}
+            onOpen={(c) => {
+              setActiveChapter(session.id, c.n);
+              requestChapterJump(session.id, c.toolCallId, c.nth, c.userAt);
+            }}
           />
         )}
         {session?.context && (

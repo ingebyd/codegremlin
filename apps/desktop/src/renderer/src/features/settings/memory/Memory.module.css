@@ -1,0 +1,90 @@
+/* «Память» (MEM-130, not in design.pen): screen 5's rows (SettingsRows) plus the file editors, in the measures of
+   «Сжатие контекста» (Compaction.module.css). Colors are tokens: both themes. */
+
+.note,
+.muted {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
+}
+
+/* A file: the text area over its bar (count, «Отменить», «Сохранить»), then an error. */
+.editor {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.area {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 96px;
+  padding: 8px 10px;
+  /* A text area draws no ::after: the stroke of the fields as a plain border. */
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 18px;
+  resize: vertical;
+}
+.area:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+.area[data-invalid] {
+  border-color: var(--error-text);
+}
+.area:disabled {
+  color: var(--text-3);
+}
+.editorBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+.count {
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.count[data-over] {
+  color: var(--error-text);
+}
+.spacer {
+  flex: 1;
+}
+.inlineLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.inlineLink:focus-visible {
+  outline: var(--focus-ring);
+}
+
+/* The suggestion of an embedding model: its line and «Использовать <модель>». */
+.suggest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 16px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  padding-top: 4px;
+}

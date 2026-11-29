@@ -12,6 +12,8 @@ import { SessionStore } from "@code-gremlin/daemon/src/store.ts";
 import { createFakeLlm, type FakeLlm } from "@code-gremlin/daemon/src/testing/fake-llm.ts";
 import { TEST_TOKEN } from "@code-gremlin/daemon/src/testing/ws-client.ts";
 import { createTools } from "@code-gremlin/daemon/src/tools/index.ts";
+import { MemoryStore } from "@code-gremlin/daemon/src/memory/store.ts";
+import { ChatIndex } from "@code-gremlin/daemon/src/memory/chat-index.ts";
 import type { ClientState } from "../types.ts";
 import type { DaemonClient } from "../client.ts";
 
@@ -73,6 +75,10 @@ export interface DaemonOptions {
   maxConcurrent?: number;
   /** The connector catalog (`DaemonServerOptions.connectorCatalog`, LINK-104). Default: the daemon's. */
   connectorCatalog?: DaemonServerOptions["connectorCatalog"];
+  /** The agent's memory (MEM-128) in `<home>/memory`. Default: none. */
+  memory?: boolean;
+  /** The chat index (MEM-129) in `<home>/memory.sqlite`, closed with the daemon. Default: none. */
+  chatIndex?: boolean;
 }
 
 /** Starts a daemon on `home`'s store. `port` 0 picks a free one; pass an old port to restart "the same" daemon. */
@@ -86,6 +92,7 @@ export async function startDaemon(
   const probe: () => Promise<ModelsProbe> = llmUrl
     ? () => probeModels(llmUrl, 1000)
     : async () => ({ online: true, models: MODELS });
+  const chatIndex = opts.chatIndex ? new ChatIndex(join(home.home, "memory.sqlite")) : undefined;
   const manager = new SessionManager({
     streamFn: llm.streamFn,
     modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
@@ -96,6 +103,8 @@ export async function startDaemon(
     worktreesDir: join(home.home, "worktrees"),
     ...(opts.maxConcurrent !== undefined ? { maxConcurrent: opts.maxConcurrent } : {}),
     ...(opts.turnChanges ? { turnChanges: true } : {}),
+    ...(opts.memory ? { memory: new MemoryStore(join(home.home, "memory")) } : {}),
+    ...(chatIndex ? { chatIndex } : {}),
   });
   await manager.restore();
   const server = startServer({
@@ -123,6 +132,7 @@ export async function startDaemon(
         const drained = manager.shutdown();
         await server.stop();
         await drained;
+        chatIndex?.close();
       })()),
   };
 }

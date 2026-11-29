@@ -98,6 +98,7 @@ const INIT = {
   // No `compaction` in config.json: the defaults (M6).
   compactionSettings: { threshold: 80, method: "summary" },
   openRouterKey: false,
+  memorySettings: { embeddings: null },
   modelLoads: [],
 };
 

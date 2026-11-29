@@ -240,3 +240,25 @@ export const MODEL_AUTOLOAD_PROTOCOL = 21;
 export function supportsModelAutoload(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= MODEL_AUTOLOAD_PROTOCOL;
 }
+
+/** First protocol with the chat index: `memory.settings`, `memory.reindex` (MEM-129). */
+export const MEMORY_SEARCH_PROTOCOL = 27;
+
+/**
+ * Whether a daemon of this protocol version has the memory settings and the chat index (MEM-129). An older one
+ * answers `memory.settings` with `unknown_message_type`: the client does not send it.
+ */
+export function supportsMemorySearch(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= MEMORY_SEARCH_PROTOCOL;
+}
+
+/** First protocol with `memory.file`: the memory files for the settings (MEM-130). */
+export const MEMORY_FILE_PROTOCOL = 28;
+
+/**
+ * Whether a daemon of this protocol version reads and writes the memory files for the settings (MEM-130). An older
+ * one answers `memory.file` with `unknown_message_type`: the client does not send it.
+ */
+export function supportsMemoryFiles(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= MEMORY_FILE_PROTOCOL;
+}

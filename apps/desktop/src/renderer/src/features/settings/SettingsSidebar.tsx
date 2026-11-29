@@ -1,6 +1,6 @@
 // Settings menu (DESIGN-SPEC 11.2, screen 5): it takes the place of the session tree in the sidebar.
 // «Назад к сессиям esc», the sections and the daemon status at the bottom.
-import { ArrowLeft, Bell, Blocks, Cable, Cpu, Plug, ShieldCheck, Shrink, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { ArrowLeft, Bell, Blocks, Brain, Cable, Cpu, Plug, ShieldCheck, Shrink, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { SHORTCUTS } from "@/app/shortcuts";
 import { SidebarTitlebar } from "@/features/sidebar/Sidebar";
@@ -16,6 +16,7 @@ const ICONS: Record<SettingsSection, LucideIcon> = {
   mcp: Blocks,
   connectors: Cable,
   compaction: Shrink,
+  memory: Brain,
   notifications: Bell,
 };
 

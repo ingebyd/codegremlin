@@ -135,3 +135,17 @@
   font-family: var(--font);
   font-size: 12.5px;
 }
+
+/* «в т. ч. память» (MEM-130): a part of the system prompt, a line under it, 16 in, its swatch the prompt's own
+   colour, hollow. */
+.item[data-part] {
+  padding-left: 16px;
+}
+.item[data-part] .label {
+  color: var(--text-3);
+}
+[data-category="memory"].swatch {
+  box-sizing: border-box;
+  border: 1.5px solid var(--ctx-system-prompt);
+  background: transparent;
+}

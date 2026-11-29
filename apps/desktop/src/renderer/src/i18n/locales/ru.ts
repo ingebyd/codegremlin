@@ -27,6 +27,7 @@ import { polish109Ru } from "./polish109";
 import { polish113Ru } from "./polish113";
 import { polish117Ru } from "./polish117";
 import { rel129Ru } from "./rel129";
+import { mem130Ru } from "./mem130";
 import { talk120Ru } from "./talk120";
 import { talk121Ru } from "./talk121";
 import { talk122Ru } from "./talk122";
@@ -79,6 +80,7 @@ export const ru = {
   ...polish113Ru,
   ...polish117Ru,
   ...rel129Ru,
+  ...mem130Ru,
   ...talk120Ru,
   ...talk121Ru,
   ...talk122Ru,

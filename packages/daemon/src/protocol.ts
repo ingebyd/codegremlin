@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 25;
+export const PROTOCOL_VERSION = 28;
 
 // Versions: 1 POLISH-065 (`protocolVersion` in `init`); 2 POLISH-066 (`kind` of `ConnectionInput`,
 // `ownKind` of `ConnectionInfo`); 3 POLISH-078 (`create` with `scratch`); 4 POLISH-080 (`startChip`);
@@ -33,7 +33,10 @@ export const PROTOCOL_VERSION = 25;
 // 21 CONN-120 (`models.autoload`, the `modelLoad` event, `init.modelLoads`); 22 TALK-120 (`ChatMessage.source`); 23 TALK-121 (`ask_parent`: `QuestionRequest.to`,
 // `questionResolved.by`, `AskedQuestion.to`, `ChatMessage.answeredBy`, the `taskQuestion` origin); 24 TALK-122
 // (`notify_parent`: the `taskNote` origin, `SessionMeta.parentNote`); 25 POLISH-124 (`Chapter.userAt`: a chapter the
-// daemon set after a chat turn).
+// daemon set after a chat turn); 26 MEM-128 (`memory_read`, `memory_write`: `ChatMessage.memory` of a write's result,
+// `ContextUsage.memory`); 27 MEM-129 (`chats_search`, `chat_read`: `ChatMessage.chatHits` and `ChatMessage.chatRead` of
+// their results; `memory.settings`, `memory.reindex`, the `memorySettings` answer, `init.memorySettings`; mode
+// `project` of `MemoryWrite`); 28 MEM-130 (`memory.file`, the `memoryFile` answer: the memory files for the settings).
 
 /** Values substituted into a localized string. */
 export type Params = Record<string, string | number>;
@@ -343,6 +346,24 @@ export type ErrorCode =
   | "compaction_failed"
   /** `compaction.settings` with a wrong field. params: { field } (`threshold`, `method`) */
   | "compaction_settings_invalid"
+  /**
+   * `memory.settings` with a wrong field (protocol 27, MEM-129). params: { field } (`changes`, `embeddings`,
+   * `connectionId`: no such connection, or one without embeddings).
+   */
+  | "memory_settings_invalid"
+  /** `memory.file` with a wrong field (protocol 28, MEM-130). params: { field } (`file`, `content`, `revision`) */
+  | "memory_file_invalid"
+  /**
+   * `memory.file` with `revision`: the file changed since that read (the model or another window wrote it). Nothing
+   * written; read it again. params: { file }
+   */
+  | "memory_file_conflict"
+  /** `memory.file`: the text is over the file's limit. Nothing written. params: { file, limit, length } */
+  | "memory_file_too_long"
+  /** `memory.file`: the file cannot be read or written (a link in its place, no access); `detail` says why. params: { file } */
+  | "memory_file_failed"
+  /** `memory.file` to a daemon that runs without the memory files. */
+  | "memory_unavailable"
   /** `openrouter.key.set` with a value that cannot be a key (empty, too long, control characters). Nothing changed. */
   | "openrouter_key_invalid"
   /** No OpenRouter key is stored (`openrouter.key.test` without one; a `jev` compaction fell back to the summary). */
@@ -855,6 +876,72 @@ export interface ContextUsage {
   /** Fill at which the automatic compaction runs, tokens (`window` * `threshold` / 100). */
   autoCompactAt: number;
   categories: ContextCategories;
+  /**
+   * Tokens of the memory digest (protocol 26, MEM-128): a part of `categories.systemPrompt`, not counted again in
+   * the sum. Absent when the session's prompt has none and from older daemons.
+   */
+  memory?: number;
+}
+
+/**
+ * What a `memory_write` call saved (protocol 26, MEM-128): the file, how, and the text it wrote (whitespace folded,
+ * at most 300 characters). The GUI shows it as «Запомнил: <text>».
+ */
+export interface MemoryWrite {
+  file: "owner.md" | "projects.md";
+  /** `project` (protocol 27, MEM-129): the current project's line of `projects.md`, its description replaced. */
+  mode: "append" | "replace" | "project";
+  text: string;
+}
+
+/** A piece of a past chat a `chats_search` call found (protocol 27, MEM-129). */
+export interface ChatHit {
+  /** The chat's session id: a click opens it. */
+  chatId: string;
+  /** The chat's title as of the search. */
+  title: string;
+  /** The message's time, ms since epoch. */
+  at: number;
+  /** The message's number in its chat (1-based). */
+  message: number;
+  role: "user" | "assistant";
+  /** The piece's text (at most 800 characters). */
+  text: string;
+}
+
+/** A memory file's name (MEM-128). */
+export type MemoryFileName = "owner.md" | "projects.md";
+
+/** A memory file as the daemon has it (protocol 28, MEM-130). */
+export interface MemoryFileState {
+  file: MemoryFileName;
+  /** Its text ("" when there is none yet; a file over its limit is cut with a note). */
+  text: string;
+  /** Changes with any change of the file; "" when it is missing. Sent back with a write to refuse one over a newer file. */
+  revision: string;
+  /** Longest text, characters. */
+  limit: number;
+  /** Absolute path of the memory folder («Открыть в Finder»). */
+  dir: string;
+}
+
+/** Memory settings (`memory` in `config.json`, protocol 27, MEM-129). */
+export interface MemorySettings {
+  /**
+   * The embedding model of the chat index: a connection and a model on its server (`/v1/embeddings`). `null`: none,
+   * the search is by words alone.
+   */
+  embeddings: { connectionId: string; modelId: string } | null;
+}
+
+/** The chat index as it is now (protocol 27, MEM-129). */
+export interface MemoryIndexState {
+  /** Chats in the index. */
+  chats: number;
+  /** Pieces of their messages. */
+  chunks: number;
+  /** Pieces with a vector of the current embedding model (0 without one). */
+  vectors: number;
 }
 
 /** A changed file of a session (PANEL-093): its path from the work tree's top (`/`), how it changed, its +/- lines. */
@@ -1544,6 +1631,12 @@ export type ChatMessage =
       chipProposal?: string;
       /** A `turn_summary` result (CHAT-100, protocol 13): the summary as the daemon checked it; absent when the call failed. */
       summary?: TurnSummary;
+      /** A `memory_write` result (protocol 26, MEM-128): what was saved, for the «Запомнил: …» line; absent when it failed. */
+      memory?: MemoryWrite;
+      /** A `chats_search` result (protocol 27, MEM-129): the pieces found, best first; absent when the call failed. */
+      chatHits?: ChatHit[];
+      /** A `chat_read` result (protocol 27, MEM-129): the chat it read; absent when the call failed. */
+      chatRead?: { chatId: string; title: string };
     }
   /**
    * A compaction of the context (M6), where it happened: the GUI draws the bar here. `timestamp` is its end.
@@ -2166,6 +2259,23 @@ export type ClientMessage =
   | { t: "compact"; reqId: string; id: string }
   /** Reads the compaction settings, or with `changes` changes them (from the next request on). Answered by `compactionSettings`. */
   | { t: "compaction.settings"; reqId: string; changes?: Partial<CompactionSettings> }
+  /**
+   * Reads the memory settings and the chat index's state, or with `changes` changes the settings (protocol 27,
+   * MEM-129). Answered by `memorySettings`. Errors: `memory_settings_invalid`, `config_write_failed`.
+   */
+  | { t: "memory.settings"; reqId: string; changes?: Partial<MemorySettings> }
+  /**
+   * Makes the chat index again from the chat sessions (protocol 27, MEM-129): pieces and vectors; the vectors are
+   * made again in the background. Answered by `memorySettings`.
+   */
+  | { t: "memory.reindex"; reqId: string }
+  /**
+   * Reads a memory file, or with `content` replaces it whole (protocol 28, MEM-130: «Память» of the settings). With
+   * `revision` (of the last `memoryFile`) the write is refused with `memory_file_conflict` when the file changed
+   * since. Answered by `memoryFile` with the file as it is now. Errors: `memory_file_invalid`, `memory_file_conflict`,
+   * `memory_file_too_long`, `memory_file_failed`, `memory_unavailable`.
+   */
+  | { t: "memory.file"; reqId: string; file: MemoryFileName; content?: string; revision?: string }
   /** Whether an OpenRouter key (for `jev` compactions) is stored. Answered by `openRouterKey`. The value never leaves the daemon. */
   | { t: "openrouter.key"; reqId: string }
   /**
@@ -2207,6 +2317,8 @@ export type ServerMessage =
       compactionSettings?: CompactionSettings;
       /** An OpenRouter key is stored (COMPACT-058); absent from older daemons. */
       openRouterKey?: boolean;
+      /** Memory settings (protocol 27, MEM-129); absent from older daemons and from a daemon without the chat index. */
+      memorySettings?: MemorySettings;
       /** Loads started on a pick that are under way or failed (CONN-120); absent from older daemons. */
       modelLoads?: ModelLoadState[];
     }
@@ -2450,6 +2562,14 @@ export type ServerMessage =
   | { t: "compacted"; reqId: string; id: string; compaction: CompactionInfo }
   /** The compaction settings: to every client when they change (`reqId` absent), and to the requester of `compaction.settings`. */
   | { t: "compactionSettings"; reqId?: string; settings: CompactionSettings }
+  /**
+   * The memory settings and the chat index's state (protocol 27, MEM-129): to every client when the settings change
+   * (`reqId` absent), and to the requester of `memory.settings` and `memory.reindex`. `index` absent: the daemon runs
+   * without the chat index.
+   */
+  | { t: "memorySettings"; reqId?: string; settings: MemorySettings; index?: MemoryIndexState }
+  /** Answer to `memory.file` (protocol 28, MEM-130). */
+  | { t: "memoryFile"; reqId: string; memory: MemoryFileState }
   /** Whether an OpenRouter key is stored: to every client when it changes (`reqId` absent), and to the requester. Never the value. */
   | { t: "openRouterKey"; reqId?: string; hasKey: boolean }
   /**

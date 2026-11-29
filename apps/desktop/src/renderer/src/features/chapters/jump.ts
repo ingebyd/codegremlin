@@ -33,6 +33,19 @@ export function chapterJumpDone(done: number): void {
   if (useChapterJump.getState().jump?.seq === done) useChapterJump.setState({ jump: null });
 }
 
+/**
+ * The chapter the reader is in (POLISH-127): set by the transcript as it scrolls (the last chapter whose start went
+ * past the top of the view, the last one at the bottom) and by a click on a chapter. The block falls back to the
+ * last chapter while the open session has none here.
+ */
+export const useActiveChapter = create<{ active: { sessionId: string; n: number } | null }>(() => ({ active: null }));
+
+export function setActiveChapter(sessionId: string, n: number): void {
+  const now = useActiveChapter.getState().active;
+  if (now?.sessionId === sessionId && now.n === n) return;
+  useActiveChapter.setState({ active: { sessionId, n } });
+}
+
 /** The index of the message an item of the transcript comes from (`m3`, `m3-text`, `3:id`, `3.1:id`, `chips-3:id`). */
 function messageOf(key: string): number | null {
   const m = /^(?:m|chips-)?(\d+)(?:[-:.]|$)/.exec(key);

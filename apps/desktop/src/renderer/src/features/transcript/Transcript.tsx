@@ -2,7 +2,7 @@
 // is decided by the app root (GUI-012, app/openSession.ts): the root opens it in the client
 // (`client.open`) and passes the id here; this component draws the client's transcript of that
 // session. A refused open shows as an error block (the root leaves a deleted session by itself).
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useConnection, useDaemonClient, useDaemonState, useSession, useSessions, useTranscript } from "@code-gremlin/client/react";
@@ -31,7 +31,7 @@ import {
 } from "./model";
 import { TranscriptView } from "./TranscriptView";
 import { groupSteps, type ShownItem } from "./steps";
-import { chapterItemIndex, chapterJumpDone, useChapterJump } from "@/features/chapters/jump";
+import { chapterItemIndex, chapterJumpDone, setActiveChapter, useChapterJump } from "@/features/chapters/jump";
 import { homeDir } from "@/features/composer/models";
 import { replyMessage } from "./quote";
 import type { SelectionActions } from "./SelectionMenu";
@@ -126,6 +126,17 @@ export function Transcript({ sessionId }: TranscriptProps) {
     const index = chapterItemIndex(shown, current.messages, chapterJump.toolCallId, chapterJump.nth, chapterJump.userAt);
     return index < 0 ? null : { index, seq: chapterJump.seq };
   }, [chapterJump, shown, current?.messages]);
+  // Where the session's chapters start (POLISH-127): the view tells the «Главы» block which one the reader is in.
+  // A chapter whose start is not in the transcript (still loading) has no mark.
+  const chapters = session?.chapters;
+  const chapterMarks = useMemo(() => {
+    if (!chapters || chapters.length === 0 || !current) return undefined;
+    return chapters
+      .map((c) => ({ index: chapterItemIndex(shown, current.messages, c.toolCallId, c.nth, c.userAt), n: c.n }))
+      .filter((x) => x.index >= 0)
+      .sort((a, b) => a.index - b.index || a.n - b.n);
+  }, [chapters, shown, current?.messages]);
+  const onChapter = useCallback((n: number) => setActiveChapter(sessionId, n), [sessionId]);
   const chipData = useMemo<ChipData>(() => ({ sessions, sessionId, onOpen: openSession }), [sessions, sessionId]);
 
   // The turn error block that ends the transcript gets «Повторить» (model server, DESIGN-SPEC 9.2, GUI-015)
@@ -288,7 +299,7 @@ export function Transcript({ sessionId }: TranscriptProps) {
             <ChipProposalContext.Provider value={proposals}>
               <TurnSummaryContext.Provider value={summaryActions}>
                 <TurnChangesContext.Provider value={turnChanges}>
-                  <TranscriptView items={shown} runningSince={runningSince} endedAt={endedAt} scrollKey={sessionId} chip={chip} selection={selection} jump={jump} onJumped={chapterJumpDone} />
+                  <TranscriptView items={shown} runningSince={runningSince} endedAt={endedAt} scrollKey={sessionId} chip={chip} selection={selection} jump={jump} onJumped={chapterJumpDone} chapters={chapterMarks} onChapter={onChapter} />
                 </TurnChangesContext.Provider>
               </TurnSummaryContext.Provider>
             </ChipProposalContext.Provider>

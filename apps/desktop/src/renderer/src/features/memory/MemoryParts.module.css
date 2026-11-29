@@ -1,0 +1,92 @@
+/* The memory in the transcript (MEM-130, no design): quiet lines in text-3, as the model change strip's text, and
+   the found pieces one line each. Tokens only: both themes. */
+
+.note,
+.finds {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.noteButton,
+.link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.noteButton,
+button.link {
+  cursor: pointer;
+}
+button.noteButton:hover,
+button.link:hover {
+  color: var(--text-2);
+}
+.noteButton:focus-visible,
+.link:focus-visible {
+  outline: var(--focus-ring);
+}
+.noteText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hits {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0 0 0 20px;
+  list-style: none;
+}
+.hit {
+  min-width: 0;
+}
+.hit .link {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+.hitDate {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.hitTitle {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hitText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.link[data-gone] {
+  opacity: 0.7;
+}

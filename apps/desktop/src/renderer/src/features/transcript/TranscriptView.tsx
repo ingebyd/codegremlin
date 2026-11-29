@@ -1,7 +1,7 @@
 // The transcript column (DESIGN-SPEC 5): 720 wide in the middle of the chat card, content at the
 // bottom while it is short, scrolls when it is long, and follows the bottom while the reply grows
 // unless the user scrolled up.
-import { memo, useLayoutEffect, useRef, type ReactNode, type Ref } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { ChipsTable } from "@/features/chips/ChipsTable";
 import { CompactionFailed, CompactionRunning, CompactionStrip } from "@/features/compaction/CompactionStrip";
@@ -13,6 +13,7 @@ import { PlanCard } from "@/features/plan/PlanCard";
 import { ChipProposalItem } from "@/features/chip-proposal/ChipProposalCard";
 import { TurnSummaryBlock } from "@/features/turn-summary/TurnSummaryBlock";
 import { TurnChangesBlock } from "@/features/turn-changes/TurnChangesBlock";
+import { ChatFinds, MemoryNote } from "@/features/memory/MemoryParts";
 import type { TranscriptItem } from "./model";
 import type { ShownItem, StepGroupItem } from "./steps";
 import { StepGroup } from "./StepGroup";
@@ -50,9 +51,25 @@ export interface TranscriptViewProps {
   jump?: { index: number; seq: number } | null;
   /** The view scrolled to `jump` (its `seq`). */
   onJumped?(seq: number): void;
+  /**
+   * Where the chapters start (POLISH-127): the index (of `items`) of each chapter's first item and its number, in
+   * the order of the transcript. With `onChapter` the view tells which one the reader is in.
+   */
+  chapters?: readonly ChapterMark[];
+  /**
+   * The chapter the reader is in: the last one whose start went past the top of the view (the first while none
+   * has), the last one at the bottom. Called after a scroll (once a frame) and when the chapters change; not for
+   * the scroll of a `jump` (the click already set its chapter) until the view moves again.
+   */
+  onChapter?(n: number): void;
 }
 
-export function TranscriptView({ items, runningSince, endedAt, scrollKey, chip, selection, jump, onJumped }: TranscriptViewProps) {
+export interface ChapterMark {
+  index: number;
+  n: number;
+}
+
+export function TranscriptView({ items, runningSince, endedAt, scrollKey, chip, selection, jump, onJumped, chapters, onChapter }: TranscriptViewProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const column = useRef<HTMLDivElement>(null);
@@ -60,9 +77,13 @@ export function TranscriptView({ items, runningSince, endedAt, scrollKey, chip, 
   /** scrollTop after the last scroll event or follow, to tell a scroll up from content growing. */
   const lastTop = useRef(0);
 
+  /** scrollTop right after a jump: the clicked chapter stays the active one while the view has not moved. */
+  const jumpTop = useRef<number | null>(null);
+
   // A new session starts at the bottom.
   useLayoutEffect(() => {
     stick.current = true;
+    jumpTop.current = null;
     const el = scroller.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
@@ -97,9 +118,62 @@ export function TranscriptView({ items, runningSince, endedAt, scrollKey, chip, 
     stick.current = false;
     el.scrollTop += target.getBoundingClientRect().top - el.getBoundingClientRect().top;
     lastTop.current = el.scrollTop;
+    jumpTop.current = el.scrollTop;
     if (el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK) stick.current = true;
     onJumped?.(jump.seq);
   }, [jump, onJumped]);
+
+  // The chapter the reader is in (POLISH-127). A scroll asks once a frame; each time it reads the tops of the
+  // chapters' first items only (a few elements), never the whole column.
+  const spy = useRef({ chapters, onChapter });
+  spy.current = { chapters, onChapter };
+  const frame = useRef<number | null>(null);
+  const asked = useRef(false);
+  const findChapter = useCallback(() => {
+    asked.current = false;
+    const { chapters: marks, onChapter: report } = spy.current;
+    const el = scroller.current;
+    const col = column.current;
+    if (!el || !col || !report || !marks || marks.length === 0) return;
+    if (jumpTop.current !== null) {
+      if (Math.abs(el.scrollTop - jumpTop.current) <= 1) return;
+      jumpTop.current = null;
+    }
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK) {
+      report(marks[marks.length - 1]!.n);
+      return;
+    }
+    const top = el.getBoundingClientRect().top + BOTTOM_SLACK;
+    let n = marks[0]!.n;
+    for (const mark of marks) {
+      const start = col.children[mark.index];
+      if (!(start instanceof HTMLElement) || start.getBoundingClientRect().top > top) break;
+      n = mark.n;
+    }
+    report(n);
+  }, []);
+  const askChapter = () => {
+    if (asked.current) return;
+    asked.current = true;
+    if (typeof requestAnimationFrame !== "function") return findChapter();
+    frame.current = requestAnimationFrame(findChapter);
+  };
+  useEffect(
+    () => () => {
+      if (frame.current !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame.current);
+    },
+    [],
+  );
+  // A new chapter, another session: where the reader is now (at the bottom of a turn under way: the new chapter).
+  // A chapter that came while the view follows the bottom wins over a clicked one.
+  const marksKey = chapters?.map((x) => `${x.index}:${x.n}`).join(",") ?? "";
+  const lastMark = chapters?.at(-1)?.n;
+  const lastMarkBefore = useRef(lastMark);
+  useLayoutEffect(() => {
+    if (lastMark !== lastMarkBefore.current && stick.current) jumpTop.current = null;
+    lastMarkBefore.current = lastMark;
+    findChapter();
+  }, [marksKey, lastMark, scrollKey, findChapter]);
 
   // Only a move up lets go of the bottom: the scroll event of our own follow can arrive after more
   // text came in, when the view is no longer at the very bottom although nobody scrolled.
@@ -110,6 +184,7 @@ export function TranscriptView({ items, runningSince, endedAt, scrollKey, chip, 
     if (top < lastTop.current - 1) stick.current = false;
     if (el.scrollHeight - top - el.clientHeight <= BOTTOM_SLACK) stick.current = true;
     lastTop.current = top;
+    askChapter();
   };
 
   return (
@@ -214,6 +289,10 @@ const Item = memo(function Item({ item, startedAt, endedAt }: { item: Transcript
     case "summaryCall":
       // Taken out by `withSummaries`: the turn's block stands for its calls.
       return null;
+    case "memoryNote":
+      return <MemoryNote memory={item.memory} />;
+    case "chatFinds":
+      return <ChatFinds {...(item.query ? { query: item.query } : {})} {...(item.hits ? { hits: item.hits } : {})} {...(item.read ? { read: item.read } : {})} />;
     case "compaction":
       return <CompactionStrip info={item.info} />;
     case "modelChange":

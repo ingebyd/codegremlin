@@ -31,6 +31,7 @@ export function ContextBlock({ context, collapsed, onToggle, canCompact, onCompa
   const { t } = useTranslation();
   const f = useFormat();
   const { window, tokens, categories } = context;
+  const memory = context.memory ?? 0;
   const whole = Math.max(window, tokens, 1);
   const used = window > 0 ? tokens / window : 0;
   const usedText = f.percent(used, 0);
@@ -57,7 +58,20 @@ export function ContextBlock({ context, collapsed, onToggle, canCompact, onCompa
             <span className={s.value}>{formatTokens(f, categories[c])}</span>
             <span className={s.pct}>{f.percent(window > 0 ? categories[c] / window : 0, 1)}</span>
           </li>
-        ))}
+        )).flatMap((row, i) =>
+          // The memory digest (MEM-128, MEM-130) is a part of the system prompt: a line under it, not another segment.
+          legend[i] === "systemPrompt" && memory > 0
+            ? [
+                row,
+                <li key="memory" className={s.item} data-category="memory" data-part="">
+                  <span className={s.swatch} data-category="memory" />
+                  <span className={s.label}>{t("contextMemory")}</span>
+                  <span className={s.value}>{formatTokens(f, memory)}</span>
+                  <span className={s.pct}>{f.percent(window > 0 ? memory / window : 0, 1)}</span>
+                </li>,
+              ]
+            : [row],
+        )}
       </ul>
       <div className={s.compact}>
         <span className={s.until}>{t("contextBlock.untilCompact", { tokens: formatTokens(f, Math.max(0, context.autoCompactAt - tokens)) })}</span>
