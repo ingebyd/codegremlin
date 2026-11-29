@@ -1,0 +1,79 @@
+/* «Daemon banner» (screen 16): fill and bottom stroke from design.pen, padding [10, 20], gap 10. */
+/* A narrow chat (small window, wide right panel) wraps the buttons under the text, never clips them. */
+.banner {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  background: var(--daemon-banner-bg);
+  --stroke-c: var(--daemon-banner-stroke);
+}
+.icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--st-error);
+}
+.title {
+  flex: none;
+  color: var(--text-1);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.meta {
+  flex: 1 1 0;
+  min-width: 80px;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  /* A narrow chat wraps the address and the timer instead of cutting the timer off. */
+  overflow-wrap: anywhere;
+}
+/* «Daemon status» of the sidebar footer: 28 tall, padding [0, 8], gap 8, a 6 dot, mono 11.5. */
+.footerRow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+}
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st-error);
+}
+.footerText {
+  min-width: 0;
+  color: var(--error-text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+/* «Демон устарел» / «Приложение устарело» (POLISH-065): the same strip, a warning icon, a hint with the versions
+   on a second line under it. */
+.warnIcon {
+  display: inline-flex;
+  flex: none;
+  color: var(--st-waiting);
+}
+.hint {
+  flex: 1 1 0;
+  min-width: 120px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+/* The versions: a second line under the hint, left-aligned with it (POLISH-103). */
+.versions {
+  display: block;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

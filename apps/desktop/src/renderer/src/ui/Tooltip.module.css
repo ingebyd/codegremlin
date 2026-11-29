@@ -1,0 +1,17 @@
+/* Tooltip (screen 3): popover fill, radius 8, stroke line-strong, padding 6/10, text 12. */
+.tooltip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--popover);
+  --stroke-shadow: var(--shadow-tooltip);
+  --stroke-r: 8px;
+  color: var(--text-1);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}

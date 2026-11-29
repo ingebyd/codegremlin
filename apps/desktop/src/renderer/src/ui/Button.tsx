@@ -1,0 +1,25 @@
+import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { Icon, type LucideIcon } from "./Icon";
+import s from "./Button.module.css";
+
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "soft" | "danger" | "inverse";
+export type ButtonSize = "md" | "sm" | "xs" | "compact";
+
+export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  /** Leading icon, 14px. */
+  icon?: LucideIcon;
+  /** Trailing key hint in mono, as in «Разрешить ↵». */
+  hint?: ReactNode;
+}
+
+export function Button({ variant = "secondary", size = "md", icon, hint, className, children, type = "button", ...rest }: ButtonProps) {
+  return (
+    <button type={type} data-stroke={variant === "secondary" ? "line-strong" : undefined} className={[s.button, s[size], s[variant], className].filter(Boolean).join(" ")} {...rest}>
+      {icon && <Icon icon={icon} size={14} />}
+      {children}
+      {hint != null && <span className={s.key}>{hint}</span>}
+    </button>
+  );
+}

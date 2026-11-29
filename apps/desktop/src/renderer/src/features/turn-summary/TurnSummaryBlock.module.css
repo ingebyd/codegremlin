@@ -1,0 +1,51 @@
+/*
+ * Turn summary (DESIGN-SPEC 5.5 element 02), values from design.pen (board «Элементы чата», Recap): fill raised,
+ * radius 10, padding 14 16, gap 12; the text text-2 13.5/1.5; the decision row under a top line (line), padding-top
+ * 12, gap 8: the question text-1 13.5 fills the row, then the buttons, 28 high, the first one primary.
+ */
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--raised);
+}
+.text {
+  margin: 0;
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 13.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.unverifiedLabel {
+  color: var(--text-3);
+}
+.ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.question {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* Answered: the buttons are inactive, the chosen one keeps its full colour. */
+.options button[aria-pressed="true"]:disabled {
+  opacity: 1;
+}

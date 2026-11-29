@@ -1,0 +1,205 @@
+/*
+ * Permission request (DESIGN-SPEC 5.3), values from design.pen (board 6 section 09: Permission, Danger).
+ * Fills: the design's tints (#E2A64B0D, #E5484D0F; light #D08A120D, #D930360D) over `card`, as design.pen
+ * composites them (Chromium rounds the danger tint a level higher); the transcript is always on the card.
+ */
+.row,
+.danger {
+  --perm-row-bg: #272321;
+  --perm-row-stroke: #e2a64b40;
+  --perm-danger-bg: #271e22;
+  --perm-danger-stroke: #e5484d59;
+}
+@media (prefers-color-scheme: light) {
+  .row,
+  .danger {
+    --perm-row-bg: #f9f5ee;
+    --perm-row-stroke: #d08a1252;
+    --perm-danger-bg: #f9f0f0;
+    --perm-danger-stroke: #d9303659;
+  }
+}
+
+/* Normal: one row, radius 10, padding 6 6 6 12, gap 10; buttons 26 (compact). */
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 10px;
+  background: var(--perm-row-bg);
+  --stroke-r: 10px;
+  --stroke-c: var(--perm-row-stroke);
+}
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--st-waiting);
+}
+.tool {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: normal;
+}
+.cmd {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: normal;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A command with a hidden part opens under the row on click (not in design.pen: CONN-038). */
+.cmdButton {
+  cursor: default;
+}
+.cmdButton:focus-visible {
+  outline: var(--focus-ring);
+}
+.more {
+  margin-left: 8px;
+  color: var(--text-3);
+}
+.full {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-basis: 100%;
+  margin: 2px 6px 4px 17px;
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: normal;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* The ↵ of «Разрешить» keeps its place while ↵ waits (the row's width does not change). */
+.hintOff {
+  visibility: hidden;
+}
+/* Texts of a write / edit: name in text-3, text in mono, scrolls when long. */
+.detailsBoxed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow: auto;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--sunken);
+  --stroke-r: 8px;
+}
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.detailName {
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+/* A long text of a write scrolls; the command above it never does (it is what ↵ allows). */
+.detail .detailText {
+  max-height: 240px;
+  overflow: auto;
+}
+.detailText {
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: normal;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* «Всегда»: text-2 (Запретить is text-3). */
+.row .always {
+  color: var(--text-2);
+}
+
+/* Dangerous: block, radius 10, padding 12 14, gap 10. */
+.danger {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--perm-danger-bg);
+  --stroke-r: 10px;
+  --stroke-c: var(--perm-danger-stroke);
+}
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.alert {
+  flex: none;
+  color: var(--st-error);
+}
+.title {
+  flex: none;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.meta {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: normal;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The command: sunken, radius 8, stroke line, padding 9 12, gap 8; wraps when long. */
+.command {
+  display: flex;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--sunken);
+  --stroke-r: 8px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: normal;
+}
+.prompt {
+  flex: none;
+  color: var(--text-3);
+}
+.commandText {
+  min-width: 0;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.body {
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* «Разрешить один раз»: 28, radius 7, stroke and text red. */
+.danger .once {
+  color: var(--st-error);
+  --stroke-c: var(--perm-danger-stroke);
+}

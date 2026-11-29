@@ -1,0 +1,84 @@
+/* Titles have no length limit: at most three lines, so the buttons stay in the window. */
+.title {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+/* Options (screens 12, 19): gap 10, padding 4/0; a check gap 10, texts gap 2. */
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 0;
+}
+.option {
+  position: relative;
+  display: flex;
+  gap: 10px;
+}
+.option[data-disabled] {
+  opacity: 0.5;
+}
+/* The native box stays for the keyboard and screen readers, drawn by .box. */
+.input {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  opacity: 0;
+}
+/* Box 16, radius 4: checked accent with a 12 check in accent-ink, else a 1.5 line-strong ring. */
+.box {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  /* A 1.5 stroke centered on the edge, as design.pen draws it. */
+  box-shadow: 0 0 0 0.75px var(--line-strong), inset 0 0 0 0.75px var(--line-strong);
+  color: var(--accent-ink);
+}
+.box[data-checked] {
+  background: var(--accent);
+  box-shadow: none;
+}
+.input:focus-visible + .box {
+  outline: var(--focus-ring);
+}
+.texts {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+/* Line boxes as design.pen rounds them: label 20, mono sub 15, warning 18. */
+.label {
+  color: var(--text-1);
+  font-size: 13.5px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.sub {
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 15px;
+  overflow-wrap: anywhere;
+}
+/* Many unmerged branches: at most 3 lines, so the buttons stay in the window (the full list in the tooltip). */
+.warn {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--warn-text);
+  font-size: 12.5px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}

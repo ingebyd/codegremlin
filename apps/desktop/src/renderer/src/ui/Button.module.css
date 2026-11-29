@@ -1,0 +1,104 @@
+/* Text buttons. Sizes and fills from design.pen: md 30 (dialogs, new session), sm 28 (blocks in the chat), xs 26 (right panel), compact 26 (inline requests). */
+.button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--h);
+  padding: 0 var(--px);
+  border: 0;
+  border-radius: var(--r);
+  --stroke-r: var(--r);
+  background: none;
+  font-family: var(--font);
+  font-size: var(--fs);
+  font-weight: var(--fw);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.md {
+  --h: 30px;
+  --px: 12px;
+  --r: 8px;
+  --fs: 13px;
+  --fw: 500;
+}
+.sm {
+  --h: 28px;
+  --px: 10px;
+  --r: 7px;
+  --fs: 12.5px;
+  --fw: 500;
+}
+.xs {
+  --h: 26px;
+  --px: 10px;
+  --r: 7px;
+  --fs: 12.5px;
+  --fw: 400;
+}
+
+/* Inline request row (Запретить, Разрешить ↵): 26, radius 6, padding 8. */
+.compact {
+  --h: 26px;
+  --px: 8px;
+  --r: 6px;
+  --fs: 12.5px;
+  --fw: 400;
+}
+
+/* Main action: accent fill (Начать, Коммит, Запустить чип). */
+.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+/* Regular: stroke only (Отмена, Не сейчас, Сжать сессию). */
+.secondary {
+  color: var(--text-1);
+}
+/* Text: no fill, no stroke (Отменить всё, Запретить). */
+.ghost {
+  color: var(--text-3);
+}
+/* Soft accent (Разрешить, Выбрать модель). */
+.soft {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+/* Destructive confirm (Удалить). White label in both themes, as in design.pen. */
+.danger {
+  background: var(--st-error);
+  color: #ffffff;
+}
+/* Inverted neutral (Повторить, Показать конфликт). */
+.inverse {
+  background: var(--text-1);
+  color: var(--card);
+}
+
+/* Not in design.pen (Decisions 2026-11-20): hover, keyboard focus, disabled. */
+.button:not(:disabled):hover,
+.button[data-force-state="hover"] {
+  background-image: linear-gradient(var(--hover), var(--hover));
+}
+.primary:not(:disabled):hover,
+.primary[data-force-state="hover"] {
+  background-color: var(--accent-hover);
+  background-image: none;
+}
+.button:focus-visible,
+.button[data-force-state="focus"] {
+  outline: var(--focus-ring);
+}
+.button:disabled {
+  opacity: var(--disabled-opacity);
+}
+
+.key {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 400;
+}

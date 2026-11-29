@@ -1,0 +1,42 @@
+/* Text fields. «search» (screen 13): 30 tall, raised, stroke line, radius 8, padding 0/10, icon 14.
+   «inline» (screen 11, rename in a row): 24 tall, card, stroke accent, radius 6, padding 0/6. */
+.field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.search {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--raised);
+  --stroke-r: 8px;
+  color: var(--text-3);
+}
+.inline {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--card);
+  --stroke-r: 6px;
+}
+.input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13px;
+  outline: none;
+  caret-color: var(--text-1);
+}
+.input::placeholder {
+  color: var(--text-3);
+}
+.input::selection {
+  background: var(--selection);
+}

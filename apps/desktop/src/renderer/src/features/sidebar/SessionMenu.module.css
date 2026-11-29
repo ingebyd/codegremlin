@@ -1,0 +1,6 @@
+.place {
+  position: absolute;
+  z-index: 50;
+  /* Opened from the chat header, it may reach over the window's drag regions (POLISH-086). */
+  -webkit-app-region: no-drag;
+}

@@ -1,0 +1,156 @@
+// Looks for model servers on 127.0.0.1 (SPEC 4.2): which program answers on each known port, and hints
+// for installed apps whose server is off.
+import type { ConnectionConfig } from "./connections.ts";
+import { urlOf } from "./connections.ts";
+import { portOf } from "./models.ts";
+import { isInstalled, lmStudioList, offHint, type ServerApp } from "./model-scan.ts";
+import type { ConnectionType, DiscoveredServer, ServerHint, ServerKind } from "./protocol.ts";
+
+/** SPEC 4.2: llama.app, LM Studio, Ollama, llama-server. */
+export const DISCOVERY_PORTS: readonly number[] = [9931, 1234, 11434, 8080];
+
+/** The app whose server listens on a port by default. */
+const APP_PORTS: Record<number, ServerApp> = { 9931: "llama.app", 1234: "lmstudio" };
+
+export interface DiscoveryResult {
+  /** Found servers, in port order, without `connectionId` (the server adds it). */
+  servers: DiscoveredServer[];
+  hints: ServerHint[];
+}
+
+export interface DiscoverOptions {
+  /** Default `127.0.0.1`. */
+  host?: string;
+  /** Default `DISCOVERY_PORTS`. */
+  ports?: readonly number[];
+  /** Wait per request. Default 1500 ms: a local server answers at once. */
+  timeoutMs?: number;
+  /** Is the app installed here (tests replace it). Default: `isInstalled`. */
+  installed?: (app: ServerApp) => boolean;
+  /**
+   * Type of a server on a port when nothing in its answers tells (llama.app is a llama-server inside).
+   * Default: 9931 is llama.app (tests map their random ports here).
+   */
+  portApps?: Record<number, ServerApp>;
+}
+
+const record = (v: unknown): Record<string, unknown> | undefined =>
+  v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+
+async function get(url: string, timeoutMs: number): Promise<Response | null> {
+  try {
+    return await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+  } catch {
+    return null;
+  }
+}
+
+async function json(res: Response): Promise<Record<string, unknown> | undefined> {
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    return undefined;
+  }
+  return record(await res.json().catch(() => null));
+}
+
+/**
+ * Which model server answers at `http://<host>:<port>`, by asking in turn:
+ * 1. LM Studio's native `GET /api/v1/models` (a `models` list; a 401/403 there on its own port 1234: LM
+ *    Studio with a token);
+ * 2. Ollama's `GET /api/version` (`{ version }`);
+ * 3. `GET /v1/models` (a `data` list): llama.app on its port, llama-server when the models say
+ *    `owned_by: llamacpp` or carry `meta`, else an OpenAI-compatible server; 401/403: one that needs a key.
+ * `"silent"`: nothing answers on the port; `null`: something answers, but not a model server.
+ */
+export async function detectServer(host: string, port: number, opts: DiscoverOptions = {}): Promise<DiscoveredServer | "silent" | null> {
+  const timeoutMs = opts.timeoutMs ?? 1500;
+  const root = `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
+  const url = `${root}/v1`;
+  const app = (opts.portApps ?? APP_PORTS)[port];
+
+  const native = await lmStudioList(url, undefined, timeoutMs);
+  if (native.kind === "unreachable") return "silent";
+  if (native.kind === "models") return { url, port, type: "lmstudio", server: "lmstudio", modelCount: native.models.length };
+  // A refusal says "model server" only when the API alone wants a key: a service that refuses every path
+  // (its own login) is no model server.
+  const guardsApiOnly = async () => {
+    const other = await get(`${root}/gremlin-probe-${crypto.randomUUID()}`, timeoutMs);
+    await other?.body?.cancel().catch(() => {});
+    return !!other && other.status !== 401 && other.status !== 403;
+  };
+  if (native.kind === "auth" && app === "lmstudio" && (await guardsApiOnly())) return { url, port, type: "lmstudio", server: "lmstudio", authRequired: true };
+
+  const version = await get(`${root}/api/version`, timeoutMs);
+  const ollama = version ? await json(version) : undefined;
+  const isOllama = typeof ollama?.version === "string";
+
+  const res = await get(`${url}/models`, timeoutMs);
+  if (!res) return null;
+  // Ollama answering on llama.app's port is still Ollama.
+  const type: ConnectionType = app === "llama.app" && !isOllama ? "llama.app" : "openai-compatible";
+  if (res.status === 401 || res.status === 403) {
+    await res.body?.cancel().catch(() => {});
+    if (!isOllama && !(await guardsApiOnly())) return null;
+    return { url, port, type, server: isOllama ? "ollama" : type, authRequired: true };
+  }
+  const body = await json(res);
+  if (!body || !Array.isArray(body.data)) return null;
+  const data = body.data.map(record).filter((m): m is Record<string, unknown> => !!m && typeof m.id === "string");
+  let server: ServerKind = type;
+  if (isOllama) server = "ollama";
+  else if (type !== "llama.app" && data.some((m) => m.owned_by === "llamacpp" || record(m.meta))) server = "llama-server";
+  return { url, port, type, server, modelCount: data.length };
+}
+
+/**
+ * Asks every known port at once. A silent port of an app that is installed here gets its hint
+ * (`lmstudio_server_off`, `llama_app_off`), unless the app's server was found on another port.
+ */
+export async function discoverServers(opts: DiscoverOptions = {}): Promise<DiscoveryResult> {
+  const host = opts.host ?? "127.0.0.1";
+  const ports = opts.ports ?? DISCOVERY_PORTS;
+  const portApps = opts.portApps ?? APP_PORTS;
+  const found = await Promise.all(ports.map(async (port) => ({ port, result: await detectServer(host, port, opts) })));
+  const servers: DiscoveredServer[] = [];
+  const silent: number[] = [];
+  for (const { port, result } of found) {
+    if (result === "silent") silent.push(port);
+    else if (result) servers.push(result);
+  }
+  const hints: ServerHint[] = [];
+  for (const port of silent) {
+    const app = portApps[port];
+    if (!app || servers.some((s) => s.server === app)) continue;
+    const hint = offHint(app, `http://${host}:${port}/v1`, opts.installed ?? isInstalled);
+    if (hint) hints.push(hint);
+  }
+  return { servers, hints };
+}
+
+/**
+ * Same server for a client: scheme, port and base path equal (a proxy may serve other providers under
+ * other paths), and both hosts loopback (or the same host).
+ */
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    const x = new URL(a);
+    const y = new URL(b);
+    const path = (u: URL) => u.pathname.replace(/\/+$/, "");
+    if (x.protocol !== y.protocol || portOf(a) !== portOf(b) || path(x) !== path(y)) return false;
+    // `localhost` is taken as 127.0.0.1 (what discovery asks); other loopback addresses (`[::1]`,
+    // 127.0.0.2) may be other listeners.
+    const host = (u: URL) => (u.hostname.toLowerCase() === "localhost" ? "127.0.0.1" : u.hostname.toLowerCase());
+    return host(x) === host(y);
+  } catch {
+    return false;
+  }
+}
+
+/** The found servers with the connection that already points at each (`connectionId`). */
+export function withConnections(servers: DiscoveredServer[], connections: ConnectionConfig[]): DiscoveredServer[] {
+  return servers.map((s) => {
+    const { connectionId: _, ...rest } = s;
+    const c = connections.find((c) => sameOrigin(urlOf(c), s.url));
+    return c ? { ...rest, connectionId: c.id } : rest;
+  });
+}

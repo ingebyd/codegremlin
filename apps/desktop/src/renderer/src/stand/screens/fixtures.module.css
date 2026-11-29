@@ -1,0 +1,19 @@
+/* Stand-only backdrops: fills design.pen has behind the compared primitives. */
+.permissionBackdrop {
+  background: linear-gradient(#e2a64b0d, #e2a64b0d), var(--card);
+}
+.errorBackdrop {
+  background: linear-gradient(#e5484d0f, #e5484d0f), var(--card);
+}
+@media (prefers-color-scheme: light) {
+  .permissionBackdrop {
+    background: linear-gradient(#d08a120d, #d08a120d), var(--card);
+  }
+  .errorBackdrop {
+    background: linear-gradient(#d930360d, #d930360d), var(--card);
+  }
+}
+/* The options block of the delete dialog (checkboxes, GUI-012) is left out of the check. */
+.dialogOptions {
+  height: 112px;
+}

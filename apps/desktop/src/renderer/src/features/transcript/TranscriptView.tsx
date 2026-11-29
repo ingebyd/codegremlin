@@ -1,0 +1,263 @@
+// The transcript column (DESIGN-SPEC 5): 720 wide in the middle of the chat card, content at the
+// bottom while it is short, scrolls when it is long, and follows the bottom while the reply grows
+// unless the user scrolled up.
+import { memo, useLayoutEffect, useRef, type ReactNode, type Ref } from "react";
+import { useTranslation } from "react-i18next";
+import { ChipsTable } from "@/features/chips/ChipsTable";
+import { CompactionFailed, CompactionRunning, CompactionStrip } from "@/features/compaction/CompactionStrip";
+import { BriefCard, ChipStopped, ParentNote, Resumed, TaskNote, TaskQuestion, TaskReport } from "@/features/chips/TranscriptParts";
+import { ModelChangeStrip } from "@/features/model-change/ModelChangeStrip";
+import { PermissionItem } from "@/features/permissions/PermissionCard";
+import { QuestionItem } from "@/features/questions/QuestionCard";
+import { PlanCard } from "@/features/plan/PlanCard";
+import { ChipProposalItem } from "@/features/chip-proposal/ChipProposalCard";
+import { TurnSummaryBlock } from "@/features/turn-summary/TurnSummaryBlock";
+import { TurnChangesBlock } from "@/features/turn-changes/TurnChangesBlock";
+import type { TranscriptItem } from "./model";
+import type { ShownItem, StepGroupItem } from "./steps";
+import { StepGroup } from "./StepGroup";
+import { Markdown } from "./Markdown";
+import { Thinking } from "./Thinking";
+import { ScriptBlock } from "./ScriptBlock";
+import { ToolCallRow } from "./ToolCallRow";
+import { OpenError, Stopped, TurnError } from "./TurnError";
+import { TurnStatsLine } from "./TurnStatsLine";
+import { splitQuote } from "./quote";
+import { SelectionLayer, type SelectionActions } from "./SelectionMenu";
+import s from "./Transcript.module.css";
+import m from "./SelectionMenu.module.css";
+
+/** Closer than this to the bottom counts as at the bottom (sub-pixel scroll positions). */
+const BOTTOM_SLACK = 4;
+
+export interface TranscriptViewProps {
+  /** Items in order; a step group (POLISH-087) in the place of its steps. */
+  items: readonly ShownItem[];
+  /** `Date.now()` when each call (by item key) was first seen running. */
+  runningSince?: Readonly<Record<string, number>>;
+  /** `Date.now()` when a call seen running stopped running (for «прерван на N s»). */
+  endedAt?: Readonly<Record<string, number>>;
+  /** Resets the scroll to the bottom when it changes (another session opened). */
+  scrollKey?: string;
+  /** A chip's transcript: its column is 16 between items instead of 18 (screens 17, 18). */
+  chip?: boolean;
+  /** Selected text gets the bar «Ответить» (POLISH-079); without it there is no selection menu. */
+  selection?: SelectionActions;
+  /**
+   * Scrolls the item at `index` (of `items`) to the top of the view, once per `seq` (PANEL-092: a click on a chapter).
+   * The view stops following the bottom until the user scrolls back down.
+   */
+  jump?: { index: number; seq: number } | null;
+  /** The view scrolled to `jump` (its `seq`). */
+  onJumped?(seq: number): void;
+}
+
+export function TranscriptView({ items, runningSince, endedAt, scrollKey, chip, selection, jump, onJumped }: TranscriptViewProps) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const column = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  /** scrollTop after the last scroll event or follow, to tell a scroll up from content growing. */
+  const lastTop = useRef(0);
+
+  // A new session starts at the bottom.
+  useLayoutEffect(() => {
+    stick.current = true;
+    const el = scroller.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      lastTop.current = el.scrollTop;
+    }
+  }, [scrollKey]);
+
+  // Follow the bottom whenever the content or the area changes size, while the user is there.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const inner = content.current;
+    if (!el || !inner || typeof ResizeObserver === "undefined") return;
+    const follow = () => {
+      if (!stick.current) return;
+      el.scrollTop = el.scrollHeight;
+      lastTop.current = el.scrollTop;
+    };
+    const ro = new ResizeObserver(follow);
+    ro.observe(inner);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // A chapter's start (PANEL-092): the column's children are the items in order, one element each.
+  const jumped = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (!jump || jump.seq === jumped.current) return;
+    const el = scroller.current;
+    const target = column.current?.children[jump.index];
+    if (!el || !(target instanceof HTMLElement)) return;
+    jumped.current = jump.seq;
+    stick.current = false;
+    el.scrollTop += target.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    lastTop.current = el.scrollTop;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK) stick.current = true;
+    onJumped?.(jump.seq);
+  }, [jump, onJumped]);
+
+  // Only a move up lets go of the bottom: the scroll event of our own follow can arrive after more
+  // text came in, when the view is no longer at the very bottom although nobody scrolled.
+  const onScroll = () => {
+    const el = scroller.current;
+    if (!el) return;
+    const top = el.scrollTop;
+    if (top < lastTop.current - 1) stick.current = false;
+    if (el.scrollHeight - top - el.clientHeight <= BOTTOM_SLACK) stick.current = true;
+    lastTop.current = top;
+  };
+
+  return (
+    <div ref={scroller} className={s.scroll} onScroll={onScroll}>
+      <div ref={content} className={s.content}>
+        <TranscriptColumn ref={column} items={items} runningSince={runningSince} endedAt={endedAt} chip={chip} />
+        {selection && <SelectionLayer actions={selection} column={column} content={content} resetKey={scrollKey} />}
+      </div>
+    </div>
+  );
+}
+
+/** The 720 column with its items, without the scroll area (the stand places it on a board). */
+export function TranscriptColumn({
+  items,
+  runningSince,
+  endedAt,
+  chip,
+  ref,
+}: Pick<TranscriptViewProps, "items" | "runningSince" | "endedAt" | "chip"> & { ref?: Ref<HTMLDivElement> }) {
+  return (
+    <div ref={ref} className={s.column} data-chip={chip || undefined}>
+      {items.map((item) =>
+        item.kind === "steps" ? (
+          <Steps key={item.key} group={item} runningSince={runningSince} endedAt={endedAt} />
+        ) : (
+          <Item key={item.key} item={item} startedAt={runningSince?.[item.key]} endedAt={endedAt?.[item.key]} />
+        ),
+      )}
+    </div>
+  );
+}
+
+/** A step group, drawn again only when it or the times of its own calls change. */
+const Steps = memo(
+  StepGroup,
+  (a: { group: StepGroupItem; runningSince?: Readonly<Record<string, number>>; endedAt?: Readonly<Record<string, number>> }, b: typeof a) =>
+    a.group === b.group && a.group.steps.every((x) => a.runningSince?.[x.key] === b.runningSince?.[x.key] && a.endedAt?.[x.key] === b.endedAt?.[x.key]),
+);
+
+const Item = memo(function Item({ item, startedAt, endedAt }: { item: TranscriptItem; startedAt?: number; endedAt?: number }): ReactNode {
+  switch (item.kind) {
+    case "user":
+      return <UserMessage text={item.text} />;
+    case "thinking":
+      return <Thinking text={item.text} live={item.live} />;
+    case "text":
+      return <Markdown text={item.text} live={item.live} />;
+    case "tool":
+      return <ToolCallRow call={item.call} startedAt={startedAt} stoppedAt={endedAt} summary={item.summary} />;
+    case "script":
+      return <ScriptBlock call={item.call} code={item.code} calls={item.calls} permission={item.permission} startedAt={startedAt} stoppedAt={endedAt} />;
+    case "turnError":
+      return <TurnError error={item.error} itemKey={item.key} />;
+    case "openError":
+      return <OpenError error={item.error} />;
+    case "stopped":
+      return <Stopped />;
+    case "turnStats":
+      return <TurnStatsLine stats={item.stats} />;
+    case "turnChanges":
+      return <TurnChangesBlock changes={item.changes} />;
+    case "chips":
+      return <ChipsTable chips={item.chips} />;
+    case "brief":
+      return <BriefCard text={item.text} parentId={item.parentId} at={item.at} first={item.first} {...(item.source ? { source: item.source } : {})} />;
+    case "taskReport":
+      return <TaskReport report={item.report} at={item.at} {...(item.source ? { source: item.source } : {})} />;
+    case "taskQuestion":
+      return <TaskQuestion question={item.question} {...(item.source ? { source: item.source } : {})} />;
+    case "taskNote":
+      return <TaskNote note={item.note} {...(item.source ? { source: item.source } : {})} />;
+    case "resumed":
+      return <Resumed at={item.at} />;
+    case "chipStopped":
+      return <ChipStopped at={item.at} reason={item.stop?.reason} />;
+    case "parentNote":
+      return <ParentNote parentId={item.parentId} />;
+    case "permission":
+      return <PermissionItem request={item.request} />;
+    case "question":
+      return (
+        <QuestionItem
+          question={item.question}
+          options={item.options}
+          {...(item.recommended !== undefined ? { recommended: item.recommended } : {})}
+          {...(item.answer ? { answer: item.answer } : {})}
+          {...(item.requestId !== undefined ? { requestId: item.requestId } : {})}
+          {...(item.to ? { to: item.to } : {})}
+          {...(item.answeredBy ? { answeredBy: item.answeredBy } : {})}
+        />
+      );
+    case "plan":
+      return <PlanCard steps={item.steps} live={item.live} />;
+    case "chipProposal":
+      return <ChipProposalItem title={item.title} brief={item.brief} {...(item.proposalId ? { proposalId: item.proposalId } : {})} />;
+    case "planUpdate":
+      // Taken out by `withPlans`: the turn's card stands for its calls.
+      return null;
+    case "turnSummary":
+      return <TurnSummaryBlock summary={item.summary} answer={item.answer} open={item.open} />;
+    case "summaryCall":
+      // Taken out by `withSummaries`: the turn's block stands for its calls.
+      return null;
+    case "compaction":
+      return <CompactionStrip info={item.info} />;
+    case "modelChange":
+      return <ModelChangeStrip from={item.from} to={item.to} />;
+    case "compacting":
+      return <CompactionRunning method={item.method} startedAt={item.startedAt} queued={item.queued} />;
+    case "compactionFailed":
+      return <CompactionFailed failure={item.failure} />;
+    case "custom":
+      return <>{item.node}</>;
+    case "waiting":
+      return <Waiting item={item.item} />;
+  }
+});
+
+/** A message the model has not read yet (POLISH-121): the message muted, with a note under it. */
+function Waiting({ item }: { item: Extract<TranscriptItem, { kind: "waiting" }>["item"] }) {
+  const { t } = useTranslation();
+  return (
+    <div className={s.waiting} data-waiting>
+      <Item item={item} />
+      <div className={s.waitingNote}>{t("transcript.waiting")}</div>
+    </div>
+  );
+}
+
+/**
+ * User message: on the right, raised bubble up to 520 wide. Plain text, line breaks kept. A message that
+ * opens with a markdown quote (a reply to selected text, POLISH-079) shows the quote as a quote.
+ */
+export function UserMessage({ text }: { text: string }) {
+  const split = splitQuote(text);
+  return (
+    <div className={s.user}>
+      <div className={s.bubble}>
+        {split ? (
+          <>
+            <blockquote className={m.userQuote}>{split.quote}</blockquote>
+            {split.rest}
+          </>
+        ) : (
+          text
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,14 @@
+/* Placement of the mode menu: above the composer box, left on the mode button (the model list is 13 above the box). */
+.above {
+  position: absolute;
+  left: 6px;
+  bottom: calc(100% + 13px);
+  z-index: 10;
+}
+/* Below the «Разрешения» field of the new session form (screen 4). */
+.below {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 10;
+}

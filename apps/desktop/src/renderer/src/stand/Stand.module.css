@@ -1,0 +1,31 @@
+.index {
+  height: 100%;
+  overflow: auto;
+  padding: 32px;
+  background: var(--card);
+  color: var(--text-1);
+  user-select: text;
+}
+.index h1 {
+  margin: 0 0 16px;
+  font-size: 20px;
+  font-weight: 500;
+}
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.list a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.meta {
+  margin-left: 8px;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+}

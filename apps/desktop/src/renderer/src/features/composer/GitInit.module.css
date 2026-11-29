@@ -1,0 +1,26 @@
+/* The actions after a `not_git_repo` / `no_commits` error (CHIP-027, not drawn in design.pen): links 12.5 accent after the text. */
+.actions {
+  display: inline-flex;
+  gap: 12px;
+  margin-left: 10px;
+}
+.link {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: normal;
+  cursor: default;
+}
+.link:disabled {
+  opacity: 0.5;
+}
+.link:focus-visible {
+  outline: var(--focus-ring);
+}
+.mono {
+  font-family: var(--mono);
+}

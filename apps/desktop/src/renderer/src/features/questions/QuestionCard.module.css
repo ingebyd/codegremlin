@@ -1,0 +1,165 @@
+/*
+ * Question card (DESIGN-SPEC 5.4), values from design.pen (board «Элементы чата», Question): the frame of a
+ * normal permission request (amber tint and stroke, radius 10), padding 12 12 10 14, gap 4; the head is the
+ * amber dot and the question (Geist 14/500); options are rows of padding 8, radius 7, gap 10 with a 20×20
+ * keycap; the recommended one (and, once answered, the chosen one) sits on `raised`.
+ */
+.card {
+  --q-bg: #272321;
+  --q-stroke: #e2a64b40;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 12px 10px 14px;
+  border-radius: 10px;
+  background: var(--q-bg);
+  --stroke-r: 10px;
+  --stroke-c: var(--q-stroke);
+  outline: none;
+}
+@media (prefers-color-scheme: light) {
+  .card {
+    --q-bg: #f9f5ee;
+    --q-stroke: #d08a1252;
+  }
+}
+.card:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+}
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--st-waiting);
+}
+.question {
+  min-width: 0;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-1);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+button.option:not(:disabled):hover {
+  background: var(--raised);
+}
+button.option:focus-visible {
+  outline: var(--focus-ring);
+}
+.recommended,
+.chosen {
+  background: var(--raised);
+}
+.key {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 5px;
+  --stroke-r: 5px;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.label {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.hint {
+  color: var(--text-3);
+}
+/* Answered: the other options step back. */
+.answered .option:not(.chosen) .label {
+  color: var(--text-3);
+}
+.own {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 4px 4px 8px;
+  border-radius: 7px;
+}
+.own .key {
+  margin-top: 0;
+  color: var(--text-3);
+}
+.input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13.5px;
+  outline: none;
+}
+.input::placeholder {
+  color: var(--text-3);
+}
+.ownText {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.error {
+  padding: 4px 8px 0;
+  color: var(--st-error);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+/* Answered: the card no longer waits (the dot is not amber) and an unused «Свой ответ» steps back too. */
+.answered .dot {
+  background: var(--text-3);
+}
+.ownText.hint {
+  color: var(--text-3);
+}
+
+/* A chip's question to its parent (TALK-121): who it asks or who answered, over the question. */
+.toParent {
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.4;
+}

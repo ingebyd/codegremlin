@@ -1,0 +1,23 @@
+import { expect, test } from "bun:test";
+import { addItem, createCart, describeCart, subtotal, total } from "../src/cart.js";
+
+function sample() {
+  const cart = createCart();
+  addItem(cart, { sku: "a", price: 1000, qty: 2 });
+  addItem(cart, { sku: "b", price: 500, qty: 1 });
+  addItem(cart, { sku: "c", price: 100, qty: 0 });
+  return cart;
+}
+
+test("subtotal skips empty items", () => {
+  expect(subtotal(sample())).toBe(2500);
+});
+
+test("total applies a percent discount", () => {
+  expect(total(sample())).toBe(2500);
+  expect(total(sample(), 10)).toBe(2250);
+});
+
+test("describeCart", () => {
+  expect(describeCart(sample())).toBe("2 items, 25.00 EUR");
+});

@@ -1,0 +1,11 @@
+{
+	"extends": "./tsconfig.base.json",
+	"compilerOptions": {
+		"noEmit": true
+	},
+	"include": ["src/**/*.ts", "test/**/*.ts"],
+	"exclude": [
+		"test/codex-websocket-cached-probe.ts",
+		"test/openai-responses-copilot-provider.test.ts"
+	]
+}

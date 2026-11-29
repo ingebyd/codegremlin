@@ -1,0 +1,23 @@
+/* «Профили моделей» (CONN-040, not in design.pen): screen 5's rows; these are the few extra pieces. */
+.empty,
+.muted {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 13.5px;
+  line-height: 18px;
+}
+.error {
+  color: var(--error-text);
+}
+/* A pi compat flag as a row label: mono, like ids on screen 5. */
+.flag {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.mono {
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 17px;
+}

@@ -1,0 +1,39 @@
+/* Column cards: chat and right panel (card fill, stroke line, radius 14). */
+.card {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--r-card);
+  background: var(--card);
+  --stroke-r: var(--r-card);
+}
+/* Clips the content to the radius, inside the stroke ring. */
+.clip {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: inherit;
+  overflow: hidden;
+}
+/* The card header: 52 tall with a stroke at the bottom; a drag area for the window. */
+.header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: var(--chat-header-h);
+  /* The chat header follows the sidebar (GUI-017); only the chat header changes height. */
+  transition: height var(--dur-sidebar, 0s) var(--ease-sidebar);
+  -webkit-app-region: drag;
+}
+.header :is(button, input, a, [role="button"]) {
+  -webkit-app-region: no-drag;
+}
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}

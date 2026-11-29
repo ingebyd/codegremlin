@@ -1,0 +1,200 @@
+/* Sidebar (DESIGN-SPEC 3, design.pen «Sidebar»): column with padding 4 and gap 12. */
+.sidebar {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 4px;
+}
+/*
+ * Title bar: room for the traffic lights, then «sidebar» and «search». Drags the window. The lights
+ * moved 2 right and 2 down from design.pen (Decisions 2026-11-20, GUI-015): the room starts at 8
+ * instead of 6 and the bar is 36 instead of 32, so its center is the lights' line (y 30 of the
+ * window); the 4 more of height come out of the gap under it, so «Новая сессия» stays in place, and
+ * the spacer is 2 shorter, so the icons stay in place too.
+ */
+.titlebar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  margin-bottom: -4px;
+  position: relative;
+  padding: 0 6px 0 8px;
+  -webkit-app-region: drag;
+}
+/* The sidebar's padding around the title bar drags too (POLISH-086): the top strip of the window
+   has no hole above it. Not hit by the pointer. */
+.titlebar::before {
+  content: "";
+  position: absolute;
+  inset: -4px -4px 0;
+  pointer-events: none;
+  -webkit-app-region: drag;
+}
+.titlebar button {
+  -webkit-app-region: no-drag;
+}
+/* The floating sidebar's pin takes 8 more to its left, invisibly: the collapsed header's «sidebar»
+   icon that floated it out starts 6 left of it (x 88 and 94), and a click there without moving
+   must pin, not drag the window (GUI-017). */
+.pinHit {
+  position: relative;
+}
+.pinHit::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 -8px;
+  -webkit-app-region: no-drag;
+}
+/* Collapsing, the docked sidebar's own icons go at once; their twins come in the chat header
+   (GUI-017, as in the user's reference recording). The floating sidebar is outside the window
+   columns and keeps its icons. */
+:global([data-sidebar="collapsed"]) .titlebar button {
+  visibility: hidden;
+}
+.titlebarSpacer {
+  flex: none;
+  width: 6px;
+}
+/* «Новая сессия ⌘N»: 36 tall, raised (dark) or card with a light shadow (light), stroke line. */
+.newSession {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--new-session-bg);
+  --stroke-shadow: var(--shadow-new-session);
+  --stroke-r: 8px;
+  color: var(--text-2);
+  text-align: left;
+  cursor: default;
+}
+.newSessionLabel {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-1);
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Session tree slot (GUI-012). It reaches over the sidebar's right padding (4) to hold half of the
+   tree's scroll gutter (POLISH-089, SessionTree.module.css `.list`). */
+.tree {
+  margin-right: -4px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow: hidden;
+}
+/* No connection to the daemon (screen 16): the tree at 0.45. */
+.tree[data-offline] {
+  opacity: 0.45;
+}
+/* Footer: stroke on top, padding-top 8, items 32 tall. */
+.footer {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 8px;
+}
+.footerItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-3);
+  text-align: left;
+  cursor: default;
+}
+.footerLabel {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+/* Keyboard focus (not in design.pen, Decisions 2026-11-20). */
+.newSession:focus-visible,
+.footerItem:focus-visible {
+  outline: var(--focus-ring);
+}
+/* Hover (not in design.pen for these two, Decisions 2026-11-20 and DESIGN-SPEC 3.3): hover fill over. */
+.newSession:hover,
+.footerItem:hover {
+  background-image: linear-gradient(var(--hover), var(--hover));
+}
+
+/* Floating sidebar (screen 3, «Sidebar overlay»): bg, radius 14, stroke line-strong, shadow 0 16 48.
+   Size and padding are the docked sidebar's, 264 and 4, not design.pen's 272 and 10/8/8/8, so its
+   title bar holds the fixed traffic lights (GUI-017, Decisions 2026-11-20). */
+.overlay {
+  flex: none;
+  width: var(--sidebar-w);
+  height: 100%;
+  border-radius: 14px;
+  background: var(--bg);
+  --stroke-r: 14px;
+  --stroke-shadow: var(--shadow-sidebar-overlay);
+}
+/* «Закрепить сайдбар ⌘B»: 10 right of the overlay, its middle on the title bar's (screen 3; the
+   title bar is 6 higher than there, GUI-017; and 4 taller, on the lights' line, GUI-015). */
+.pinTip {
+  position: absolute;
+  top: 9px;
+  left: calc(100% + 10px);
+  z-index: 2;
+}
+
+/*
+ * «Чат / Проекты» (POLISH-113): at the right end of the title bar, a 30 high plate with two 38 x 26 buttons
+ * (POLISH-115: up from 26 x 54, about 1.5 times as long), the picked one on the active fill. Centered on the
+ * title bar like the 28 icon buttons beside it. Not in design.pen.
+ */
+.modeSwitch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--sunken);
+}
+.modeItem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
+  cursor: default;
+}
+.modeItem:hover {
+  color: var(--text-1);
+}
+.modeItemActive {
+  background: var(--active);
+  color: var(--text-1);
+}
+.modeItem:focus-visible {
+  outline: var(--focus-ring);
+}

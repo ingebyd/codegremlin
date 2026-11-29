@@ -1,0 +1,21 @@
+.card {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  border-radius: var(--r-card);
+  --stroke-r: var(--r-card);
+  background: var(--card);
+}
+.scroll {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  /* The bar's gutter is kept at all times; the pages give it from their right padding (POLISH-089). */
+  scrollbar-gutter: stable;
+  border-radius: var(--r-card);
+}
+/* No link to the daemon: the section at 0.6, like the transcript (screen 16). */
+.scroll[data-offline] {
+  opacity: 0.6;
+}

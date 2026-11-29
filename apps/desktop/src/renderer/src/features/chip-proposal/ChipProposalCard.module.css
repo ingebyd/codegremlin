@@ -1,0 +1,89 @@
+/*
+ * Chip proposal card (DESIGN-SPEC 5.5 element 04), values from design.pen (board «Элементы чата», Proposal): stroke
+ * line, radius 10, padding 12 14, gap 6; the head is the split icon (text-2, 14), the title (Geist 14/500, text-1)
+ * and the branch (mono 12, text-3); the brief text-3 13/1.45; the actions row with 6 above, buttons 28 high.
+ */
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  --stroke-r: 10px;
+}
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.icon {
+  display: flex;
+  flex: none;
+  color: var(--text-2);
+}
+.title {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.branch {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.brief {
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+}
+.outcome {
+  padding-top: 2px;
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.link:hover {
+  text-decoration: underline;
+}
+.link:focus-visible {
+  outline: var(--focus-ring);
+}
+.error {
+  color: var(--st-error);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: 1.5;
+}

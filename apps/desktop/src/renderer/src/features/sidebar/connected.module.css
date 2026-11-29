@@ -1,0 +1,37 @@
+/* Left edge of the collapsed window: the window padding strip floats the sidebar out. */
+.edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 40;
+  width: var(--gap-window);
+}
+/*
+ * Floating sidebar (screen 3): at the window padding, full height, where the docked one stands.
+ * It fades in and out in place (GUI-017, the user's reference recording), so the area under the
+ * pointer never moves. Put away it is not painted and not hit; pinned, it fades out over the docked
+ * sidebar unfolding under it.
+ */
+.overlay {
+  position: absolute;
+  top: var(--gap-window);
+  bottom: var(--gap-window);
+  left: var(--gap-window);
+  z-index: 45;
+  display: flex;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--dur-overlay) var(--ease-sidebar),
+    visibility 0s linear var(--dur-overlay);
+}
+.overlay[data-open] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity var(--dur-overlay) var(--ease-sidebar),
+    visibility 0s linear 0s;
+}

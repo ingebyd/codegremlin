@@ -1,0 +1,367 @@
+{
+  "model": "qwen3.8-27b-uncensored-mlx",
+  "url": "http://127.0.0.1:1234/v1",
+  "fixtureSha256": "c26cb46ced6d37efc4b94f95b7b109a38b0c11bae37d1b6987ea3e6fc8c35d29",
+  "results": [
+    {
+      "scenario": "alternating",
+      "pinned": false,
+      "session": "A",
+      "turn": 0,
+      "ttftMs": 22243.795875,
+      "totalMs": 22341.368667,
+      "promptTokens": 19422
+    },
+    {
+      "scenario": "alternating",
+      "pinned": false,
+      "session": "B",
+      "turn": 0,
+      "ttftMs": 21517.114250000002,
+      "totalMs": 21614.891375000003,
+      "promptTokens": 18059
+    },
+    {
+      "scenario": "alternating",
+      "pinned": false,
+      "session": "A",
+      "turn": 1,
+      "ttftMs": 805.1664170000004,
+      "totalMs": 901.0914170000033,
+      "promptTokens": 19456
+    },
+    {
+      "scenario": "alternating",
+      "pinned": false,
+      "session": "B",
+      "turn": 1,
+      "ttftMs": 697.2337079999998,
+      "totalMs": 793.3920409999992,
+      "promptTokens": 18093
+    },
+    {
+      "scenario": "alternating",
+      "pinned": false,
+      "session": "A",
+      "turn": 2,
+      "ttftMs": 934.7330409999995,
+      "totalMs": 1032.014833000001,
+      "promptTokens": 19490
+    },
+    {
+      "scenario": "alternating",
+      "pinned": false,
+      "session": "B",
+      "turn": 2,
+      "ttftMs": 767.0610410000008,
+      "totalMs": 863.176999999996,
+      "promptTokens": 18127
+    },
+    {
+      "scenario": "alternating",
+      "pinned": false,
+      "session": "A",
+      "turn": 3,
+      "ttftMs": 626.1299169999984,
+      "totalMs": 722.8873329999988,
+      "promptTokens": 19524
+    },
+    {
+      "scenario": "alternating",
+      "pinned": false,
+      "session": "B",
+      "turn": 3,
+      "ttftMs": 793.4082500000004,
+      "totalMs": 889.8601249999992,
+      "promptTokens": 18161
+    },
+    {
+      "scenario": "alternating",
+      "pinned": false,
+      "session": "A",
+      "turn": 4,
+      "ttftMs": 633.6632499999978,
+      "totalMs": 731.5857499999984,
+      "promptTokens": 19558
+    },
+    {
+      "scenario": "alternating",
+      "pinned": false,
+      "session": "B",
+      "turn": 4,
+      "ttftMs": 895.9265420000011,
+      "totalMs": 991.8816249999945,
+      "promptTokens": 18195
+    },
+    {
+      "scenario": "alternating",
+      "pinned": true,
+      "session": "A",
+      "turn": 0,
+      "ttftMs": 23386.558459000007,
+      "totalMs": 23484.431249999994,
+      "promptTokens": 19423
+    },
+    {
+      "scenario": "alternating",
+      "pinned": true,
+      "session": "B",
+      "turn": 0,
+      "ttftMs": 22154.876833000002,
+      "totalMs": 22252.255124999996,
+      "promptTokens": 18060
+    },
+    {
+      "scenario": "alternating",
+      "pinned": true,
+      "session": "A",
+      "turn": 1,
+      "ttftMs": 815.8333749999874,
+      "totalMs": 912.9489999999932,
+      "promptTokens": 19457
+    },
+    {
+      "scenario": "alternating",
+      "pinned": true,
+      "session": "B",
+      "turn": 1,
+      "ttftMs": 741.8835830000025,
+      "totalMs": 837.6878750000033,
+      "promptTokens": 18094
+    },
+    {
+      "scenario": "alternating",
+      "pinned": true,
+      "session": "A",
+      "turn": 2,
+      "ttftMs": 575.8838749999995,
+      "totalMs": 673.1229170000006,
+      "promptTokens": 19491
+    },
+    {
+      "scenario": "alternating",
+      "pinned": true,
+      "session": "B",
+      "turn": 2,
+      "ttftMs": 764.4015829999989,
+      "totalMs": 860.3825829999987,
+      "promptTokens": 18128
+    },
+    {
+      "scenario": "alternating",
+      "pinned": true,
+      "session": "A",
+      "turn": 3,
+      "ttftMs": 628.0011249999952,
+      "totalMs": 726.1393749999988,
+      "promptTokens": 19525
+    },
+    {
+      "scenario": "alternating",
+      "pinned": true,
+      "session": "B",
+      "turn": 3,
+      "ttftMs": 785.4655839999905,
+      "totalMs": 881.4494589999958,
+      "promptTokens": 18162
+    },
+    {
+      "scenario": "alternating",
+      "pinned": true,
+      "session": "A",
+      "turn": 4,
+      "ttftMs": 637.6077500000101,
+      "totalMs": 734.3658750000031,
+      "promptTokens": 19559
+    },
+    {
+      "scenario": "alternating",
+      "pinned": true,
+      "session": "B",
+      "turn": 4,
+      "ttftMs": 875.2052910000057,
+      "totalMs": 971.7384160000074,
+      "promptTokens": 18196
+    },
+    {
+      "scenario": "parallel",
+      "pinned": false,
+      "session": "A",
+      "turn": 0,
+      "ttftMs": 33593.84,
+      "totalMs": 41536.541333,
+      "promptTokens": 19421
+    },
+    {
+      "scenario": "parallel",
+      "pinned": false,
+      "session": "B",
+      "turn": 0,
+      "ttftMs": 46640.10145800002,
+      "totalMs": 46738.139375,
+      "promptTokens": 18058
+    },
+    {
+      "scenario": "parallel",
+      "pinned": false,
+      "session": "A",
+      "turn": 1,
+      "ttftMs": 1427.2499580000003,
+      "totalMs": 1525.1714159999974,
+      "promptTokens": 19455
+    },
+    {
+      "scenario": "parallel",
+      "pinned": false,
+      "session": "B",
+      "turn": 1,
+      "ttftMs": 716.0066670000087,
+      "totalMs": 815.4181670000253,
+      "promptTokens": 18092
+    },
+    {
+      "scenario": "parallel",
+      "pinned": false,
+      "session": "A",
+      "turn": 2,
+      "ttftMs": 1569.0570000000007,
+      "totalMs": 1667.872875000001,
+      "promptTokens": 19489
+    },
+    {
+      "scenario": "parallel",
+      "pinned": false,
+      "session": "B",
+      "turn": 2,
+      "ttftMs": 770.1976250000007,
+      "totalMs": 870.6266250000044,
+      "promptTokens": 18126
+    },
+    {
+      "scenario": "parallel",
+      "pinned": false,
+      "session": "A",
+      "turn": 3,
+      "ttftMs": 1261.5873750000028,
+      "totalMs": 1358.509040999983,
+      "promptTokens": 19523
+    },
+    {
+      "scenario": "parallel",
+      "pinned": false,
+      "session": "B",
+      "turn": 3,
+      "ttftMs": 775.2045409999846,
+      "totalMs": 872.9987909999909,
+      "promptTokens": 18160
+    },
+    {
+      "scenario": "parallel",
+      "pinned": false,
+      "session": "A",
+      "turn": 4,
+      "ttftMs": 1368.2944169999973,
+      "totalMs": 1465.0315000000119,
+      "promptTokens": 19557
+    },
+    {
+      "scenario": "parallel",
+      "pinned": false,
+      "session": "B",
+      "turn": 4,
+      "ttftMs": 881.3132500000065,
+      "totalMs": 980.3693750000093,
+      "promptTokens": 18194
+    },
+    {
+      "scenario": "parallel",
+      "pinned": true,
+      "session": "A",
+      "turn": 0,
+      "ttftMs": 33893.974749999994,
+      "totalMs": 41844.452709000005,
+      "promptTokens": 19422
+    },
+    {
+      "scenario": "parallel",
+      "pinned": true,
+      "session": "B",
+      "turn": 0,
+      "ttftMs": 46979.794167000015,
+      "totalMs": 47076.780333,
+      "promptTokens": 18059
+    },
+    {
+      "scenario": "parallel",
+      "pinned": true,
+      "session": "A",
+      "turn": 1,
+      "ttftMs": 805.8171670000011,
+      "totalMs": 905.0185000000056,
+      "promptTokens": 19456
+    },
+    {
+      "scenario": "parallel",
+      "pinned": true,
+      "session": "B",
+      "turn": 1,
+      "ttftMs": 1385.0426670000015,
+      "totalMs": 1481.2387079999899,
+      "promptTokens": 18093
+    },
+    {
+      "scenario": "parallel",
+      "pinned": true,
+      "session": "A",
+      "turn": 2,
+      "ttftMs": 910.6479589999944,
+      "totalMs": 1019.9838750000054,
+      "promptTokens": 19490
+    },
+    {
+      "scenario": "parallel",
+      "pinned": true,
+      "session": "B",
+      "turn": 2,
+      "ttftMs": 1516.2703340000007,
+      "totalMs": 1612.5104170000122,
+      "promptTokens": 18127
+    },
+    {
+      "scenario": "parallel",
+      "pinned": true,
+      "session": "A",
+      "turn": 3,
+      "ttftMs": 1249.4901250000112,
+      "totalMs": 1345.8306659999944,
+      "promptTokens": 19524
+    },
+    {
+      "scenario": "parallel",
+      "pinned": true,
+      "session": "B",
+      "turn": 3,
+      "ttftMs": 772.7219999999797,
+      "totalMs": 871.5511669999978,
+      "promptTokens": 18161
+    },
+    {
+      "scenario": "parallel",
+      "pinned": true,
+      "session": "A",
+      "turn": 4,
+      "ttftMs": 1339.7882499999832,
+      "totalMs": 1436.0857909999904,
+      "promptTokens": 19558
+    },
+    {
+      "scenario": "parallel",
+      "pinned": true,
+      "session": "B",
+      "turn": 4,
+      "ttftMs": 937.7619169999962,
+      "totalMs": 974.7185419999878,
+      "promptTokens": 18195
+    }
+  ]
+}

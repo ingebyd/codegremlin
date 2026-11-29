@@ -1,0 +1,62 @@
+/*
+ * Strokes. design.pen centers a stroke on the edge of its box (half outside, half inside), draws it
+ * over the children, and the box keeps its size in the layout. A CSS border would be inside the box
+ * and grow it. So a stroke is a 1px border on a pseudo-element one pixel larger than the box, moved
+ * back by half a pixel with a transform (a fractional inset would be rounded by the layout):
+ *
+ *   <div data-stroke="line-strong">              ring around the box (radius from --stroke-r)
+ *   <div data-stroke="line" data-edge="bottom">  one side only (header bottom, footer top, quote left)
+ *
+ * On a Retina screen the ring then covers exactly the design's [edge - 0.5, edge + 0.5]. The stand
+ * shifts the whole window by half a pixel like the previews, which puts the ring on whole pixels at
+ * scale 1 too. Colors: line, line-strong, accent. Set --stroke-r to the border-radius of the box.
+ * An elevation shadow of a stroked element goes in --stroke-shadow: cast by the ring, it starts at
+ * the outer edge of the stroke and is never painted under it, as in design.pen.
+ */
+:where([data-stroke]) {
+  position: relative;
+  /* Not inherited from a stroked parent (a button inside a dialog casts no dialog shadow). */
+  --stroke-shadow: none;
+}
+[data-stroke]::after {
+  content: "";
+  position: absolute;
+  inset: 0 -1px -1px 0;
+  z-index: 1;
+  border: 1px solid var(--stroke-c);
+  border-radius: calc(var(--stroke-r, 0px) + 0.5px);
+  transform: translate(-0.5px, -0.5px);
+  box-shadow: var(--stroke-shadow, none);
+  pointer-events: none;
+}
+[data-stroke][data-edge]::after {
+  inset: auto 0;
+  height: 1px;
+  border: 0;
+  border-radius: 0;
+  background: var(--stroke-c);
+}
+[data-stroke][data-edge="bottom"]::after {
+  bottom: -1px;
+  transform: translateY(-0.5px);
+}
+[data-stroke][data-edge="top"]::after {
+  top: 0;
+  transform: translateY(-0.5px);
+}
+[data-stroke][data-edge="left"]::after {
+  inset: 0 auto;
+  left: 0;
+  width: 1px;
+  height: auto;
+  transform: translateX(-0.5px);
+}
+[data-stroke="line"] {
+  --stroke-c: var(--line);
+}
+[data-stroke="line-strong"] {
+  --stroke-c: var(--line-strong);
+}
+[data-stroke="accent"] {
+  --stroke-c: var(--accent);
+}

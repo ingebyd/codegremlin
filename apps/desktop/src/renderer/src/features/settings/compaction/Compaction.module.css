@@ -1,0 +1,61 @@
+/* «Сжатие контекста» (COMPACT-060, not in design.pen): screen 5's rows (SettingsRows) plus what they lack,
+   in the measures of «MCP» (Mcp.module.css). */
+
+.note,
+.emptyRow {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
+}
+.emptyRow {
+  padding: 12px 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+/* The hint of the method: what it does, the cloud note, the missing key; 3 apart like a row's hint. */
+.hints {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.cloud {
+  color: var(--text-2);
+}
+.warn {
+  color: var(--warn-text);
+}
+
+/* A field with its unit, as «MCP»'s threshold line (the field is 28 tall in a 17 tall line). */
+.fieldLine {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-bottom: 6px;
+}
+.unit {
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+/* The key: the field and its buttons in one line, as «Правила Авто»'s add line. */
+.keyForm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: -5px 0;
+}
+.keyForm > span {
+  margin: 0;
+}
+
+.ok {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}

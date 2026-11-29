@@ -1,0 +1,413 @@
+/* Composer (DESIGN-SPEC 7, screens 1, 4, 15, 16, 20). Numbers from design.pen. */
+
+/*
+ * Composer wrap: under the transcript, children centered, gap 6. The column is wider than the
+ * transcript by `--composer-outdent` on each side (POLISH-082, like Claude Code) and the text inside
+ * the box starts that far in, on the transcript text's line. The side padding is the transcript's 32
+ * less the outdent, so the two stay aligned in a narrow chat too and the box keeps 12 to the card's edge.
+ */
+.wrap {
+  --composer-outdent: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 0 calc(32px - var(--composer-outdent)) 16px;
+}
+.column {
+  width: calc(var(--transcript-w) + 2 * var(--composer-outdent));
+  max-width: 100%;
+}
+/* The text (and the queue bar's count) on the transcript text's line. */
+.column .frame,
+.column.queue {
+  padding-left: var(--composer-outdent);
+}
+/* The box and the row under it (GUI-031), gap 8 like the folder row of screen 20. */
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+/*
+ * Row under the box (GUI-031): mode (and «Выбрать папку» on screen 20) left, model right; 28 tall,
+ * padding 0 6 like the folder row of screen 20, so the shield sits at 14 under the text's 14.
+ */
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 6px;
+}
+/* Its controls are the row's own flex items (the mode never shrinks, the folder gives way first). */
+.barLeft {
+  display: contents;
+}
+/* No connection to the daemon: dimmed like the box (DESIGN-SPEC 9.3). */
+.barDimmed {
+  opacity: 0.5;
+}
+
+.frame {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 10px 10px 14px;
+  border-radius: 14px;
+  --stroke-r: 14px;
+  background: var(--raised);
+}
+.dimmed {
+  opacity: 0.5;
+}
+/*
+ * Send in the text's row (GUI-031): padding [10, 10, 10, 14], gap 8, items at the bottom; the text
+ * (line 21) sits 3.5 above and below so one line is centered on the 28 button: 48 tall.
+ */
+.inline {
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 10px 10px 14px;
+}
+.inline .textWrap {
+  flex: 1;
+  min-width: 0;
+  margin: 3.5px 0;
+}
+/* «+» before the text: on the first line's center, like the button. */
+.inline .attach {
+  height: 28px;
+}
+
+.text {
+  display: block;
+  width: 100%;
+  min-height: 21px;
+  /* Not in design.pen: how far the box grows before the text scrolls. */
+  max-height: 240px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: none;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  overflow-y: auto;
+  user-select: text;
+  cursor: text;
+}
+.text::placeholder {
+  color: var(--text-3);
+  opacity: 1;
+}
+/* The text's box: the key hint (POLISH-111) is drawn over it. */
+.textWrap {
+  position: relative;
+}
+.hinted::placeholder {
+  color: transparent;
+}
+/*
+ * Placeholder with key glyphs over the empty text (POLISH-111): the same font and line as the text,
+ * clicks go through to it. The glyphs come from the system font and sit above the line; they are
+ * lowered onto the middle of the lowercase letters. A comma ends with a 7 px space.
+ */
+.hint {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  pointer-events: none;
+  user-select: none;
+}
+.hintKey {
+  position: relative;
+  top: 1.5px;
+  font: inherit;
+}
+.hintComma {
+  margin-right: 7px;
+}
+.text:disabled {
+  cursor: default;
+}
+
+/* Controls row: gap 8, centered; 28 tall (the buttons). */
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+.spacer {
+  flex: 1;
+  height: 1px;
+}
+
+/* Bare button reset for the controls. */
+.btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: default;
+}
+.btn:focus-visible {
+  outline: var(--focus-ring);
+}
+.btn:not(:disabled):hover {
+  background-image: linear-gradient(var(--hover), var(--hover));
+}
+.static {
+  pointer-events: none;
+}
+
+/* «+»: plus 16, text-3. */
+.attach {
+  color: var(--text-3);
+  border-radius: var(--r-key);
+}
+
+/* Mode dropdown: 28, radius 6, gap 6, padding 0 8; shield 14 text-2, label 12.5 text-2, chevron 12 text-3. */
+.mode {
+  height: 28px;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: normal;
+}
+.mode .chevron {
+  color: var(--text-3);
+}
+/* Bypass (7.4): crossed shield and the label in orange. */
+.bypass {
+  color: var(--bypass);
+}
+
+/* Model: 28, radius 6, gap 6, padding 0 8; dot 6; model mono 12 text-1; connection mono 12 text-3; chevron 14. */
+.model {
+  /* Shrinks before the send button is pushed out: long ids and addresses are cut with an ellipsis. */
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 28px;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: normal;
+  white-space: nowrap;
+}
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st-running);
+}
+.dotOff {
+  background: var(--st-error);
+}
+.modelId {
+  min-width: 0;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.conn {
+  flex: 0 1000 auto;
+  min-width: 0;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.connOff {
+  color: var(--error-text);
+}
+.chevron {
+  flex: none;
+  color: var(--text-3);
+}
+
+/* «Выбрать модель»: accent-soft, radius 6, gap 6, padding 0 8; 12.5 / 500 / 1.4 accent, chevron 12 accent. */
+.pick {
+  height: 28px;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+/* Send 28x28, radius 8 (7.2). */
+.send {
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+.sendEmpty {
+  background: var(--line-strong);
+  color: var(--text-3);
+}
+.sendReady {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.sendReady:not(:disabled):hover {
+  background: var(--accent-hover);
+}
+.sendStop {
+  background: var(--text-1);
+}
+.square {
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+  background: var(--card);
+}
+
+/* Screen 4: «⌘↵» mono 12 text-3 before «Начать». */
+.keyHint {
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: normal;
+}
+
+/* Queue bar (7.3): 720 x 36, raised, radius 12, stroke line, gap 10, padding [0, 10, 0, 14]. */
+.queue {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px 0 14px;
+  border-radius: 12px;
+  --stroke-r: 12px;
+  background: var(--raised);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: normal;
+}
+.queueCount {
+  flex: none;
+  color: var(--text-1);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.queueText {
+  flex: 1;
+  min-width: 0;
+  height: 18px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Send now, edit, remove: 24x24, radius 6, icons 15 text-3. */
+.queueBtn {
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--text-3);
+}
+
+/* «Выбрать папку»: 26, radius 6, gap 6, padding 0 8; folder 14 text-3, label 12.5 text-2, chevron 12 text-3. */
+/*
+ * In a narrow chat the folder gives way first (its name is cut), down to its icons (padding 16, folder
+ * 14, chevron 12, gaps 12), so the model stays reachable and nothing overlaps.
+ */
+.folder {
+  flex: 0 1000 auto;
+  min-width: 54px;
+  height: 26px;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: normal;
+  white-space: nowrap;
+}
+.folderLabel {
+  min-width: 0;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.folder svg {
+  flex: none;
+}
+
+/*
+ * The model list opens above the composer box, 13 over it as on screen 20, its right edge on the
+ * model button's (the right end of the row under the box, GUI-031). In a narrow chat it shrinks to
+ * the column (ids cut with an ellipsis) instead of running past the card's left edge.
+ */
+.anchor {
+  position: relative;
+}
+.menuAbove {
+  position: absolute;
+  right: 6px;
+  bottom: calc(100% + 13px);
+  z-index: 10;
+  max-width: calc(100% - 6px);
+}
+
+/* A failed `create` under the composer (not drawn in design.pen). */
+.error {
+  width: var(--transcript-w);
+  max-width: 100%;
+  padding: 0 14px;
+  color: var(--error-text);
+  font-size: 12.5px;
+  line-height: normal;
+}
+/* Under the wider composer column: as wide as the box, the text on the box text's line (POLISH-082). */
+.wrap > .error {
+  width: calc(var(--transcript-w) + 2 * var(--composer-outdent));
+  padding: 0 var(--composer-outdent);
+}
+
+/* The load of the picked model above the composer (CONN-120, not drawn in design.pen): 12.5 text-3, the error red. */
+.loadLine {
+  width: var(--transcript-w);
+  max-width: 100%;
+  padding: 0 14px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: normal;
+}
+.wrap > .loadLine {
+  width: calc(var(--transcript-w) + 2 * var(--composer-outdent));
+  padding: 0 var(--composer-outdent);
+}
+.loadFailed {
+  color: var(--error-text);
+}

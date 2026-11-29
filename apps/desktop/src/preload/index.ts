@@ -1,0 +1,76 @@
+// Preload (sandboxed, contextIsolation on, nodeIntegration off): exposes only `window.agent`.
+import { contextBridge, ipcRenderer } from "electron";
+import { APP_VERSION_ARG, HOME_DIR_ARG, IPC, type AgentApi, type DaemonStatus, type TerminalOpenResult, type UiPrefs } from "../shared/api";
+import { isLanguageChoice, type LanguageChoice } from "../shared/language";
+import { languageFeed } from "./languageFeed";
+
+const homeArg = process.argv.find((a) => a.startsWith(HOME_DIR_ARG));
+const versionArg = process.argv.find((a) => a.startsWith(APP_VERSION_ARG));
+
+const stringList = (x: unknown): string[] => (Array.isArray(x) ? x.filter((l): l is string => typeof l === "string") : []);
+/**
+ * Asked on every load (a reload too), synchronously, so the first render is already in the right language:
+ * the system's languages and the «Язык» choice saved in the prefs.
+ */
+function currentLanguages(): { system: string[]; choice: LanguageChoice } {
+  try {
+    const r = ipcRenderer.sendSync(IPC.languageGet) as { system?: unknown; choice?: unknown } | null;
+    return { system: stringList(r?.system), choice: isLanguageChoice(r?.choice) ? r.choice : "system" };
+  } catch {
+    return { system: [], choice: "system" };
+  }
+}
+const languages = currentLanguages();
+// Changes of the system's languages: listened to from here on, so one that comes while the page loads is kept.
+const systemFeed = languageFeed(
+  (onChange) => ipcRenderer.on(IPC.systemLanguages, (_e: unknown, list: unknown) => onChange(stringList(list))),
+  () => languages.system,
+);
+
+const api: AgentApi = {
+  daemon: () => ipcRenderer.invoke(IPC.daemonStatus) as Promise<DaemonStatus>,
+  restartDaemon: () => ipcRenderer.invoke(IPC.daemonRestart) as Promise<DaemonStatus>,
+  rediscoverDaemon: () => ipcRenderer.invoke(IPC.daemonRediscover) as Promise<DaemonStatus>,
+  homeDir: homeArg ? homeArg.slice(HOME_DIR_ARG.length) : "",
+  appVersion: versionArg ? versionArg.slice(APP_VERSION_ARG.length) : "",
+  systemLanguages: systemFeed.initial,
+  languageChoice: languages.choice,
+  onSystemLanguages: (listener) => systemFeed.subscribe(listener),
+  reveal: (path: string) => ipcRenderer.send(IPC.reveal, path),
+  openFile: (path: string) => ipcRenderer.send(IPC.openFile, path),
+  prefs: {
+    load: () => ipcRenderer.invoke(IPC.prefsLoad) as Promise<UiPrefs>,
+    save: (patch: UiPrefs) => ipcRenderer.send(IPC.prefsSave, patch),
+  },
+  pickFolder: (defaultPath) => ipcRenderer.invoke(IPC.pickFolder, defaultPath) as Promise<string | null>,
+  onNotificationClick: (listener) => {
+    const handler = (_e: unknown, sessionId: unknown) => {
+      if (typeof sessionId === "string") listener(sessionId);
+    };
+    ipcRenderer.on(IPC.notificationClick, handler);
+    return () => ipcRenderer.removeListener(IPC.notificationClick, handler);
+  },
+  terminal: {
+    open: (sessionId, cols, rows) => ipcRenderer.invoke(IPC.terminalOpen, sessionId, cols, rows) as Promise<TerminalOpenResult>,
+    write: (id, data) => ipcRenderer.send(IPC.terminalWrite, id, data),
+    ack: (id, count) => ipcRenderer.send(IPC.terminalAck, id, count),
+    resize: (id, cols, rows) => ipcRenderer.send(IPC.terminalResize, id, cols, rows),
+    close: (id) => ipcRenderer.send(IPC.terminalClose, id),
+    onData: (listener) => {
+      const handler = (_e: unknown, id: unknown, data: unknown) => {
+        if (typeof id === "string" && typeof data === "string") listener(id, data);
+      };
+      ipcRenderer.on(IPC.terminalData, handler);
+      return () => ipcRenderer.removeListener(IPC.terminalData, handler);
+    },
+    onExit: (listener) => {
+      const handler = (_e: unknown, id: unknown, code: unknown) => {
+        if (typeof id === "string") listener(id, typeof code === "number" ? code : 0);
+      };
+      ipcRenderer.on(IPC.terminalExit, handler);
+      return () => ipcRenderer.removeListener(IPC.terminalExit, handler);
+    },
+  },
+};
+
+contextBridge.exposeInMainWorld("agent", api);

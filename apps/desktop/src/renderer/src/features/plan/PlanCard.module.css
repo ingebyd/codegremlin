@@ -1,0 +1,107 @@
+/*
+ * Plan card (DESIGN-SPEC 5.5 element 01), values from design.pen (board «Элементы чата», Plan): stroke line,
+ * radius 10, padding 10 14, gap 2; the head «План» (text-3 12.5) and «2 из 5» (text-3 12) with 6 below; steps
+ * of height 26, gap 10, a 14 mark and the text 13.5: done text-3, under way text-1 500, pending text-2.
+ */
+.plan {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.line {
+  display: flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: default;
+}
+.line:focus-visible {
+  outline: var(--focus-ring);
+}
+.sign {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  width: 14px;
+}
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  --stroke-r: 10px;
+}
+.head {
+  display: flex;
+  align-items: baseline;
+  padding-bottom: 6px;
+  color: var(--text-3);
+}
+.title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.meta {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 26px;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.mark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+.label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.step[data-status="done"] {
+  color: var(--text-3);
+}
+.step[data-status="in_progress"] {
+  color: var(--text-1);
+  font-weight: 500;
+}
+.step[data-status="in_progress"] .mark {
+  color: var(--accent);
+}
+.step[data-status="pending"] {
+  color: var(--text-2);
+}
+.step[data-status="pending"] .mark {
+  color: var(--st-queued);
+}
+.pending,
+.current {
+  display: block;
+  flex: none;
+}

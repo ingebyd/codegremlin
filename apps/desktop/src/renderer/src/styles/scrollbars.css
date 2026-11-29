@@ -1,0 +1,38 @@
+/*
+ * Scrollbars of the whole window (POLISH-089). Not in design.pen. With «always show scrollbars» in
+ * macOS, Chromium draws classic bars: a 15 wide track with a border and a wide thumb. Here every bar
+ * is a custom one instead: the track is invisible (no fill, no border) and the thumb is a rounded
+ * 4 wide pill, half the classic one, in the theme's colors and a little stronger under the pointer.
+ *
+ * A custom bar is never an overlay one: it always takes `--scrollbar-w` from the box it scrolls, so
+ * the width is the same whatever the system setting is. The transcript relies on that to keep its
+ * text on the composer's line (Transcript.module.css, `.scroll`).
+ */
+::-webkit-scrollbar {
+  width: var(--scrollbar-w);
+  height: var(--scrollbar-w);
+  background: transparent;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-track-piece,
+::-webkit-scrollbar-corner {
+  background: transparent;
+  border: 0;
+}
+::-webkit-scrollbar-button {
+  display: none;
+}
+/* The thumb is drawn inside a transparent border: 8 of bar, 4 of thumb, 2 clear on each side. */
+::-webkit-scrollbar-thumb {
+  min-height: 24px;
+  min-width: 24px;
+  border: var(--scrollbar-inset) solid transparent;
+  border-radius: var(--scrollbar-w);
+  background: var(--scrollbar-thumb);
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background: var(--scrollbar-thumb-hover);
+  background-clip: padding-box;
+}

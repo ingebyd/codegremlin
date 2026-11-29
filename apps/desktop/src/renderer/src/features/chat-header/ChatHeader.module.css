@@ -1,0 +1,161 @@
+/*
+ * The lead of the collapsed header folds with the sidebar (GUI-017): its column grows from nothing
+ * as the chat card slides left, so the title moves smoothly. Shown, it pulls the header padding from
+ * 20 to design.pen's 12 of the collapsed header; folded, it cancels the header gap of 10.
+ */
+.leadFold {
+  display: grid;
+  flex: none;
+  grid-template-columns: 0fr;
+  margin: 0 -10px 0 0;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-columns var(--dur-sidebar) var(--ease-sidebar),
+    margin var(--dur-sidebar) var(--ease-sidebar),
+    opacity var(--dur-sidebar) var(--ease-sidebar),
+    visibility 0s linear var(--dur-sidebar);
+}
+.leadFold[data-shown] {
+  grid-template-columns: 1fr;
+  margin: 0 0 0 -8px;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    grid-template-columns var(--dur-sidebar) var(--ease-sidebar),
+    margin var(--dur-sidebar) var(--ease-sidebar),
+    opacity var(--dur-sidebar) var(--ease-sidebar),
+    visibility 0s linear 0s;
+}
+/* «Collapsed lead» (screen 2): traffic lights with padding-right 8, three 28 icon buttons, a 1x16
+   line-strong divider; gap 8. */
+.lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 28px;
+  /* Clips while folding; the margin keeps the focus ring of the icons. */
+  overflow: clip;
+  overflow-clip-margin: 4px;
+}
+.lights {
+  display: flex;
+  padding-right: 8px;
+  -webkit-app-region: drag;
+}
+.divider {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  background: var(--line-strong);
+}
+/* «Menu»: a bare 16 ellipsis icon, text-3. */
+.menu {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-3);
+  cursor: default;
+}
+/* Not in design.pen (Decisions 2026-11-20): hover fill over, keyboard focus ring. */
+.menu:hover {
+  background: var(--hover);
+}
+.menu:focus-visible {
+  outline: var(--focus-ring);
+}
+/* Pushes the right panel button to the end of the row. */
+.spacer {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Path of an open chip (design.pen «Crumb», screens 17, 18): the parent in text-3 and a «/» in
+   line-strong, 14 on a 1.2 line, gap 8; the header gap of 10 follows before the chip's title. */
+.crumb {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.parent {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+/* Not in design.pen (Decisions 2026-11-20): hover fill over, keyboard focus ring. */
+.parent:hover {
+  background: var(--hover);
+}
+.parent:focus-visible {
+  outline: var(--focus-ring);
+}
+.slash {
+  flex: none;
+  color: var(--line-strong);
+  font-size: 14px;
+  line-height: 1.2;
+}
+/* «Остановить»: an 8x8 square, radius 1.5, text-2 (the «Продолжить» play icon is text-2 too). */
+.stopMark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+  background: var(--text-2);
+}
+.playMark {
+  color: var(--text-2);
+}
+/* Branch pill (design.pen «Branch», screens 1, 15-18): gives way before the title when room is short. */
+.branch {
+  flex: 0 1 auto;
+}
+
+/* Worktree note (DESIGN-SPEC 4, screen 1): mono 11.5 in text-3 on the right. The box shrinks far ahead
+   of the title and the branch pill, so it is the first to give way when the row is short; once it is
+   narrower than the note, the note wraps after the empty ::before onto a hidden second line and goes
+   whole instead of being cut. */
+.worktree {
+  display: flex;
+  flex-grow: 0;
+  flex-shrink: 1000;
+  flex-basis: auto;
+  flex-wrap: wrap;
+  min-width: 0;
+  height: 16px;
+  overflow: hidden;
+}
+/* A full-height first line: a note that does not fit wraps below it, out of the box. */
+.worktree::before {
+  content: "";
+  width: 0;
+  height: 16px;
+}
+.worktree > span {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}

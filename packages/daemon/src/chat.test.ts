@@ -1,0 +1,242 @@
+// A chat session (POLISH-113): no folder at all, no file and chip tools, a prompt of its own, back after a restart,
+// its «Всегда» rules removed with it.
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { localModel } from "./models.ts";
+import { PermissionRules } from "./permissions/store.ts";
+import { systemPromptBuilder } from "./prompts/index.ts";
+import { unsupportedCreateFields } from "./protocol-compat.ts";
+import { startServer, type DaemonServer } from "./server.ts";
+import { SessionManager, type SessionRecord } from "./sessions.ts";
+import { SessionStore } from "./store.ts";
+import { createFakeLlm, deferred, type FakeLlm } from "./testing/fake-llm.ts";
+import { TEST_TOKEN, TestClient } from "./testing/ws-client.ts";
+import { createTools } from "./tools/index.ts";
+
+let root: string;
+let scratchDir: string;
+let store: SessionStore<SessionRecord>;
+const servers: DaemonServer[] = [];
+const clients: TestClient[] = [];
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), "agent-chat-")));
+  scratchDir = join(root, "home", "scratch");
+  store = new SessionStore<SessionRecord>(join(root, "home", "sessions"));
+});
+
+afterEach(async () => {
+  for (const c of clients.splice(0)) c.close();
+  for (const s of servers.splice(0)) await s.stop();
+  await rm(root, { recursive: true, force: true });
+});
+
+async function startDaemon(llm: FakeLlm, opts: { permissions?: PermissionRules; maxConcurrent?: number } = {}) {
+  const manager = new SessionManager({
+    streamFn: llm.streamFn,
+    modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+    toolsFactory: createTools,
+    store,
+    systemPrompt: systemPromptBuilder(),
+    scratchDir,
+    worktreesDir: join(root, "home", "worktrees"),
+    ...(opts.permissions ? { permissions: opts.permissions } : {}),
+    ...(opts.maxConcurrent ? { maxConcurrent: opts.maxConcurrent } : {}),
+  });
+  await manager.restore();
+  const server = startServer({
+    manager,
+    port: 0,
+    probeModels: async () => ({ online: true, models: [{ id: "fake-model", contextWindow: 4096 }] }),
+    llmUrl: "http://llm.test/v1",
+    token: TEST_TOKEN,
+  });
+  servers.push(server);
+  const client = await TestClient.connect(server.url);
+  clients.push(client);
+  client.send({ t: "hello", token: TEST_TOKEN });
+  const init = await client.waitFor("init");
+  return { manager, server, client, init };
+}
+
+async function stopDaemon(d: Awaited<ReturnType<typeof startDaemon>>): Promise<void> {
+  const drained = d.manager.shutdown();
+  await d.server.stop();
+  await drained;
+}
+
+describe("chat session", () => {
+  test("create makes no folder; no file or chip tools; a prompt without files or a repository", async () => {
+    const llm = createFakeLlm();
+    llm.reply({ text: ["Hi."] });
+    const d = await startDaemon(llm);
+    expect(d.init.protocolVersion).toBeGreaterThanOrEqual(18);
+    // `cwd`, `inPlace`, `scratch` and the chip model are ignored.
+    d.client.send({ t: "create", reqId: "r1", cwd: "/somewhere", chat: true, scratch: true, inPlace: false, chipModel: "other", chipConnectionId: "gone", prompt: "hello" });
+    const { id } = await d.client.waitFor("created");
+    const done = await d.client.waitFor("session", (m) => m.session.id === id && m.session.status === "done");
+    expect(done.session).toMatchObject({ chat: true, repoRoot: "", cwd: "", branch: null, isolation: "in-place" });
+    expect(done.session.scratch).toBeUndefined();
+    expect(done.session.chipModel).toBeUndefined();
+    expect(existsSync(join(scratchDir, id))).toBe(false);
+    expect(existsSync(scratchDir)).toBe(false);
+    const call = llm.calls[0]!;
+    expect(call.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary"]);
+    for (const word of ["Working folder", "`read`", "`write`", "`bash`", "start_task", "worktree", "branch", "repository", "{{"]) {
+      expect(call.systemPrompt).not.toContain(word);
+    }
+    expect(call.systemPrompt).toContain("This is a chat");
+    // No chips, no changes view.
+    await expect(d.manager.startChip(id, { quote: "x", text: "y" })).rejects.toMatchObject({ code: "scratch_chip" });
+    await expect(d.manager.changes(id)).rejects.toMatchObject({ code: "scratch_changes" });
+    await expect(d.manager.startTask(id, { title: "x", brief: "y" })).rejects.toThrow("without a folder");
+    await stopDaemon(d);
+  });
+
+  test("comes back after a restart as a chat; an edited record cannot give it a folder", async () => {
+    const llm = createFakeLlm();
+    llm.reply({ text: ["One."] }, { text: ["Two."] });
+    const d = await startDaemon(llm);
+    const meta = await d.manager.create({ cwd: "", chat: true, prompt: "hello", model: "m" });
+    await d.client.waitFor("session", (m) => m.session.id === meta.id && m.session.status === "done");
+    await stopDaemon(d);
+    const [record] = await store.load();
+    // No `cwd` at all is fine for a chat (codex round 2): it never uses one.
+    const { cwd: _cwd, ...noCwd } = record!;
+    await store.save({ ...noCwd, repoRoot: "/etc", isolation: "worktree", worktree: "/etc", branch: "x" } as SessionRecord);
+    const d2 = await startDaemon(llm);
+    expect(d2.manager.get(meta.id)).toMatchObject({ chat: true, cwd: "", repoRoot: "", isolation: "in-place", branch: null });
+    expect(d2.manager.get(meta.id)!.worktree).toBeUndefined();
+    d2.manager.prompt(meta.id, "again");
+    await d2.client.waitFor("session", (m) => m.session.id === meta.id && m.session.status === "done");
+    expect(llm.calls[1]!.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary"]);
+    await stopDaemon(d2);
+  });
+
+  test("delete removes it and its «Всегда» rules; a restart drops rules of a chat that is gone", async () => {
+    const llm = createFakeLlm();
+    llm.reply({ text: ["Hi."] });
+    const permissions = new PermissionRules();
+    const d = await startDaemon(llm, { permissions });
+    const a = await d.manager.create({ cwd: "", chat: true, prompt: "a", model: "m" });
+    await d.client.waitFor("session", (m) => m.session.id === a.id && m.session.status === "done");
+    // Its rules live under a key of its own, not a path (a moved data folder keeps them).
+    const key = `chat:${a.id}`;
+    await permissions.addProjectRules(key, [{ kind: "command", prefix: "ls" }]);
+    await permissions.addProjectRules("chat:gone-chat", [{ kind: "command", prefix: "ls" }]);
+    d.client.send({ t: "delete", id: a.id });
+    await d.client.waitFor("sessionDeleted", (m) => m.id === a.id);
+    expect(permissions.projectRules(key)).toEqual([]);
+    expect(await store.load()).toEqual([]);
+    await stopDaemon(d);
+    await startDaemon(llm, { permissions });
+    await Bun.sleep(20);
+    expect(permissions.projectRules("chat:gone-chat")).toEqual([]);
+  });
+
+  test("a restart keeps the rules of a chat that is still there", async () => {
+    const llm = createFakeLlm();
+    llm.reply({ text: ["Hi."] });
+    const permissions = new PermissionRules();
+    const d = await startDaemon(llm, { permissions });
+    const a = await d.manager.create({ cwd: "", chat: true, prompt: "a", model: "m" });
+    await d.client.waitFor("session", (m) => m.session.id === a.id && m.session.status === "done");
+    await permissions.addProjectRules(`chat:${a.id}`, [{ kind: "command", prefix: "ls" }]);
+    await stopDaemon(d);
+    await startDaemon(llm, { permissions });
+    await Bun.sleep(20);
+    expect(permissions.projectRules(`chat:${a.id}`)).toHaveLength(1);
+  });
+
+  test("the chat list's order (POLISH-114): a new message and its reply move `updatedAt`, a rename does not", async () => {
+    const llm = createFakeLlm();
+    llm.reply({ text: ["A."] });
+    llm.reply({ text: ["B."] });
+    llm.reply({ text: ["A again."] });
+    const d = await startDaemon(llm);
+    const a = await d.manager.create({ cwd: "", chat: true, prompt: "a", model: "m" });
+    await d.client.waitFor("session", (m) => m.session.id === a.id && m.session.status === "done");
+    await Bun.sleep(5);
+    const b = await d.manager.create({ cwd: "", chat: true, prompt: "b", model: "m" });
+    await d.client.waitFor("session", (m) => m.session.id === b.id && m.session.status === "done");
+    const bDone = d.manager.get(b.id)!.updatedAt;
+    expect(bDone).toBeGreaterThan(d.manager.get(a.id)!.updatedAt);
+    // A rename is not activity.
+    await Bun.sleep(5);
+    await d.manager.rename(a.id, "renamed");
+    expect(d.manager.get(a.id)!.updatedAt).toBeLessThan(bDone);
+    // A new message is: the turn's start and its reply put the older chat ahead.
+    await Bun.sleep(5);
+    d.client.send({ t: "prompt", id: a.id, text: "again" });
+    // (The client keeps every event: skip those of the first turn.)
+    const running = await d.client.waitFor("session", (m) => m.session.id === a.id && m.session.status === "running" && m.session.title === "renamed");
+    expect(running.session.updatedAt).toBeGreaterThan(bDone);
+    const done = await d.client.waitFor("session", (m) => m.session.id === a.id && m.session.status === "done" && m.session.recap === "A again.");
+    expect(done.session.updatedAt).toBeGreaterThanOrEqual(running.session.updatedAt);
+    expect(d.manager.get(b.id)!.updatedAt).toBe(bDone);
+    await stopDaemon(d);
+  });
+
+  test("a message sent while the chat answers is activity too; the end of a turn has one time, on disk and for the clients (POLISH-114, codex round 1)", async () => {
+    const llm = createFakeLlm();
+    const gate = deferred();
+    llm.reply({ text: ["A."], gate: gate.promise });
+    llm.reply({ text: ["B."] });
+    llm.reply({ text: ["A follow-up."] });
+    const d = await startDaemon(llm);
+    const a = await d.manager.create({ cwd: "", chat: true, prompt: "a", model: "m" });
+    await llm.waitForCall(1);
+    const b = await d.manager.create({ cwd: "", chat: true, prompt: "b", model: "m" });
+    await d.client.waitFor("session", (m) => m.session.id === b.id && m.session.status === "done");
+    const bDone = d.manager.get(b.id)!.updatedAt;
+    expect(d.manager.get(a.id)!.updatedAt).toBeLessThanOrEqual(bDone);
+    await Bun.sleep(5);
+    d.client.send({ t: "prompt", id: a.id, text: "more" });
+    const moved = await d.client.waitFor("session", (m) => m.session.id === a.id && m.session.status === "running" && m.session.updatedAt > bDone);
+    expect(moved.session.updatedAt).toBeGreaterThan(bDone);
+    gate.resolve();
+    const done = await d.client.waitFor("session", (m) => m.session.id === a.id && m.session.status === "done");
+    const saved = (await store.load()).find((r) => r.id === a.id)!;
+    expect(saved.updatedAt).toBe(done.session.updatedAt);
+    await stopDaemon(d);
+  });
+
+  test("a message to a chat already waiting in the queue is activity (POLISH-114, codex round 2)", async () => {
+    const llm = createFakeLlm();
+    const gate = deferred();
+    llm.reply({ text: ["A."], gate: gate.promise });
+    llm.reply({ text: ["B."] });
+    const d = await startDaemon(llm, { maxConcurrent: 1 });
+    await d.manager.create({ cwd: "", chat: true, prompt: "a", model: "m" });
+    await llm.waitForCall(1);
+    const b = await d.manager.create({ cwd: "", chat: true, prompt: "b", model: "m" });
+    await d.client.waitFor("session", (m) => m.session.id === b.id && m.session.status === "queued");
+    const before = d.manager.get(b.id)!.updatedAt;
+    await Bun.sleep(5);
+    d.client.send({ t: "prompt", id: b.id, text: "more" });
+    const moved = await d.client.waitFor("session", (m) => m.session.id === b.id && m.session.updatedAt > before);
+    expect(moved.session.status).toBe("queued");
+    gate.resolve();
+    await d.client.waitFor("session", (m) => m.session.id === b.id && m.session.status === "done");
+    await stopDaemon(d);
+  });
+
+  test("Code Mode in a chat: the script section without the file tools; other sessions keep them", () => {
+    const build = systemPromptBuilder();
+    const chat = build({ cwd: "", chat: true, codeMode: true });
+    expect(chat).toContain("mcp_search");
+    expect(chat).not.toContain("`bash`");
+    expect(chat).not.toContain("{{");
+    const project = build({ cwd: "/p", codeMode: true });
+    expect(project).toContain("`read`, `write`, `edit` and `bash` stay direct tools");
+    expect(project).not.toContain("{{");
+  });
+
+  test("an older daemon would ignore `chat`: the client must not send it", () => {
+    expect(unsupportedCreateFields({ connections: true, permissionModes: true, scratch: true }, { chat: true })).toEqual(["chat"]);
+    expect(unsupportedCreateFields({ connections: true, permissionModes: true, scratch: true, chat: true }, { chat: true })).toEqual([]);
+  });
+});

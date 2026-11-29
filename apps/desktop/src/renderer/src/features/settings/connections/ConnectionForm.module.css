@@ -1,0 +1,108 @@
+/* The connection form (not in design.pen): screen 5's rows, then the check result and the actions. */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.title {
+  margin: 0;
+  color: var(--text-1);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+}
+.rows {
+  display: flex;
+  flex-direction: column;
+}
+/* A field: 28 tall, card, stroke line-strong, radius 6 (the rename field's shape, screen 11). The
+   stroke is on a box around the input: an input has no ::after for it. */
+.box {
+  display: inline-flex;
+  width: 360px;
+  max-width: 100%;
+  height: 28px;
+  margin: -5px 0;
+  border-radius: 6px;
+  --stroke-r: 6px;
+  background: var(--card);
+}
+.box:focus-within {
+  --stroke-c: var(--accent);
+}
+.input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13px;
+  outline: none;
+  caret-color: var(--text-1);
+}
+.input::placeholder {
+  color: var(--text-3);
+}
+.mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.link,
+.link2,
+.danger {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 13px;
+  line-height: 18px;
+  cursor: default;
+}
+.link2 {
+  color: var(--text-2);
+}
+.danger {
+  color: var(--error-text);
+}
+.muted {
+  color: var(--text-3);
+  font-size: 13.5px;
+  line-height: 18px;
+}
+.result,
+.error {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.result[data-bad],
+.error {
+  color: var(--error-text);
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.spacer {
+  flex: 1;
+}
+.testButton {
+  color: var(--accent);
+}
+.link:hover,
+.link2:hover,
+.danger:hover {
+  text-decoration: underline;
+}
+.link:focus-visible,
+.link2:focus-visible,
+.danger:focus-visible {
+  outline: var(--focus-ring);
+  border-radius: 4px;
+}

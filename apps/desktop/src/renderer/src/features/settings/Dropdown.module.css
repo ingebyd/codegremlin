@@ -1,0 +1,41 @@
+.wrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  min-width: 0;
+}
+/* Value, then the 13 chevron in text-3, gap 6. */
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  font: inherit;
+  cursor: default;
+}
+.chevron {
+  flex: none;
+  color: var(--text-3);
+}
+.trigger:focus-visible {
+  outline: var(--focus-ring);
+  border-radius: 4px;
+}
+.trigger:disabled {
+  opacity: var(--disabled-opacity);
+}
+/* Not in design.pen: the menu 6 under the value. A long list scrolls inside it (Menu maxHeight). */
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: -8px;
+  z-index: 20;
+}
+.right {
+  right: -8px;
+  left: auto;
+}

@@ -1,0 +1,40 @@
+/* Session and chip status (DESIGN-SPEC 1.2): a 16x16 slot with an 8px mark in the middle. */
+.slot {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+.mark {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c);
+}
+/* Hollow ring: 1.5px stroke centered on the 8px circle. */
+.queued {
+  --c: var(--st-queued);
+  background: none;
+  box-shadow: 0 0 0 0.75px var(--c), inset 0 0 0 0.75px var(--c);
+}
+/* Dot with a 3px halo outside. */
+.running {
+  --c: var(--st-running);
+  box-shadow: 0 0 0 3px var(--st-running-halo);
+}
+.waiting {
+  --c: var(--st-waiting);
+}
+.done {
+  --c: var(--st-done);
+}
+.error {
+  --c: var(--st-error);
+}
+/* Square 8x8 with radius 2. */
+.stopped {
+  --c: var(--st-stopped);
+  border-radius: 2px;
+}

@@ -1,0 +1,202 @@
+// Electron main: one window, the daemon behind it, the daemon address for the renderer, and main's own
+// daemon connection for the macOS notifications (CHIP-029).
+import { createRequire } from "node:module";
+import { isAbsolute, join } from "node:path";
+import { DaemonClient } from "@code-gremlin/client";
+import { app, BrowserWindow, ipcMain, nativeTheme, shell, systemPreferences, type IpcMainEvent } from "electron";
+import { IPC, type DaemonStatus } from "../shared/api";
+import { resolveLanguage } from "../shared/language";
+import dockIcon from "./assets/code-gremlin-icon.png?asset";
+import { DaemonController, daemonLaunch } from "./daemon";
+import { registerFolderHandlers } from "./folders";
+import { createElectronNotifier } from "./notifications";
+import { migratePrefsFile, PrefsFile } from "./prefs";
+import { openAsText } from "./openFile";
+import { SessionWatcher } from "./sessionWatcher";
+import { registerTerminalHandlers } from "./terminalIpc";
+import { TerminalManager, terminalEnv, userShell } from "./terminals";
+import { applyTheme } from "./theme";
+import { createMainWindow, isAppUrl } from "./window";
+
+/** electron-vite sets this in dev: the renderer comes from the Vite server. */
+const rendererUrl = process.env.ELECTRON_RENDERER_URL;
+
+/**
+ * Origin of the renderer, sent to the daemon in GREMLIN_ALLOWED_ORIGINS (GUI-011): the Vite server in
+ * dev, `file://` for the built app loaded from disk.
+ */
+const rendererOrigin = rendererUrl ? new URL(rendererUrl).origin : "file://";
+
+const daemon = new DaemonController({
+  ...daemonLaunch({ isPackaged: app.isPackaged, appPath: app.getAppPath(), resourcesPath: process.resourcesPath }),
+  allowedOrigins: [rendererOrigin],
+  log: (line) => console.log(`[daemon] ${line}`),
+});
+
+// One app per user: a second launch focuses the first window instead of starting another daemon
+// against the same GREMLIN_HOME.
+if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on("second-instance", () => {
+  const win = BrowserWindow.getAllWindows()[0];
+  if (!win) {
+    // macOS keeps the app running with no window; a second launch opens one.
+    if (app.isReady()) createMainWindow(rendererUrl);
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  win.focus();
+});
+
+// Main's own daemon connection for the notifications (CHIP-029), set up below. Every daemon status
+// main hands out goes to it too: after a restart or a rediscover it follows the daemon's new address.
+let watcher: SessionWatcher | null = null;
+const tracked = (status: Promise<DaemonStatus>): Promise<DaemonStatus> => watcher?.track(status) ?? status;
+
+// The token goes only to the app's own page, never to another document a frame may load.
+ipcMain.handle(IPC.daemonStatus, (event) => {
+  const url = event.senderFrame?.url;
+  if (!url || !isAppUrl(url, rendererUrl)) throw new Error("daemon status is for the app window only");
+  // A window that loads during a restart gets the restarted daemon's address.
+  return tracked(daemon.current());
+});
+
+const fromAppPage = (event: Pick<IpcMainEvent, "senderFrame">) => {
+  const url = event.senderFrame?.url;
+  return !!url && isAppUrl(url, rendererUrl);
+};
+
+// «Перезапустить демон» of the «Нет связи с демоном» strip (GUI-015).
+ipcMain.handle(IPC.daemonRestart, (event) => {
+  if (!fromAppPage(event)) throw new Error("daemon restart is for the app window only");
+  return tracked(daemon.restart());
+});
+ipcMain.handle(IPC.daemonRediscover, (event) => {
+  if (!fromAppPage(event)) throw new Error("daemon status is for the app window only");
+  return tracked(daemon.rediscover());
+});
+
+// «Показать в Finder» of a session (GUI-012): reveals its folder.
+ipcMain.on(IPC.reveal, (event, path: unknown) => {
+  if (!fromAppPage(event) || typeof path !== "string" || !isAbsolute(path)) return;
+  shell.showItemInFolder(path);
+});
+
+// A line of the changes view (PANEL-093): the file in the system's text editor. `open -t`, not
+// `shell.openPath`: a file the agent made (a script, an app) must open as text, never run.
+ipcMain.on(IPC.openFile, (event, path: unknown) => {
+  if (!fromAppPage(event) || typeof path !== "string" || !isAbsolute(path)) return;
+  void openAsText(path);
+});
+
+/** userData folder of the app before the rename to Code Gremlin (GUI-018): it took the package name. */
+const LEGACY_USER_DATA = "desktop";
+
+// Remembered window state (last open session, project order) in userData. The file of the app
+// before the rename moves here once.
+const userData = app.getPath("userData");
+const legacyUserData = join(app.getPath("appData"), LEGACY_USER_DATA);
+try {
+  const moved = migratePrefsFile(legacyUserData, userData);
+  if (moved === "moved") console.log(`moved window state from ${legacyUserData} to ${userData}`);
+  if (moved === "exists") console.log(`window state of ${legacyUserData} left as it is: ${userData} has its own`);
+} catch (err) {
+  console.error("cannot move window state:", err);
+}
+const prefs = PrefsFile.in(userData);
+// «Тема» (POLISH-116): the saved choice before the first window, so it opens in that theme.
+applyTheme(nativeTheme, prefs.load().theme);
+ipcMain.handle(IPC.prefsLoad, (event) => {
+  if (!fromAppPage(event)) throw new Error("prefs are for the app window only");
+  return prefs.load();
+});
+ipcMain.on(IPC.prefsSave, (event, patch: unknown) => {
+  if (!fromAppPage(event)) return;
+  try {
+    prefs.save(patch);
+  } catch (err) {
+    console.error("cannot save window state:", err);
+  }
+  // A new «Тема» applies at once, even if the file could not be written.
+  if (patch && typeof patch === "object" && "theme" in patch) applyTheme(nativeTheme, prefs.load().theme);
+});
+
+// «Системный» (POLISH-075): the page asks for the system's languages on every load, from the same source
+// as the notifications (not navigator.languages: Chromium puts the app locale first there).
+// The saved choice comes with them (POLISH-076): the first render is in the chosen language.
+ipcMain.on(IPC.languageGet, (event) => {
+  event.returnValue = fromAppPage(event) ? { system: app.getPreferredSystemLanguages(), choice: prefs.load().language ?? "system" } : { system: [], choice: "system" };
+});
+
+registerFolderHandlers(rendererUrl);
+// A click on a notification remembers its session as the open one: a window that is still loading, or
+// a new one after the last was closed, starts on it (`lastSessionId`).
+const rememberSession = (sessionId: string) => {
+  try {
+    prefs.save({ lastSessionId: sessionId });
+  } catch (err) {
+    console.error("cannot save window state:", err);
+  }
+};
+const notifier = createElectronNotifier({
+  remember: rememberSession,
+  reopen: () => {
+    if (app.isReady()) createMainWindow(rendererUrl);
+  },
+});
+watcher = new SessionWatcher({
+  createClient: ({ url, token }) => new DaemonClient({ url, token }),
+  // A daemon the app attached to may come back on another address while no window is open.
+  rediscover: () => daemon.rediscover(),
+  notify: (n) => notifier.show(n),
+  // The UI language, as the renderer picks it (SPEC 8.1): the one set in settings or the system's.
+  language: () => resolveLanguage(prefs.load().language, app.getPreferredSystemLanguages()),
+  // A deleted session takes its shells with it (PANEL-094).
+  onSessions: (sessions) => terminals.retainSessions(new Set(sessions.map((s) => s.id))),
+});
+
+// The user's shells of the «Терминал» tab (PANEL-094): in the session's folder as main's daemon connection
+// knows it. node-pty (native) loads on the first shell: an app without it still starts, a shell then fails
+// with `spawn_failed`.
+const requireNative = createRequire(import.meta.url);
+const terminals = new TerminalManager({
+  spawn: (file, args, options) => (requireNative("node-pty") as typeof import("node-pty")).spawn(file, args, options),
+  folderOf: (sessionId) => watcher?.session(sessionId)?.cwd ?? null,
+  shell: () => userShell(),
+  env: () => terminalEnv(),
+});
+registerTerminalHandlers(terminals, fromAppPage);
+
+let quitting = false;
+app.on("before-quit", (e) => {
+  if (quitting) return;
+  // Stop our daemon first; the app quits once it has exited.
+  e.preventDefault();
+  quitting = true;
+  watcher?.stop();
+  void Promise.all([terminals.closeAll(), daemon.stop()]).finally(() => app.quit());
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
+
+void app.whenReady().then(() => {
+  // The built app takes its icon from the bundle; in dev Electron's own icon is replaced here.
+  app.dock?.setIcon(dockIcon);
+  app.setAboutPanelOptions({ applicationName: app.name });
+  // «Системный» follows macOS (POLISH-075): a change of the preferred languages goes to the windows;
+  // the notifications read the list each time.
+  if (process.platform === "darwin") {
+    systemPreferences.subscribeNotification("AppleLanguagePreferencesChangedNotification", () => {
+      const languages = app.getPreferredSystemLanguages();
+      for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.systemLanguages, languages);
+    });
+  }
+  void tracked(daemon.start()).then((status) => {
+    if (status.state === "failed") console.error(`daemon: ${status.code}${status.detail ? ` (${status.detail})` : ""}`);
+  });
+  createMainWindow(rendererUrl);
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createMainWindow(rendererUrl);
+  });
+});

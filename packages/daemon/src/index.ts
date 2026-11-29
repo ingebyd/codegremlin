@@ -1,0 +1,163 @@
+// Daemon entry point: `bun src/index.ts`.
+import { selectCompactionMethod } from "./compaction/jev.ts";
+import { OpenRouter } from "./compaction/openrouter.ts";
+import { CompactionSettingsStore } from "./compaction/settings.ts";
+import { ConnectionRegistry } from "./connection-registry.ts";
+import { configPath, urlOf } from "./connections.ts";
+import { daemonInfoPath, daemonToken, removeDaemonInfo, writeDaemonInfo } from "./daemon-info.ts";
+import { FileKeyStore, secretsPath } from "./keystore.ts";
+import { LLM_URL } from "./models.ts";
+import { ProfileRegistry } from "./profiles.ts";
+import { sessionModelHooks } from "./session-models.ts";
+import { discoverServers } from "./discovery.ts";
+import { parseAllowedOrigins, startServer } from "./server.ts";
+import { systemPromptBuilder } from "./prompts/index.ts";
+import { SessionManager, type SessionRecord } from "./sessions.ts";
+import { PermissionRules } from "./permissions/store.ts";
+import { describeMigration, legacyHome, migrateHome } from "./migrate-home.ts";
+import { SessionStore, defaultSessionsDir, gremlinHome } from "./store.ts";
+import { createTools } from "./tools/index.ts";
+import { McpManager } from "./mcp/manager.ts";
+import { McpRegistry } from "./mcp/registry.ts";
+import { sessionMcpRevision, sessionMcpTools } from "./mcp/tools.ts";
+
+const DEFAULT_PORT = 7777;
+
+function parsePort(raw: string | undefined): number {
+  if (!raw) return DEFAULT_PORT;
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`GREMLIN_PORT must be a port number, got "${raw}"`);
+  }
+  return port;
+}
+
+const port = parsePort(process.env.GREMLIN_PORT);
+/** Browser origins allowed to connect, e.g. the Electron renderer (`GREMLIN_ALLOWED_ORIGINS`). */
+const allowedOrigins = parseAllowedOrigins(process.env.GREMLIN_ALLOWED_ORIGINS);
+
+// The default data folder of the app before the rename moves to the new one once (GUI-018).
+// An explicit GREMLIN_HOME is the caller's choice and is never filled from the old folder.
+if (!process.env.GREMLIN_HOME) {
+  const migration = await migrateHome(legacyHome(), gremlinHome()).catch((err: unknown) => {
+    console.error(`cannot move the data folder ${legacyHome()} to ${gremlinHome()}:`, err);
+    process.exit(1);
+  });
+  const line = describeMigration(migration);
+  if (migration.result === "legacy-daemon-running") {
+    console.error(line);
+    process.exit(1);
+  }
+  console.log(line);
+}
+
+// Connections (SPEC 4.1): `config.json`, keys in `secrets.json` (0600; rights wider than that are
+// narrowed here, a broken file is left as it is and its keys are missing).
+const { store: keys, warnings: keyWarnings } = await FileKeyStore.open(secretsPath());
+for (const w of keyWarnings) console.warn(w);
+const { registry, warnings } = await ConnectionRegistry.load({
+  path: configPath(),
+  keys,
+  llmUrl: LLM_URL,
+});
+for (const w of warnings) console.warn(w);
+
+// Model profiles (SPEC 4.3): `profiles` in the same `config.json`.
+const { registry: profiles, warnings: profileWarnings } = await ProfileRegistry.load({ path: configPath(), connections: registry });
+for (const w of profileWarnings) console.warn(w);
+
+const hooks = sessionModelHooks(registry, { profiles });
+
+// Permission rules (SPEC 7): Auto's lists and the projects' «Всегда» rules, in `config.json` too.
+const permissions = await PermissionRules.load(configPath());
+for (const w of permissions.warnings) console.warn(w);
+
+// MCP servers (MCP-047): `mcpServers` and `mcpApprovals` in `config.json`, secret values in `secrets.json`.
+const { registry: mcpRegistry, warnings: mcpWarnings } = await McpRegistry.load({ path: configPath(), keys });
+for (const w of mcpWarnings) console.warn(w);
+// Idle stdio servers stop after 10 minutes unless a session works in their folder (`manager` below).
+let folderBusy: (root: string | null) => boolean = () => false;
+const mcp = new McpManager({ registry: mcpRegistry, folderBusy: (root) => folderBusy(root) });
+
+// Context compaction (M6): `compaction` in `config.json`.
+const { store: compaction, warnings: compactionWarnings } = await CompactionSettingsStore.load(configPath());
+for (const w of compactionWarnings) console.warn(w);
+// The `jev` method's OpenRouter key (COMPACT-058) lives in `secrets.json` with the connections' keys.
+const openRouter = new OpenRouter(keys);
+
+const sessionsDir = defaultSessionsDir();
+const manager = new SessionManager({
+  // The files each turn of a session in git changed (CHAT-101).
+  turnChanges: true,
+  // A chat turn without a `chapter` call: the daemon asks the model whether a new chapter starts (POLISH-124).
+  chapterCheck: true,
+  connections: registry.all(),
+  // At create and restore: the model as far as it can be known; every run builds it again (`prepareRun`).
+  modelFactory: hooks.modelFactory,
+  prepareRun: hooks.prepareRun,
+  toolsFactory: createTools,
+  store: new SessionStore<SessionRecord>(sessionsDir),
+  systemPrompt: systemPromptBuilder(),
+  permissions: permissions.rules,
+  // MCP tools reach the model before each turn (MCP-048); a removed worktree's servers stop.
+  mcpTools: sessionMcpTools(mcp, () => mcpRegistry.settings()),
+  mcpServerRevision: sessionMcpRevision(mcp),
+  onWorktreeRemoved: (path) => void mcp.stopFolder(path).catch((err) => console.warn(`[mcp] cannot stop the servers of ${path}:`, err)),
+  compactionThreshold: () => compaction.settings().threshold,
+  compactionMethod: selectCompactionMethod(() => compaction.settings().method, openRouter),
+});
+folderBusy = (root) => manager.mcpFolderBusy(root);
+
+// Saved sessions come back before any client connects (SPEC 9).
+const restored = await manager.restore();
+console.log(`restored ${restored.length} session(s) from ${sessionsDir}`);
+
+const token = daemonToken();
+const server = startServer({
+  manager,
+  port,
+  connections: registry,
+  probeConnection: hooks.probeConnection,
+  discover: () => discoverServers(),
+  profiles,
+  profileDefaults: hooks.profileDefaults,
+  llmUrl: LLM_URL,
+  token,
+  allowedOrigins,
+  mcp: { registry: mcpRegistry, manager: mcp },
+  compaction,
+  openRouter,
+});
+
+// Clients find the port and the token here. Never printed: the file is owner-only.
+const infoPath = daemonInfoPath();
+const published = writeDaemonInfo(infoPath, { port: server.port, pid: process.pid, token, startedAt: Date.now() });
+
+let stopping = false;
+async function shutdown(signal: string, exitCode = 0): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  if (signal) console.log(`${signal}: stopping daemon`);
+  // shutdown() refuses new work at once, then waits for runs and store writes to settle.
+  const drained = manager.shutdown();
+  // The file may become visible before the write resolves: remove it only after that.
+  await published.catch(() => {});
+  // Early, so new clients see no daemon instead of one that refuses work.
+  await removeDaemonInfo(infoPath).catch((err) => console.error(`cannot remove ${infoPath}:`, err));
+  await server.stop();
+  await drained;
+  // MCP server processes end with the daemon (stdin closed, then SIGTERM, then SIGKILL).
+  await mcp.close().catch((err) => console.error("cannot stop the MCP servers:", err));
+  process.exit(exitCode);
+}
+// Before the file is published, so a launcher that stops the daemon right away still gets it removed.
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+
+try {
+  await published;
+} catch (err) {
+  console.error(`cannot write ${infoPath}:`, err);
+  await shutdown("", 1);
+}
+console.log(`code-gremlin daemon listening on ${server.url} (connections: ${registry.all().map((c) => `${c.id} ${urlOf(c)}`).join(", ")})`);

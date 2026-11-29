@@ -1,0 +1,210 @@
+/* «Правила Авто» (CONN-040, compact since POLISH-119; not in design.pen): screen 5's rows, the right panel's tabs. */
+.note,
+.empty,
+.emptyRow {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
+}
+.empty,
+.emptyRow {
+  font-size: 13px;
+  line-height: 18px;
+}
+.emptyRow {
+  padding: 8px 0;
+}
+.rows {
+  display: flex;
+  flex-direction: column;
+}
+/* A rule: the model table's row shape (screen 5): padding 8 0, stroke at the bottom. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 34px;
+  padding: 8px 0;
+}
+.pattern {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+.text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-1);
+  font-size: 13.5px;
+  line-height: 18px;
+}
+.date {
+  flex: none;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
+}
+/* Add: the field alone, Enter adds. */
+.add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.add > span {
+  margin: 0;
+}
+/* A project: its name and folder as a server row's head on screen 5 (name 14 / 500, path mono). */
+.project {
+  display: flex;
+  flex-direction: column;
+  padding-top: 8px;
+}
+.projectHead {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 0;
+}
+.projectName {
+  flex: none;
+  color: var(--text-1);
+  font-size: 14px;
+  font-weight: 500;
+}
+.projectPath {
+  min-width: 0;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Tabs: the right panel's tab shape (28 tall, radius 6, raised when active), a count after the name. */
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 16px 0 8px;
+}
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 400;
+  cursor: default;
+}
+.tab:hover {
+  color: var(--text-2);
+}
+.tabActive,
+.tabActive:hover {
+  background: var(--raised);
+  color: var(--text-1);
+  font-weight: 500;
+}
+.tab:focus-visible {
+  outline: var(--focus-ring);
+}
+.count {
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 400;
+}
+/* A list's panel: note and reset, the field, its error, the chips. */
+.panel[hidden] {
+  display: none;
+}
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+}
+.panelHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+.panelHead > button {
+  flex: none;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* A command: mono text, the remove cross on the chip. Built-in ones on the sunken fill in text-2. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 2px 0 8px;
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text-1);
+  --stroke-r: 6px;
+}
+.builtIn {
+  background: var(--sunken);
+  color: var(--text-2);
+}
+.chipText {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chipRemove {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-3);
+  cursor: default;
+}
+.chipRemove:not(:disabled):hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+.chipRemove:focus-visible {
+  outline: var(--focus-ring);
+}
+.chipRemove:disabled {
+  opacity: 0.4;
+}
+.legend {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}

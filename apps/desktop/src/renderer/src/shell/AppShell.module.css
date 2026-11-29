@@ -1,0 +1,112 @@
+/*
+ * Window layout (DESIGN-SPEC 2): sidebar 264 on the window background, chat card, right panel 320,
+ * 8 between the columns and from the window edges.
+ */
+.window {
+  /* Duration of the sidebar transition under way: the target state's (GUI-017). */
+  --dur-sidebar: var(--dur-sidebar-expand);
+  position: relative;
+  display: flex;
+  gap: var(--gap-window);
+  width: 100%;
+  height: 100%;
+  padding: var(--gap-window);
+  background: var(--bg);
+}
+/*
+ * The top strip of the window drags it, and a double click on it does what the title bar of a macOS
+ * window does (POLISH-086; Electron performs it natively, by the system setting): the window
+ * padding above the columns, and the gap left of the chat and of the right panel down to the bottom
+ * of the card headers. The column headers drag themselves. Not hit by the pointer, they only mark
+ * the region. The left padding is left out: with the sidebar collapsed it is the strip that floats
+ * the sidebar out (features/sidebar/connected.module.css).
+ */
+.window::before,
+.chat::before,
+.rightPanel::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  -webkit-app-region: drag;
+}
+.window::before {
+  top: 0;
+  right: 0;
+  left: var(--gap-window);
+  height: var(--gap-window);
+}
+.chat::before,
+.rightPanel::before {
+  top: calc(-1 * var(--gap-window));
+  left: calc(-1 * var(--gap-window));
+  width: var(--gap-window);
+  height: calc(var(--gap-window) + var(--chat-header-h));
+}
+/* Collapsed, the gap left of the chat is the left padding of the window. */
+.window[data-sidebar="collapsed"] .chat::before {
+  display: none;
+}
+.window[data-sidebar="collapsed"] {
+  --dur-sidebar: var(--dur-sidebar-collapse);
+}
+/*
+ * The sidebar column (GUI-017, as in the user's reference recording). Collapsing folds its width
+ * and the gap after it to nothing, so the chat card slides over it; the content stays where it is,
+ * clipped by the card's edge, and fades out. Expanding is the reverse. `visibility` goes after the
+ * fold, so a folded sidebar is not painted or hit.
+ */
+.sidebar {
+  display: flex;
+  flex: none;
+  justify-content: flex-start;
+  width: var(--sidebar-w);
+  min-height: 0;
+  margin-right: 0;
+  /* Shadows of the rows and «Новая сессия» may reach into the gap; the card covers it while folding. */
+  overflow: clip;
+  overflow-clip-margin: var(--gap-window);
+  transition:
+    width var(--dur-sidebar) var(--ease-sidebar),
+    margin-right var(--dur-sidebar) var(--ease-sidebar),
+    visibility 0s linear 0s;
+}
+.window[data-sidebar="collapsed"] .sidebar {
+  width: 0;
+  margin-right: calc(-1 * var(--gap-window));
+  visibility: hidden;
+  transition:
+    width var(--dur-sidebar) var(--ease-sidebar),
+    margin-right var(--dur-sidebar) var(--ease-sidebar),
+    visibility 0s linear var(--dur-sidebar);
+}
+.sidebarBody {
+  display: flex;
+  flex: none;
+  width: var(--sidebar-w);
+  min-height: 0;
+  transition: opacity var(--dur-sidebar) var(--ease-sidebar);
+}
+.window[data-sidebar="collapsed"] .sidebarBody {
+  opacity: 0;
+}
+.chat {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+/*
+ * With the sidebar collapsed the chat header is 40 instead of 52, so its lead, title and the fixed
+ * traffic lights share one line, the center 28 of the window (GUI-017, Decisions 2026-11-20).
+ */
+.window[data-sidebar="collapsed"] .chat {
+  --chat-header-h: var(--chat-header-collapsed-h);
+}
+.rightPanel {
+  position: relative;
+  display: flex;
+  flex: none;
+  width: var(--right-panel-w);
+  min-height: 0;
+}

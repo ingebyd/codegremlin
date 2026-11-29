@@ -1,0 +1,14 @@
+import { expect, test } from "bun:test";
+import { capitalize, slugify, truncate } from "../src/strings.js";
+
+test("slugify", () => {
+  expect(slugify("Hello World")).toBe("hello-world");
+});
+
+test("capitalize", () => {
+  expect(capitalize("shop")).toBe("Shop");
+});
+
+test("truncate", () => {
+  expect(truncate("abcdef", 4)).toBe("abc…");
+});

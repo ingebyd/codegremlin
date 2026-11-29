@@ -1,0 +1,180 @@
+/* Screen 4 body: padding [24, 32, 72, 32], column 680 centered, gap 24. */
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 24px 32px 72px;
+  overflow-y: auto;
+}
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 680px;
+  max-width: 100%;
+}
+
+/* Heading: gap 6; title 24 / 500 / 1.2 text-1; sub 14 text-3. */
+.heading {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.title {
+  margin: 0;
+  color: var(--text-1);
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 1.2;
+}
+.sub {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 14px;
+  line-height: normal;
+}
+
+.fields {
+  display: flex;
+  flex-direction: column;
+}
+/* Field: stroke top line, gap 16, padding [11, 0]; label 150 14 text-3; value vertical gap 3. */
+.field {
+  display: flex;
+  gap: 16px;
+  padding: 11px 0;
+}
+.label {
+  flex: none;
+  width: 150px;
+  color: var(--text-3);
+  font-size: 14px;
+  line-height: normal;
+}
+.value {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hint {
+  color: var(--text-3);
+  font-size: 12.5px;
+  /* design.pen gives a 12.5 Geist line 16 px, Chromium's normal is 17. */
+  line-height: 16px;
+}
+
+/* «Сервер не отвечает» under the model (not drawn in design.pen). */
+.hintError {
+  color: var(--error-text);
+}
+
+.icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-2);
+}
+.name {
+  flex: none;
+  color: var(--text-1);
+  font-size: 14px;
+  line-height: normal;
+  white-space: nowrap;
+}
+.path {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: normal;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.link {
+  flex: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: normal;
+  cursor: default;
+}
+.link:focus-visible,
+.dropdown:focus-visible {
+  outline: var(--focus-ring);
+}
+
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st-running);
+}
+.dotOff {
+  background: var(--st-error);
+}
+/* Dropdown: gap 6; model and connection mono 13; chevron 13 text-3. */
+.dropdown {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: normal;
+  white-space: nowrap;
+  cursor: default;
+}
+.static {
+  pointer-events: none;
+}
+.model {
+  color: var(--text-1);
+}
+.conn {
+  color: var(--text-3);
+}
+.chevron {
+  color: var(--text-3);
+}
+.mode {
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 14px;
+}
+.bypass {
+  color: var(--bypass);
+}
+
+/* The model list under the «Модель» value (not drawn in design.pen). */
+.anchor {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.menuBelow {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 10;
+}

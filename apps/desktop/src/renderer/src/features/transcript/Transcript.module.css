@@ -1,0 +1,674 @@
+/*
+ * Transcript (DESIGN-SPEC 5.1, 5.5 element 06, 5.6). Numbers from design.pen: screen 1 «Transcript»,
+ * screen 14, board 6 section 06. Literal colors of the design live in code-tokens.css.
+ */
+
+/*
+ * Scroll area: the whole slot. The content sticks to the bottom while it is shorter (justify end).
+ * The bar (POLISH-089) takes `--scrollbar-w` on the right; a gutter as wide is kept on both sides at
+ * all times and the content's side padding is that much less than 32, so the text starts 32 from the
+ * card's edges as before: the column stays centered on the card, on the composer's line (POLISH-082)
+ * in a wide chat and a narrow one, and does not move when the text starts to scroll.
+ */
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+}
+.content {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  min-height: 100%;
+  padding: 20px calc(32px - var(--scrollbar-w));
+  /* The selection menu (POLISH-079) is placed in this box and scrolls with the text. */
+  position: relative;
+}
+/* Column 720, gap 18; reasoning sits 12 above what follows it (element 06). */
+.column {
+  display: flex;
+  flex-direction: column;
+  width: var(--transcript-w);
+  max-width: 100%;
+  user-select: text;
+}
+.column > * {
+  flex: none;
+  min-width: 0;
+}
+.column > * + * {
+  margin-top: 18px;
+}
+/* A chip's column is 16 apart (screens 17, 18). */
+.column[data-chip] > * + * {
+  margin-top: 16px;
+}
+.column > .thinking + * {
+  margin-top: 12px;
+}
+/* Tool calls in a row are a group 8 apart (screens 17, 18 «Tools»). */
+.column > .tool + .tool {
+  margin-top: 8px;
+}
+
+/*
+ * User message: right, bubble up to 520 wide (DESIGN-SPEC 5.1; Decisions: a short text gets a narrower
+ * bubble, design.pen draws 520), raised, radius 12, padding 10/14, 14/1.5.
+ */
+.user {
+  display: flex;
+  justify-content: flex-end;
+}
+.bubble {
+  min-width: 0;
+  max-width: min(520px, 100%);
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--raised);
+  color: var(--text-1);
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/*
+ * A message the model has not read yet (POLISH-121): the message muted, a 12 note under it on the right, 4 apart.
+ * It becomes an ordinary message once the agent takes it.
+ */
+.waiting {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.waiting > :first-child {
+  opacity: 0.55;
+}
+.waitingNote {
+  align-self: flex-end;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* Agent text: markdown blocks 10 apart; paragraphs 14/1.55. */
+.md {
+  color: var(--text-1);
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.md > * + * {
+  margin-top: 10px;
+}
+/* Browser margins off; :where keeps the reset below the spacing rules. */
+:where(.md) :where(p, ol, ul, pre, table, blockquote, h1, h2, h3, h4, h5, h6, hr) {
+  margin-block: 0;
+}
+.md :is(strong, b) {
+  font-weight: 500;
+}
+.md a {
+  color: var(--accent);
+  text-decoration: none;
+  cursor: pointer;
+}
+.md :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.md blockquote {
+  padding: 2px 0 2px 14px;
+  color: var(--text-2);
+}
+.md hr {
+  height: 1px;
+  border: 0;
+  background: var(--line);
+}
+
+/* The footnotes heading is for screen readers only (remark-gfm marks it sr-only). */
+.md :global(.sr-only) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Lists: padding-left 4, items 4 apart, the number (text-3) in a 22 column. */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 0 0 4px;
+  list-style: none;
+  counter-reset: item var(--start, 0);
+}
+.list > .li {
+  display: flex;
+  counter-increment: item;
+}
+.list > .li::before {
+  flex: none;
+  width: 22px;
+  color: var(--text-3);
+}
+ol.list > .li::before {
+  content: counter(item) ".";
+}
+ul.list > .li::before {
+  content: "•";
+}
+.liBody {
+  flex: 1;
+  min-width: 0;
+}
+.liBody > * + * {
+  margin-top: 4px;
+}
+
+/* Inline code: raised, radius 4, padding 1/5, mono 12.5. */
+.inlineCode {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--raised);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: normal;
+}
+
+/* Tables: the chips table of screen 1 (header 12 text-3 padding 6, rows 13.5 padding 8, gap 16). */
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.table th {
+  padding: 6px 16px 6px 0;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.55;
+  text-align: left;
+  box-shadow: inset 0 -1px var(--line);
+}
+.table td {
+  padding: 8px 16px 8px 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  box-shadow: inset 0 -1px var(--line);
+}
+.table :is(th, td):last-child {
+  padding-right: 0;
+}
+
+/* Streaming caret: 7x15, radius 1, text-2, 3 after the text, on the bottom of the line. */
+.caret {
+  display: inline-block;
+  width: 7px;
+  height: 15px;
+  margin-left: 3px;
+  border-radius: 1px;
+  background: var(--text-2);
+  vertical-align: bottom;
+}
+
+/* Code block: sunken, stroke line, radius 10, padding 12/16, rows 2 apart. */
+.code {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: var(--sunken);
+  --stroke-r: 10px;
+}
+.codeHead {
+  display: flex;
+  padding-bottom: 6px;
+}
+.codePath {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: normal;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.copy {
+  display: flex;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  cursor: default;
+}
+.copy:focus-visible {
+  outline: var(--focus-ring);
+}
+.codeLines {
+  display: grid;
+  gap: 2px;
+  overflow-x: auto;
+}
+.codeLine {
+  min-height: 20px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre;
+  color: var(--code-plain);
+}
+
+/* Tool call: one row (gap 8, mono 12.5); expanded, the output 6 below. */
+.tool {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.toolHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: normal;
+  text-align: left;
+  cursor: default;
+  user-select: text;
+}
+.toolHead:focus-visible {
+  outline: var(--focus-ring);
+}
+.dim {
+  flex: none;
+  color: var(--text-3);
+}
+.toolArgs {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ok {
+  flex: none;
+  color: var(--st-running);
+}
+.fail {
+  flex: none;
+  color: var(--st-error);
+}
+/* Interrupted by a stop (screen 18): the stopped square 12. */
+.interrupted {
+  flex: none;
+  color: var(--st-stopped);
+}
+/* Running: an accent ring 12 with a 260° arc, turning. */
+.spinner {
+  display: block;
+  flex: none;
+  color: var(--accent);
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/*
+ * Output of a call: sunken, stroke line, radius 8, padding 10/12, mono 12/1.6, lines 2 apart, at most
+ * 12 lines, then it scrolls. The stroke is on the box and the scrolling inside it: a stroke ring in
+ * a scroll container would overflow it by half a pixel and scroll with the text.
+ */
+.output {
+  border-radius: 8px;
+  background: var(--sunken);
+  --stroke-r: 8px;
+}
+.outScroll {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: calc(12 * 19.2px + 11 * 2px + 20px);
+  padding: 10px 12px;
+  overflow-y: auto;
+  border-radius: inherit;
+}
+.outLine {
+  flex: none;
+  min-height: 19.2px;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.outError {
+  color: var(--tool-error-text);
+}
+.outLabel {
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: normal;
+}
+.outDetail {
+  color: var(--text-2);
+}
+/* A result the model got cut (COMPACT-063): a mark on the row, the numbers above the output. */
+.cutBadge {
+  flex: none;
+  color: var(--st-waiting);
+}
+.cutNote {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--sunken);
+  color: var(--st-waiting);
+  font-size: 12px;
+  line-height: 1.4;
+  --stroke-r: 8px;
+}
+/* Images of a tool result (MCP-055): each at most the output's width and 320 tall, in a row while they fit. */
+.images {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+}
+/* An image held back: a line of its own, wherever it falls among the images. */
+.imageNote {
+  flex: 1 0 100%;
+}
+.image {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+/* Reasoning (element 06): a 13/1.5 text-3 row; expanded, the text 20 in, after a line-strong rule. */
+.thinking {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.thinkingHead {
+  display: flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: default;
+}
+.thinkingHead:focus-visible {
+  outline: var(--focus-ring);
+}
+.thinkingMeta {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: normal;
+}
+.thinkingBody {
+  padding-left: 20px;
+}
+.quote {
+  padding: 2px 0 2px 14px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Turn error (5.6, screen 14): tinted fill, red stroke, radius 10, padding 12/14, gap 8. */
+.turnError {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--turn-error-bg);
+  --stroke-r: 10px;
+  --stroke-c: var(--turn-error-stroke);
+}
+.turnHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.turnDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--st-error);
+}
+.turnTitle {
+  flex: none;
+  color: var(--text-1);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.turnMeta {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: normal;
+  text-align: right;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.turnBody {
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+  /* A long tool name (POLISH-068) wraps instead of being cut. */
+  overflow-wrap: anywhere;
+}
+.turnActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+/* The user stopped the reply. */
+.stopped {
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/*
+ * MCP call (MCP-052): the server as a tag before the tool's own name. Not in design.pen: the inline code
+ * tag of a reply (raised, radius 4) at the row's mono size.
+ */
+.mcpName {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  max-width: 45%;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: normal;
+}
+.mcpServer {
+  flex: none;
+  max-width: 160px;
+  overflow: hidden;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--text-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mcpName > .dim {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/*
+ * The calls of a script (MCP-052): 20 in under the head (like expanded reasoning), set off by the same
+ * line-strong rule on the left, one row each, 6 apart.
+ */
+.scriptCalls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-left: 6px;
+  padding: 2px 0 2px 14px;
+}
+.nested {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.nestedError {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--tool-error-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/*
+ * The line under a finished turn's last reply (POLISH-083, no design): on the right, 6 under the reply, in the
+ * style of the transcript's time labels (mono 12, text-3). The tooltip opens above it, right-aligned.
+ */
+.column > .turnStats {
+  margin-top: 6px;
+}
+.turnStats {
+  display: flex;
+  justify-content: flex-end;
+}
+.turnStatsText {
+  position: relative;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+.turnStatsText:focus-visible {
+  border-radius: 4px;
+  outline: var(--focus-ring);
+}
+.turnStatsTip {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 2;
+  height: auto;
+  padding: 6px 10px;
+  font-family: var(--font);
+}
+.turnStatsLines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+}
+
+/*
+ * Step group (POLISH-087): the steps between two texts of the model as one block. Running: one line, the
+ * accent ring on the left, the current step (a verb, then the path or the command in mono). Done: the summary
+ * line in the reasoning row's look; open, the rows as they were, 8 apart, under the summary.
+ */
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.stepsHead {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: default;
+}
+.stepsHead:focus-visible {
+  outline: var(--focus-ring);
+}
+.stepsSign {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  width: 14px;
+}
+.stepsVerb {
+  flex: none;
+  color: var(--text-2);
+}
+.stepsHead > .toolArgs {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: normal;
+}
+.stepsSummary {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.stepsList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 22px;
+}
+.stepsList > .thinking + * {
+  margin-top: 4px;
+}

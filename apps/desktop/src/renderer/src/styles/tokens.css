@@ -1,0 +1,221 @@
+/*
+ * Design tokens. Source of truth: variables of design/design.pen (theme axis `mode`), read with the
+ * pencil MCP tools, plus the few literal values the frames use (shadows, scrim, traffic lights).
+ * DESIGN-SPEC 1.1-1.4. Do not tweak by eye: change design.pen first, then copy the value here.
+ *
+ * Theme follows the system (prefers-color-scheme). The visual check switches it with Electron's
+ * nativeTheme.themeSource, so there is no in-page override.
+ */
+:root {
+  color-scheme: dark;
+
+  --bg: #232326;
+  --card: #1c1c1f;
+  --raised: #2c2c30;
+  --sunken: #19191c;
+  --popover: #2a2a2e;
+  --line: #ffffff14;
+  --line-strong: #ffffff22;
+  --text-1: #ededed;
+  --text-2: #a1a1a6;
+  --text-3: #808086;
+  --accent: #86a8ff;
+  --accent-ink: #0b1020;
+  --accent-soft: #86a8ff24;
+  --selection: #86a8ff40;
+  --active: #323237;
+  --hover: #ffffff08;
+
+  --st-queued: #5a5a60;
+  --st-running: #4cc38a;
+  --st-running-halo: #4cc38a40;
+  --st-waiting: #e2a64b;
+  --st-done: #6f6f75;
+  --st-error: #e5484d;
+  --st-stopped: #8a8a90;
+  --bypass: #e8964a;
+  --warn-text: #d9a866;
+  --error-text: #e8797c;
+  /* «Нет связи с демоном» strip (screen 16): fill and bottom stroke. */
+  --daemon-banner-bg: #e5484d14;
+  --daemon-banner-stroke: #e5484d47;
+  /*
+   * Categories of the «Контекст» block (DESIGN-SPEC 8.1): the bar and the legend, the same in both themes
+   * (design.pen literals). Сообщения take --accent, the buffer --text-3 at 0.35, free space the track
+   * (--raised). MCP tools have no frame in design.pen (PANEL-090): a violet next to the others.
+   */
+  --ctx-tool-output: #4fb3a5;
+  --ctx-tools: #d9a35b;
+  --ctx-mcp-tools: #8f7fd6;
+  --ctx-system-prompt: #c7798f;
+  /*
+   * ANSI colors of the «Терминал» tab (PANEL-094, screens 23): green, yellow and red are design.pen's
+   * literals, blue is --accent; the rest is not in the design and sits next to them. Bright black (zsh
+   * suggestions, comments) is --text-3.
+   */
+  --term-black: #3a3a3f;
+  --term-red: #d97c7f;
+  --term-green: #6fbf8e;
+  --term-yellow: #e2a64b;
+  --term-blue: #86a8ff;
+  --term-magenta: #b89af0;
+  --term-cyan: #5fbfcf;
+  --term-white: #d4d4d8;
+
+  /*
+   * Elevation (effects in design.pen). On a stroked element the design casts the shadow from the box
+   * with the outer half of its stroke and never paints it under the stroke: give it to the stroke
+   * ring with --stroke-shadow (styles/stroke.css), not to the element's box-shadow.
+   */
+  --shadow-menu: 0 10px 28px #00000066;
+  /* The bar over selected text (screen 8). */
+  --shadow-toolbar: 0 8px 24px #00000066;
+  --shadow-popover-lg: 0 12px 32px #00000066;
+  --shadow-tooltip: 0 4px 12px #00000066;
+  --shadow-dialog: 0 20px 48px #00000080;
+  --shadow-new-session: none;
+  --scrim: #0000008c;
+  --new-session-bg: var(--raised);
+  /* Active sidebar row (screen 1): dark active + stroke line-strong; light card + stroke line + shadow. */
+  --row-active-bg: var(--active);
+  --row-active-stroke: var(--line-strong);
+  --shadow-row-active: none;
+  /* Row being renamed (screen 11): dark raised, no stroke; light like the active row. */
+  --row-renaming-bg: var(--raised);
+  --row-renaming-stroke: transparent;
+  --shadow-row-renaming: none;
+  /* Floating sidebar over the collapsed window (screen 3). */
+  --shadow-sidebar-overlay: 0 16px 48px #00000099;
+  /* Icon button under the pointer or pressed in (screen 3): dark raised; light card + stroke + shadow. */
+  --pressed-bg: var(--raised);
+  --pressed-stroke: transparent;
+  --shadow-pressed: none;
+  /* Scrollbar thumb (POLISH-089, styles/scrollbars.css). Not in design.pen. */
+  --scrollbar-thumb: #ffffff40;
+  --scrollbar-thumb-hover: #ffffff66;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+
+    --bg: #ebebe9;
+    --card: #fbfbfa;
+    --raised: #f1f1ef;
+    --sunken: #f5f5f3;
+    --popover: #ffffff;
+    --line: #18181b14;
+    --line-strong: #18181b24;
+    --text-1: #2a2a2e;
+    --text-2: #5a5a61;
+    --text-3: #7c7c83;
+    --accent: #3358d4;
+    --accent-ink: #ffffff;
+    --accent-soft: #3358d414;
+    --selection: #3358d42e;
+    --active: #ffffff;
+    --hover: #18181b0a;
+
+    --st-queued: #a3a3ab;
+    --st-running: #1e9e62;
+    --st-running-halo: #1e9e6233;
+    --st-waiting: #d08a12;
+    --st-done: #a3a3ab;
+    --st-error: #d93036;
+    --st-stopped: #8e8e96;
+    --bypass: #c2620a;
+    --warn-text: #9a5b00;
+  --error-text: #cf222e;
+    --daemon-banner-bg: #d9303612;
+    --daemon-banner-stroke: #d9303640;
+
+    --shadow-menu: 0 10px 28px #18181b1f;
+    --shadow-toolbar: 0 8px 24px #18181b1f;
+    --shadow-popover-lg: 0 12px 32px #18181b1f;
+    --shadow-tooltip: 0 4px 12px #18181b1f;
+    --shadow-dialog: 0 20px 48px #18181b29;
+    --shadow-new-session: 0 1px 2px #18181b0f;
+    --scrim: #18181b40;
+    --new-session-bg: var(--card);
+    --row-active-bg: var(--card);
+    --row-active-stroke: var(--line);
+    --shadow-row-active: 0 1px 2px #18181b0f;
+    --row-renaming-bg: var(--card);
+    --row-renaming-stroke: var(--line);
+    --shadow-row-renaming: 0 1px 2px #18181b0f;
+    --shadow-sidebar-overlay: 0 16px 48px #18181b29;
+    --pressed-bg: var(--card);
+    --pressed-stroke: var(--line);
+    --shadow-pressed: 0 1px 2px #18181b0f;
+    --scrollbar-thumb: #18181b40;
+    --scrollbar-thumb-hover: #18181b66;
+    --term-black: #2a2a2e;
+    --term-red: #c4383d;
+    --term-green: #2f8a57;
+    --term-yellow: #a86a00;
+    --term-blue: #3358d4;
+    --term-magenta: #8a4fc7;
+    --term-cyan: #1f7f8f;
+    --term-white: #8e8e96;
+  }
+}
+
+:root {
+  /*
+   * Type (DESIGN-SPEC 1.3): Geist for the interface, Geist Mono for branches, paths, keys, models.
+   * Neither has ⌘. design.pen draws it with Hiragino Sans (the width of «⌘N» in the design, 16px at
+   * 11px, matches only that font), so it is the first fallback here.
+   */
+  --font: "Geist", "Hiragino Sans", sans-serif;
+  --mono: "Geist Mono", "Hiragino Sans", monospace;
+
+  /* Scrollbars (POLISH-089): the bar's width and the clear space on each side of its thumb. */
+  --scrollbar-w: 8px;
+  --scrollbar-inset: 2px;
+
+  /* Radii (DESIGN-SPEC 1.4). */
+  --r-window: 12px;
+  --r-card: 14px;
+  --r-popover: 12px;
+  --r-menu: 10px;
+  --r-btn: 8px;
+  --r-btn-sm: 7px;
+  --r-ctl: 6px;
+  --r-key: 4px;
+
+  /* Layout (DESIGN-SPEC 2). */
+  --gap-window: 8px;
+  --sidebar-w: 264px;
+  --right-panel-w: 320px;
+  --transcript-w: 720px;
+  --chat-header-h: 52px;
+  /* Chat header with the sidebar collapsed: the traffic lights' line (GUI-017, Decisions), centered
+     on y 30 of the window since the lights moved 2 down (GUI-015, Decisions 2026-11-20). */
+  --chat-header-collapsed-h: 44px;
+
+  /*
+   * Motion of the sidebar (GUI-017, not in design.pen), taken from the user's reference recording
+   * (2026-11-20): collapsing 250 ms, expanding 300 ms, both on a slow start and a long settle; the
+   * floating sidebar fades in place in 200 ms. «Reduce motion» in the system turns them off
+   * (global.css).
+   */
+  --dur-sidebar-collapse: 250ms;
+  --dur-sidebar-expand: 300ms;
+  --dur-overlay: 200ms;
+  --ease-sidebar: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /*
+   * States design.pen does not draw, decided by the user on 2026-11-20 (docs/prd/gui.md, Decisions):
+   * hover = hover fill over the button, the main button's accent 8% darker; no pressed look;
+   * keyboard focus = 2px accent-soft ring; disabled = opacity 0.5; switch on = accent, knob
+   * accent-ink on the right. `data-force-state="hover|focus"` shows them in the stand.
+   */
+  --focus-ring: 2px solid var(--accent-soft);
+  --accent-hover: color-mix(in srgb, var(--accent) 92%, #000000);
+  --disabled-opacity: 0.5;
+
+  /* macOS traffic lights: fixed colors, not themed. Drawn only by the stand; the app gets native ones. */
+  --tl-close: #ff5f57;
+  --tl-min: #febc2e;
+  --tl-max: #28c840;
+}

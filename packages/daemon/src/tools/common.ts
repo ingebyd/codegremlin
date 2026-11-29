@@ -1,0 +1,119 @@
+import { realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import type { AgentToolResult } from "@mariozechner/pi-agent-core";
+
+/** Default cap for tool output that goes back to the model (SPEC 6.4). */
+export const MAX_OUTPUT_BYTES = 30 * 1024;
+
+export interface ToolOptions {
+  /** Working directory of the session. Relative paths resolve against it. */
+  cwd: string;
+}
+
+/**
+ * Relative paths are joined to `cwd`; absolute paths are used as is. Not `path.resolve`: it folds
+ * `link/..` by text, while the filesystem (and `bash` in the same folder) follows the link first.
+ */
+export function resolvePath(cwd: string, path: string): string {
+  return isAbsolute(path) ? path : `${cwd.replace(/\/+$/, "")}/${path}`;
+}
+
+/** Throws when the run was stopped: pi still calls the remaining tools of a batch after an abort. */
+export function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new Error("Aborted: the session was stopped");
+}
+
+const fileLocks = new Map<string, Promise<unknown>>();
+
+/**
+ * Lock key of a file: its real path, so a symlink and its target share one lock. A file that does
+ * not exist yet uses the real path of its folder plus its name, which is the key it will have once
+ * created. Lowercase, so case variants of a name on a case-insensitive volume (macOS default) share
+ * it too; on a case-sensitive volume that only serializes a few more calls.
+ */
+async function lockKey(path: string): Promise<string> {
+  const real = await realpath(path).catch(() => null);
+  if (real) return real.toLowerCase();
+  const dir = await realpath(dirname(path)).catch(() => null);
+  return (dir ? join(dir, basename(path)) : resolve(path)).toLowerCase();
+}
+
+/**
+ * Calls that spell the path the same way take their place in the file's queue in the order they
+ * were made: each waits until the previous call with that spelling has taken its own. Keys resolve
+ * in parallel otherwise, so a slow or stalled lookup delays only calls with the same spelling (which
+ * would stall on the same lookup anyway). Calls that reach one file by different spellings (a
+ * symlink, another case) still never overlap, but their order is not guaranteed: within a session
+ * tools run one at a time, and between sessions the order carries no meaning.
+ */
+const spellingTurns = new Map<string, Promise<unknown>>();
+
+/**
+ * Run `fn` while holding a lock on the file at `path`, shared by every session in this process.
+ * Calls for the same file run one after another; other files are not blocked.
+ */
+export async function withFileLock<T>(path: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const key = lockKey(path);
+  // A stop while waiting for the lock ends the wait (MCP-050: a stopped script must not wait for another
+  // session's lock). `fn` still gets its turn then and must check the abort first; once it runs, it is waited for.
+  let started = false;
+  const guarded = () => {
+    started = true;
+    return fn();
+  };
+  // Chained synchronously, so calls with one spelling queue in the order they were made.
+  const queued = (spellingTurns.get(path) ?? Promise.resolve()).then(async () => {
+    const k = await key;
+    const previous = fileLocks.get(k) ?? Promise.resolve();
+    const run = previous.then(guarded, guarded);
+    const tail = run.catch(() => undefined);
+    fileLocks.set(k, tail);
+    // The entry goes once this turn has really ended: a caller that stopped waiting leaves it queued, so a
+    // later writer still waits for the one holding the lock now.
+    void tail.then(() => {
+      if (fileLocks.get(k) === tail) fileLocks.delete(k);
+    });
+    return { k, run };
+  });
+  const turn = queued.catch(() => undefined);
+  spellingTurns.set(path, turn);
+  const { run } = await queued.finally(() => {
+    if (spellingTurns.get(path) === turn) spellingTurns.delete(path);
+  });
+  if (!signal || started) return await run;
+  return await new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      if (!started) reject(new Error("Aborted: the session was stopped"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    run.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+export function textResult<T>(text: string, details: T): AgentToolResult<T> {
+  return { content: [{ type: "text", text }], details };
+}
+
+/** The head of `text` that fits in `maxBytes` of UTF-8, never splitting a character. */
+export function truncateUtf8(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= maxBytes) return text;
+  let end = maxBytes;
+  // Back off continuation bytes so the cut lands on a character boundary.
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--;
+  return buf.subarray(0, end).toString("utf8");
+}
+
+/** The tail of `text` that fits in `maxBytes` of UTF-8, never splitting a character. */
+export function tailUtf8(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= maxBytes) return text;
+  let start = buf.length - maxBytes;
+  while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start++;
+  return buf.subarray(start).toString("utf8");
+}
+
+export function formatBytes(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
+}

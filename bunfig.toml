@@ -1,0 +1,4 @@
+# `bun test` from the repo root runs only the daemon suite. The vendored pi packages
+# use vitest (`pnpm test:pi`), and Bun cannot run them.
+[test]
+root = "packages/daemon"

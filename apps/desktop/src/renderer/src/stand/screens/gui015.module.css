@@ -1,0 +1,15 @@
+/* «Архив» of the sidebar footer (stand only): the footer item of Sidebar.module.css. */
+.footerItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 8px;
+  color: var(--text-3);
+}
+.footerLabel {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 13px;
+}

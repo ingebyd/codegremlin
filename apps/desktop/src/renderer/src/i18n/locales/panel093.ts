@@ -1,0 +1,93 @@
+// Strings of PANEL-093: the «Изменения» block of «Среда» and the «Изменения» tab of the right panel (DESIGN-SPEC
+// 8.1, 8.2): the summary, «Отменить всё» and its dialog, «Коммит» with the suggested message, the diff, the errors
+// by code. Spread into ru.ts and en.ts under a key of its own.
+
+export const panel093Ru = {
+  changes: {
+    tab: "Изменения",
+    block: "Изменения",
+    files_one: "{{count}} файл",
+    files_few: "{{count}} файла",
+    files_many: "{{count}} файлов",
+    files_other: "{{count}} файла",
+    none: "Нет изменений",
+    loading: "Загрузка…",
+    detached: "HEAD без ветки",
+    noBranchYet: "Ветки пока нет",
+    commit: "Коммит",
+    commitConfirm: "Закоммитить",
+    cancel: "Отмена",
+    messageLabel: "Сообщение коммита",
+    messagePlaceholder: "Сообщение коммита",
+    suggesting: "Модель пишет сообщение…",
+    revert: "Отменить всё",
+    revertTitle: "Отменить все изменения?",
+    revertWorktree:
+      "Файлы worktree вернутся к {{base}}: правки, новые файлы и коммиты сессии после {{base}} пропадут. Файлы из .gitignore останутся. Вернуть изменения не получится",
+    revertFolder:
+      "Файлы папки вернутся к последнему коммиту: незакоммиченные правки и новые файлы пропадут. Файлы из .gitignore останутся. Вернуть изменения не получится",
+    revertConfirm: "Отменить всё",
+    baseUnknown: "базы",
+    hintWorktree: "Изменения worktree относительно {{base}}. Клик по строке открывает файл в редакторе",
+    hintFolder: "Изменения папки относительно последнего коммита. Клик по строке открывает файл в редакторе",
+    binary: "Бинарный файл: содержимое не показывается",
+    noDiff: "Строки не изменились (права, пустой файл или изменений больше нет)",
+    truncated: "Дифф длинный: показаны первые 4000 строк",
+    error: {
+      session_busy: "Сессия работает: дождитесь конца хода",
+      nothing_to_commit: "Нечего коммитить",
+      commit_message_required: "Напишите сообщение коммита",
+      worktree_missing: "Папки worktree нет: {{path}}",
+      cwd_not_found: "Папки сессии нет: {{path}}",
+      git_failed: "git: {{detail}}",
+      unknown_session: "Сессии больше нет",
+      not_connected: "Нет связи с демоном",
+      connection_lost: "Связь с демоном прервалась",
+      other: "Не получилось ({{code}})",
+    },
+  },
+};
+
+export const panel093En = {
+  changes: {
+    tab: "Changes",
+    block: "Changes",
+    files_one: "{{count}} file",
+    files_other: "{{count}} files",
+    none: "No changes",
+    loading: "Loading…",
+    detached: "detached HEAD",
+    noBranchYet: "No branch yet",
+    commit: "Commit",
+    commitConfirm: "Commit",
+    cancel: "Cancel",
+    messageLabel: "Commit message",
+    messagePlaceholder: "Commit message",
+    suggesting: "The model is writing a message…",
+    revert: "Revert all",
+    revertTitle: "Revert all changes?",
+    revertWorktree:
+      "The worktree's files go back to {{base}}: edits, new files and the session's commits since {{base}} are lost. Files in .gitignore stay. This cannot be undone",
+    revertFolder:
+      "The folder's files go back to the last commit: uncommitted edits and new files are lost. Files in .gitignore stay. This cannot be undone",
+    revertConfirm: "Revert all",
+    baseUnknown: "the base",
+    hintWorktree: "Changes of the worktree against {{base}}. A click on a line opens the file in the editor",
+    hintFolder: "Changes of the folder against the last commit. A click on a line opens the file in the editor",
+    binary: "Binary file: no content shown",
+    noDiff: "No line changes (mode, an empty file, or no difference any more)",
+    truncated: "A long diff: the first 4000 lines are shown",
+    error: {
+      session_busy: "The session is working: wait for the turn to end",
+      nothing_to_commit: "Nothing to commit",
+      commit_message_required: "Write a commit message",
+      worktree_missing: "The worktree folder is gone: {{path}}",
+      cwd_not_found: "The session's folder is gone: {{path}}",
+      git_failed: "git: {{detail}}",
+      unknown_session: "The session is gone",
+      not_connected: "No connection to the daemon",
+      connection_lost: "The connection to the daemon was lost",
+      other: "It did not work ({{code}})",
+    },
+  },
+};

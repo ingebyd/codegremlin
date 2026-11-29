@@ -1,0 +1,32 @@
+.lights {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  width: 52px;
+  height: 12px;
+}
+/* First circle at x 20, y 24 of the window: the native origin 19, 22 (src/main/window.ts, moved
+   2 right and 2 down from design.pen by the user's decision) plus the 1, 2 inset of the circle in
+   its AppKit button frame. Above the floating sidebar (z-index 45). */
+.window {
+  position: absolute;
+  top: 24px;
+  left: 20px;
+  z-index: 100;
+  pointer-events: none;
+}
+.light {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.close {
+  background: var(--tl-close);
+}
+.min {
+  background: var(--tl-min);
+}
+.max {
+  background: var(--tl-max);
+}

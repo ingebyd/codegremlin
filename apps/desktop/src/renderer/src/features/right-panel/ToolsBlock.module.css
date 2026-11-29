@@ -1,0 +1,54 @@
+/* «Section Инструменты» of design.pen (DESIGN-SPEC 8.1). */
+
+.list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* «Tool»: 22 tall, gap 8: the name mono 12 text-1 96 wide, the bar filling the row, the count mono 12 text-2 28 wide. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+  min-width: 0;
+}
+.name {
+  flex: none;
+  width: 96px;
+  overflow: hidden;
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* «Bar»: 3 tall, radius 2, no track; the fill text-3 at 0.6, its width against the most called tool. */
+.bar {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 3px;
+}
+.fill {
+  flex: none;
+  min-width: 2px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--text-3);
+  opacity: 0.6;
+}
+
+.count {
+  flex: none;
+  min-width: 28px;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: right;
+  white-space: nowrap;
+}

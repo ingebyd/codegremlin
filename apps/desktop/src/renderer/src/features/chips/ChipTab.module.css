@@ -1,0 +1,165 @@
+/*
+ * «Чип» tab (DESIGN-SPEC 8.4). Numbers from design.pen, screens 17 and 18 «Right panel» → «Body»:
+ * «Info» rows, a spacer, «Actions».
+ */
+.tab {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 100%;
+}
+.info {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+/* Row: bottom stroke line, padding 7/0, gap 12; key 84 wide 12.5/1.5 text-3. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 0;
+}
+.key {
+  flex: none;
+  width: 84px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 19px;
+}
+/*
+ * Line boxes as design.pen rounds them up: 12.5/1.5 is 19, 13/1.5 is 20, mono 12 is 16, so the rows
+ * are 34 and 33 tall as in the design.
+ */
+.value {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+.value > * {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+  cursor: default;
+}
+.sign {
+  display: flex;
+  flex: none;
+  margin: 0 -4px;
+  overflow: visible !important;
+}
+.text {
+  color: var(--text-1);
+  font-size: 13px;
+  line-height: 20px;
+}
+.mono {
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+}
+.strong {
+  color: var(--text-1);
+}
+.dim {
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 20px;
+}
+.spacer {
+  flex: 1;
+  min-height: 20px;
+}
+/* Actions: top stroke line, padding-top 12, gap 8. */
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+}
+/* «Слить в ветку сессии»: 30 tall, radius 8; active line-strong and text-1, inactive line and text-3. */
+.merge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: 1;
+  cursor: default;
+  --stroke-r: 8px;
+}
+.merge svg {
+  color: var(--text-3);
+}
+.merge:disabled {
+  color: var(--text-3);
+}
+.merge:not(:disabled):hover {
+  background: var(--hover);
+}
+.merge:focus-visible {
+  outline: var(--focus-ring);
+}
+.hint {
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.hintError {
+  color: var(--error-text);
+}
+.files {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* «Остановить» / «Продолжить» text-2 and «Удалить чип…» st-error, 12.5/1.5, gap 16, 4 more above. */
+.links {
+  display: flex;
+  gap: 16px;
+  padding-top: 4px;
+}
+.action {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: 1.5;
+  cursor: default;
+}
+.action:focus-visible,
+.link:focus-visible {
+  outline: var(--focus-ring);
+}
+.danger {
+  color: var(--st-error);
+}

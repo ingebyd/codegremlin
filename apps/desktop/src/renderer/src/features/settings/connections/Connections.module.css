@@ -1,0 +1,351 @@
+/* «Подключения» (screen 5, «Settings» > «Content»): padding 28 40, column with gap 24. */
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  /* 40 on the right with the bar's gutter of the settings card (POLISH-089). */
+  padding: 28px calc(40px - var(--scrollbar-w)) 28px 40px;
+}
+/* Header: title and subtitle on the left, the two buttons on the right, gap 8, centered. */
+.header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.headerText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.title {
+  margin: 0;
+  color: var(--text-1);
+  font-size: 20px;
+  font-weight: 500;
+  line-height: normal;
+}
+.subtitle {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: normal;
+}
+/* «Добавить вручную»: the regular button, label 400 as in design.pen. */
+.header .manual {
+  --fw: 400;
+}
+
+/* The servers: stroke at the bottom; each server has its stroke on top. */
+.list {
+  display: flex;
+  flex-direction: column;
+}
+/* One server: padding 16 0, column with gap 12. */
+.server {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 0;
+}
+/* Head: chevron 14, dot 8, name 14 / 500, URL mono 12.5, state 13 on the right; gap 10, 18 tall. */
+.head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 18px;
+  min-width: 0;
+}
+.toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  cursor: default;
+}
+.toggle:focus-visible {
+  outline: var(--focus-ring);
+  border-radius: 4px;
+}
+.chevron {
+  color: var(--text-3);
+}
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--st-queued);
+}
+.dot[data-dot="online"] {
+  background: var(--st-running);
+}
+.dot[data-dot="off"] {
+  background: var(--st-waiting);
+}
+/* Cloud without a key, found server: an empty ring, stroke 1.5 centered on the 8 circle. */
+.dot[data-dot="ring"] {
+  background: none;
+  box-shadow:
+    0 0 0 0.75px var(--st-queued),
+    inset 0 0 0 0.75px var(--st-queued);
+}
+.name {
+  flex: none;
+  color: var(--text-1);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.url {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.state {
+  flex: none;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: normal;
+  white-space: nowrap;
+}
+.state[data-warn] {
+  color: var(--warn-text);
+}
+/* «Добавить» on a found server: not in design.pen, the small regular button. */
+.addFound {
+  margin: -4px 0;
+}
+/* Hint of a server that is off: 24 in, 13 text-3, line height 1.5. */
+.hint {
+  margin: 0;
+  padding-left: 24px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.5;
+}
+/* A daemon from before M4: a note in place of the connections it cannot add. */
+.outdated {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.error,
+.errorCollapsed {
+  margin: 0;
+  color: var(--error-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.errorCollapsed {
+  padding-left: 24px;
+}
+
+/* Expanded server: the table and the footer, 24 in. */
+.body {
+  display: flex;
+  flex-direction: column;
+  padding-left: 24px;
+}
+.table {
+  display: flex;
+  flex-direction: column;
+}
+/* Header row and model rows: padding 7 0, gap 16, stroke at the bottom; 30 tall. */
+.columns,
+.row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 30px;
+  padding: 7px 0;
+}
+.columns > span {
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+.row > span {
+  display: flex;
+  align-items: center;
+  height: 16px;
+  min-width: 0;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.cModel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row > .cModel {
+  gap: 10px;
+}
+.modelId {
+  flex: none;
+  max-width: 100%;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.modelMeta {
+  min-width: 0;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cContext {
+  flex: none;
+  width: 90px;
+}
+.row > .cContext[data-guess] {
+  color: var(--text-3);
+}
+/*
+ * A table where a profile sets a model's context (POLISH-071, not in design.pen): room for «128k из профиля»
+ * (and «from profile») and no more, so the model column keeps what it can at the window's minimum width.
+ */
+.table[data-profile-context] .cContext {
+  width: 120px;
+}
+.row > .cContext {
+  gap: 6px;
+}
+.contextMark {
+  color: var(--text-3);
+  font-family: var(--font);
+  white-space: nowrap;
+}
+/* Status 130 as in design.pen; 200 in a table with «Загрузить» / «Выгрузить» (not in design.pen). */
+.cStatus {
+  flex: none;
+  width: 130px;
+  gap: 6px;
+}
+.table[data-can-load] .cStatus {
+  width: 200px;
+}
+.cVision {
+  flex: none;
+  width: 80px;
+}
+.cRole {
+  flex: none;
+  width: 110px;
+}
+.row > .cStatus,
+.row > .cRole {
+  font-family: var(--font);
+}
+.modelDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st-queued);
+}
+.modelDot[data-loaded] {
+  background: var(--st-running);
+}
+.statusText {
+  white-space: nowrap;
+}
+.muted {
+  color: var(--text-3);
+}
+.roleMain {
+  color: var(--accent);
+}
+/* «Загрузить» / «Выгрузить»: not in design.pen, a text link after the status. */
+.loadLink {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: default;
+}
+.empty {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+/* Footer: padding-top 10, gap 20, links 13, the run limit on the right. */
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding-top: 10px;
+}
+.link,
+.link2 {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 13px;
+  line-height: normal;
+  cursor: default;
+}
+.link2 {
+  color: var(--text-2);
+}
+.link:disabled {
+  opacity: var(--disabled-opacity);
+}
+.spacer {
+  flex: 1;
+}
+.limitLabel {
+  flex: none;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: normal;
+}
+.limitValue {
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 16px;
+}
+
+/* Not in design.pen (Decisions 2026-11-20): hover, keyboard focus. */
+.link:not(:disabled):hover,
+.link2:hover,
+.loadLink:hover {
+  text-decoration: underline;
+}
+.link:focus-visible,
+.link2:focus-visible,
+.loadLink:focus-visible {
+  outline: var(--focus-ring);
+  border-radius: 4px;
+}
+
+/* The settings of a connection under its footer. */
+.editForm {
+  padding-top: 16px;
+}

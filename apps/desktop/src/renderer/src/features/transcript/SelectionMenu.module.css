@@ -1,0 +1,183 @@
+/*
+ * Selection menu (DESIGN-SPEC 5.8, screens 8 and 9, POLISH-079). Numbers from design.pen: «Selection
+ * toolbar» and «Quote reply» of the screens «выделение» and «ответ на выделение».
+ */
+
+/* Both float over the transcript in the layer's box, placed in the coordinates of the content box. */
+.layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 5;
+}
+.toolbar,
+.reply {
+  user-select: none;
+}
+
+/* Bar: 30 tall, popover, radius 8, stroke line-strong, padding 0/4, gap 1. */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  height: 30px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--popover);
+  white-space: nowrap;
+  --stroke-r: 8px;
+  --stroke-shadow: var(--shadow-toolbar);
+}
+/* A button: 22 tall, radius 6, padding 0/8, gap 6; icon 13 text-2, label 12 text-1. */
+.button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-1);
+  font-size: 12px;
+  line-height: normal;
+  cursor: default;
+}
+.button:hover {
+  background: var(--hover);
+}
+.button:focus-visible {
+  outline: var(--focus-ring);
+}
+.button > svg {
+  /* Optically centred with the label (screen 8): a 13 icon in 22 would sit at 4.5 and round down to 5; at 4 as in the design. */
+  margin-top: -1px;
+  color: var(--text-2);
+}
+.sep {
+  flex: none;
+  width: 1px;
+  height: 12px;
+  background: var(--line-strong);
+}
+
+/* Reply field: 440 wide, popover, radius 12, stroke line-strong, padding 12/12/10/14, gap 12. */
+.reply {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 440px;
+  max-width: 100%;
+  padding: 12px 12px 10px 14px;
+  border-radius: 12px;
+  background: var(--popover);
+  --stroke-r: 12px;
+  --stroke-shadow: var(--shadow-popover-lg);
+}
+/* The quote: a 2 line-strong rule on the left, 10 in, 12.5/1.45 text-3, at most 4 lines. */
+.quote {
+  padding-left: 10px;
+  box-shadow: inset 2px 0 var(--line-strong);
+}
+.quoteText {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* The row: the field, then the buttons 26x26 radius 7, gap 8. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.field {
+  flex: 1;
+  min-width: 0;
+  max-height: calc(6 * 1.33em);
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text-1);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.33;
+  resize: none;
+  user-select: text;
+}
+.field::placeholder {
+  color: var(--text-3);
+}
+.side,
+.send {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  cursor: default;
+}
+.side {
+  background: none;
+  color: var(--text-3);
+}
+/* The chip icon, 15 in 26, would sit at 5.5 and round down to 6, under the send arrow: at 5 as in the design (screen 9). */
+.side > svg {
+  margin-top: -1px;
+}
+.side:hover {
+  background: var(--hover);
+}
+.send {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.send:disabled {
+  opacity: 0.4;
+}
+.side:focus-visible,
+.send:focus-visible {
+  outline: var(--focus-ring);
+}
+/* Hints: 11.5 text-3, gap 12. */
+.hints {
+  display: flex;
+  gap: 12px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: normal;
+  white-space: nowrap;
+}
+
+/* A chip start from the field (POLISH-080): under way, or why it failed. */
+.chipStatus,
+.chipError {
+  font-size: 12px;
+  line-height: 1.35;
+}
+.chipStatus {
+  color: var(--text-3);
+}
+.chipError {
+  color: var(--error-text);
+}
+
+/* A user message that opens with a quote (the reply): the quote as in the field, above the text. */
+.userQuote {
+  margin: 0 0 6px;
+  padding-left: 10px;
+  box-shadow: inset 2px 0 var(--line-strong);
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.45;
+}

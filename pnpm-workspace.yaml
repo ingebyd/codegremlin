@@ -1,0 +1,17 @@
+packages:
+  - packages/*
+  - apps/*
+allowBuilds:
+  '@google/genai': false
+  # electron 45 has no install script any more: apps/desktop runs its install-electron bin
+  # in its own postinstall, because electron-vite reads node_modules/electron/path.txt directly.
+  electron: true
+  electron-winstaller: false
+  esbuild: false
+  # node-pty (PANEL-094): N-API prebuilds for darwin, its install script only checks they are there.
+  node-pty: true
+  protobufjs: false
+overrides:
+  # One @types/node for the whole workspace: the daemon type-checks the pi sources
+  # directly, and two copies of @types/node in one program break node:child_process types.
+  "@types/node": "^26.6.6"

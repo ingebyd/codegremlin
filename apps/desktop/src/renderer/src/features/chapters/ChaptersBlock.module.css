@@ -1,0 +1,73 @@
+/* «Section Главы» of design.pen (DESIGN-SPEC 8.1). */
+
+.list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/*
+ * «Chapter»: 26 tall, a 1 line-strong bar on the left, padding-left 8, gap 10: the number mono 12 text-3, the
+ * title 13 text-2 filling the row, the time mono 12 text-3. The current one: a 2 accent bar, the number accent,
+ * the title text-1 500.
+ */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 26px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 0 0 8px;
+  border: 0;
+  background: none;
+  box-shadow: inset 1px 0 0 var(--line-strong);
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.row:hover {
+  background: var(--hover);
+}
+.row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.row[data-current] {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.num {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.row[data-current] .num {
+  color: var(--accent);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.row[data-current] .title {
+  color: var(--text-1);
+  font-weight: 500;
+}
+
+.time {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+}

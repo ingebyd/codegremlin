@@ -1,0 +1,137 @@
+/* «Section Контекст» of design.pen (DESIGN-SPEC 8.1). */
+
+/* «Usage»: «Использовано N %» 13 text-1 filling the row, «X / Y» mono 12 text-3. */
+.usage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.used {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13px;
+}
+.total {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/*
+ * «Bar»: 6 tall, radius 3, raised track (free space), segments 1 apart. The 1 between segments is drawn inside
+ * each segment's own width (the track's colour at its right edge), so the widths stay shares of the window.
+ */
+.bar {
+  display: flex;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--raised);
+}
+.segment {
+  flex: none;
+  min-width: 2px;
+  height: 100%;
+  box-shadow: inset -1px 0 var(--raised);
+}
+
+/* «Legend»: rows 22 tall, gap 2, 4 above. */
+.legend {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 4px 0 0;
+  list-style: none;
+}
+/* «Item»: swatch 8 radius 2, label 12.5 text-2 filling the row, mono value 12 text-2, mono percent 12 text-3 48 wide. */
+.item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+  min-width: 0;
+}
+.swatch {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 12.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.value,
+.pct {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.value {
+  color: var(--text-2);
+}
+.pct {
+  width: 48px;
+  color: var(--text-3);
+  text-align: right;
+}
+
+/* Colours by category: the bar's segments and the legend's swatches. */
+[data-category="messages"].segment,
+[data-category="messages"].swatch {
+  background: var(--accent);
+}
+[data-category="toolOutput"].segment,
+[data-category="toolOutput"].swatch {
+  background: var(--ctx-tool-output);
+}
+[data-category="tools"].segment,
+[data-category="tools"].swatch {
+  background: var(--ctx-tools);
+}
+[data-category="mcpTools"].segment,
+[data-category="mcpTools"].swatch {
+  background: var(--ctx-mcp-tools);
+}
+[data-category="systemPrompt"].segment,
+[data-category="systemPrompt"].swatch {
+  background: var(--ctx-system-prompt);
+}
+[data-category="buffer"].segment,
+[data-category="buffer"].swatch {
+  background: var(--text-3);
+  opacity: 0.35;
+}
+/* Free space: the track itself; its swatch a raised square with a line-strong stroke. */
+[data-category="free"].swatch {
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+/* «Compact»: «До автосжатия N» 12.5 text-3 filling the row, then «Сжать сессию»; 4 above, gap 8. */
+.compact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+.until {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 12.5px;
+}

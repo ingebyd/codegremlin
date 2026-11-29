@@ -1,0 +1,212 @@
+import type { Dictionary } from "./ru";
+import { settingsEn } from "./settings";
+import { sidebarEn } from "./sidebar";
+import { gui015En } from "./gui015";
+import { polish065En } from "./polish065";
+import { chip027En } from "./chip027";
+import { chips025En } from "./chips025";
+import { chipsEn } from "./chips";
+import { gui033En } from "./gui033";
+import { permissionsEn } from "./permissions";
+import { mcp052En } from "./mcp052";
+import { conn040En } from "./conn040";
+import { mcp051En } from "./mcp051";
+import { mcp055En } from "./mcp055";
+import { compactionEn } from "./compaction";
+import { compact060En } from "./compact060";
+import { compact063En } from "./compact063";
+import { polish068En } from "./polish068";
+import { polish088En } from "./polish088";
+import { polish066En } from "./polish066";
+import { polish079En } from "./polish079";
+import { polish080En } from "./polish080";
+import { polish081En } from "./polish081";
+import { polish109En } from "./polish109";
+import { polish113En } from "./polish113";
+import { polish117En } from "./polish117";
+import { talk120En } from "./talk120";
+import { talk121En } from "./talk121";
+import { talk122En } from "./talk122";
+import { conn120En } from "./conn120";
+import { polish083En } from "./polish083";
+import { panel090En } from "./panel090";
+import { panel091En } from "./panel091";
+import { panel092En } from "./panel092";
+import { polish084En } from "./polish084";
+import { polish085En } from "./polish085";
+import { polish087En } from "./polish087";
+import { chat096En } from "./chat096";
+import { panel093En } from "./panel093";
+import { chat097En } from "./chat097";
+import { panel094En } from "./panel094";
+import { chat098En } from "./chat098";
+import { chat099En } from "./chat099";
+import { chat100En } from "./chat100";
+import { chat101En } from "./chat101";
+import { link105En } from "./link105";
+import { link107En } from "./link107";
+
+// English dictionary. Same keys as ru.ts except plural suffixes, which follow English rules
+// (_one, _other); the type below allows that by making the Russian-only suffixes optional.
+type PluralFree<T> = {
+  [K in keyof T as K extends `${string}_${"few" | "many"}` ? never : K]: T[K] extends string ? string : PluralFree<T[K]>;
+};
+
+export const en: PluralFree<Dictionary> = {
+  window: {
+    title: "Code Gremlin",
+  },
+  ...settingsEn,
+  ...sidebarEn,
+  ...gui015En,
+  ...polish065En,
+  ...chip027En,
+  ...chips025En,
+  ...chipsEn,
+  ...gui033En,
+  ...permissionsEn,
+  ...mcp052En,
+  ...conn040En,
+  ...mcp051En,
+  ...mcp055En,
+  ...compactionEn,
+  ...compact060En,
+  ...compact063En,
+  ...polish068En,
+  ...polish088En,
+  ...polish066En,
+  ...polish079En,
+  ...polish080En,
+  ...polish081En,
+  ...polish109En,
+  ...polish113En,
+  ...polish117En,
+  ...talk120En,
+  ...talk121En,
+  ...talk122En,
+  ...conn120En,
+  ...polish083En,
+  ...panel090En,
+  ...panel091En,
+  ...panel092En,
+  ...polish084En,
+  ...polish085En,
+  ...polish087En,
+  ...chat096En,
+  ...panel093En,
+  ...chat097En,
+  ...panel094En,
+  ...chat098En,
+  ...chat099En,
+  ...chat100En,
+  ...chat101En,
+  ...link105En,
+  ...link107En,
+  chat: {
+    newSessionTitle: "New session",
+  },
+  transcript: {
+    waiting: "The model sees it after the current reply",
+    code: {
+      copy: "Copy",
+      copied: "Copied",
+    },
+    tool: {
+      running: "running · {{seconds}} s",
+      exitCode: "code {{code}}",
+      done: "Done",
+      failed: "Failed",
+    },
+    thinking: {
+      done: "Reasoning",
+      live: "Reasoning",
+    },
+    turnError: {
+      title: "Turn interrupted",
+      body: {
+        llm_unreachable: "The model server {{url}} does not respond, the turn stopped",
+        llm_error: "The model server returned an error, the turn stopped",
+        internal: "Internal daemon error, the turn stopped",
+        save_failed: "Could not save the session to disk",
+        context_overflow: "The request did not fit the model's window; the turn stopped",
+        shutting_down: "The daemon is shutting down, the turn stopped",
+        other: "The turn stopped because of an error",
+      },
+    },
+    footnotes: {
+      label: "Footnotes",
+      back: "Back to content",
+    },
+    openError: "Could not open the session",
+    stopped: "Turn stopped",
+  },
+  composer: {
+    placeholder: "Reply or give a task",
+    placeholderRunning: "↵ send, ⌘↵ queue",
+    placeholderNew: "Describe the task",
+    placeholderOffline: "Sending is unavailable while there is no connection to the daemon",
+    attach: "Attachments",
+    send: "Send",
+    stop: "Stop",
+    start: "Start",
+    pickModel: "Choose model",
+    pickFolder: "Choose folder",
+    connectionOffline: "{{connection}} · offline",
+    mode: {
+      ask: "Ask",
+      auto: "Auto",
+      bypass: "Bypass",
+    },
+    queue: {
+      count_one: "{{count}} message queued",
+      count_other: "{{count}} messages queued",
+      sendNow: "Send now",
+      edit: "Edit",
+      remove: "Remove from queue",
+    },
+  },
+  modelMenu: {
+    context: "{{value}}k",
+    loaded: "loaded",
+    serverOff: "server off",
+    rediscover: "Find servers again",
+    addConnection: "Add connection",
+    offHintLlama: "Turn on the server in llama.app and its models will show up here",
+    offHint: "Start the server at {{address}} and its models will show up here",
+    noModels: "The server lists no models",
+    noKey: "no key",
+    needsKey: "key needed",
+    notAnswering: "not answering",
+    checking: "Checking the server…",
+    hints: {
+      lmstudio_server_off: "Turn on the server in LM Studio and its models will show up here",
+      auth_required: "The server asks for a key: set it in the connection's settings",
+      noKey: "Set the key in the connection's settings and its models will show up here",
+      cloudOff: "The provider does not answer. Check the network and the connection's address",
+      found: "Server found. Add a connection to pick its models",
+    },
+  },
+  newSession: {
+    title: "New session in {{project}}",
+    project: "Project",
+    model: "Model",
+    permissions: "Permissions",
+    emptyChat: "Choose a model and describe the task",
+    hintLoaded: "Loaded, context {{size}}",
+    hintNotLoaded: "Not loaded, context {{size}}",
+    hintOffline: "The server does not answer",
+    hintContext: "Context {{size}}",
+    errors: {
+      noModel: "The model server lists no models",
+      notConnected: "No connection to the daemon",
+      connectionLost: "The connection to the daemon dropped; the session may not have been created",
+      llmUnreachable: "The model server does not answer",
+      shuttingDown: "The daemon is stopping",
+      other: "Could not create the session ({{code}})",
+    },
+  },
+  common: {
+    sessions_one: "{{count}} session",
+    sessions_other: "{{count}} sessions",
+  },
+};

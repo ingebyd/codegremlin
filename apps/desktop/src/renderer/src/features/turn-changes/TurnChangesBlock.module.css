@@ -1,0 +1,125 @@
+/*
+ * A turn's changes (DESIGN-SPEC 5.5 element 05), values from design.pen (board «Элементы чата», Changes): one row
+ * under a 1px line, radius 8, padding 8 12, gap 14, centred; the icon file-diff 14 text-2; «3 файла» 13/500 text-1;
+ * the files Geist Mono 12 text-2 with +/- after them (gap 5); «Дифф» 13 accent on the right. The files wrap when the
+ * row is short; the folder of a file is muted (text-3).
+ */
+.block {
+  --diff-add: #6fbf8e;
+  --diff-del: #d97c7f;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 14px;
+  row-gap: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+@media (prefers-color-scheme: light) {
+  .block {
+    --diff-add: #1a7f37;
+    --diff-del: #cf222e;
+  }
+}
+.icon {
+  flex: none;
+  color: var(--text-2);
+}
+.count {
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+/* «3 файла +51 −3» keeps together. */
+.totals {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.files {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 14px;
+  row-gap: 4px;
+  min-width: 0;
+}
+.file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-2);
+  text-align: left;
+}
+button.file {
+  cursor: pointer;
+}
+button.file:hover .name {
+  color: var(--text-1);
+  text-decoration: underline;
+}
+button.file:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dir {
+  color: var(--text-3);
+}
+.name {
+  color: var(--text-2);
+}
+.name[data-status="deleted"] {
+  text-decoration: line-through;
+}
+.add,
+.del {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.add {
+  color: var(--diff-add);
+}
+.del {
+  color: var(--diff-del);
+}
+.link {
+  flex: none;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.link:hover {
+  text-decoration: underline;
+}
+.link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}

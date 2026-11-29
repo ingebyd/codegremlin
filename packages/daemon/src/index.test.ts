@@ -1,0 +1,307 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DaemonInfo } from "./daemon-info.ts";
+import { PROTOCOL_VERSION, type ServerMessage } from "./protocol.ts";
+
+const homes: string[] = [];
+const procs: Bun.Subprocess[] = [];
+
+afterEach(async () => {
+  for (const p of procs.splice(0)) p.kill("SIGKILL");
+  for (const h of homes.splice(0)) await rm(h, { recursive: true, force: true });
+});
+
+/** Starts `bun src/index.ts` with a temp GREMLIN_HOME and waits until it listens. */
+async function startDaemon(env: Record<string, string> = {}, prepare?: (home: string) => Promise<void>) {
+  const home = await mkdtemp(join(tmpdir(), "gremlin-home-"));
+  homes.push(home);
+  await prepare?.(home);
+  const childEnv: Record<string, string | undefined> = { ...process.env };
+  delete childEnv.GREMLIN_TOKEN;
+  delete childEnv.GREMLIN_ALLOWED_ORIGINS;
+  const proc = Bun.spawn(["bun", `${import.meta.dir}/index.ts`], {
+    // Port 0 picks a free port; the LLM URL points at a closed port, so the model list is empty.
+    env: { ...childEnv, GREMLIN_PORT: "0", GREMLIN_LLM_URL: "http://127.0.0.1:1/v1", GREMLIN_HOME: home, ...env },
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  procs.push(proc);
+  const reader = proc.stdout.getReader();
+  let out = "";
+  let url: string | undefined;
+  while (!url) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error(`daemon exited early: ${out}`);
+    out += new TextDecoder().decode(value);
+    url = out.match(/listening on (ws:\/\/127\.0\.0\.1:\d+)/)?.[1];
+  }
+  reader.releaseLock();
+  return { proc, home, url, infoPath: join(home, "daemon.json") };
+}
+
+/**
+ * Sends one frame after connecting. `until: "close"` collects messages until the server closes the
+ * socket; `until: "message"` returns after the first message, noting whether the socket closed with it.
+ */
+async function exchange(url: string, frame: unknown, until: "close" | "message"): Promise<{ messages: ServerMessage[]; closed: boolean }> {
+  const ws = new WebSocket(url);
+  const messages: ServerMessage[] = [];
+  let closed = false;
+  await new Promise<void>((resolve, reject) => {
+    ws.addEventListener("open", () => ws.send(JSON.stringify(frame)));
+    ws.addEventListener("message", (ev) => {
+      messages.push(JSON.parse(String(ev.data)));
+      if (until === "message") resolve();
+    });
+    ws.addEventListener("close", () => {
+      closed = true;
+      resolve();
+    });
+    ws.addEventListener("error", () => reject(new Error("ws error")));
+  });
+  const result = { messages, closed };
+  ws.close();
+  return result;
+}
+
+const INIT = {
+  t: "init",
+  // POLISH-065: the version clients compare with their own.
+  protocolVersion: PROTOCOL_VERSION,
+  sessions: [],
+  models: [],
+  defaultModel: null,
+  llmUrl: "http://127.0.0.1:1/v1",
+  llmOnline: false,
+  // GREMLIN_LLM_URL and no config.json: the implicit `local` (Decisions of M4).
+  connections: [
+    {
+      id: "local",
+      type: "openai-compatible",
+      displayName: "127.0.0.1:1",
+      url: "http://127.0.0.1:1/v1",
+      format: "chat",
+      formats: ["chat", "responses", "messages"],
+      kind: "local",
+      // The implicit `local` is local whatever its host (POLISH-066 shows it as set).
+      ownKind: "local",
+      limit: 2,
+      hasKey: false,
+    },
+  ],
+  defaultConnectionId: "local",
+  // A fresh GREMLIN_HOME: the built-in rules, new sessions in Auto.
+  permissionRules: expect.objectContaining({ defaultMode: "auto", projects: [] }),
+  profiles: [],
+  // No `compaction` in config.json: the defaults (M6).
+  compactionSettings: { threshold: 80, method: "summary" },
+  openRouterKey: false,
+  modelLoads: [],
+};
+
+test("the daemon writes an owner-only daemon.json, checks the token and removes the file on stop", async () => {
+  const { proc, url, infoPath } = await startDaemon();
+
+  const info = JSON.parse(await readFile(infoPath, "utf8")) as DaemonInfo;
+  expect((await stat(infoPath)).mode & 0o777).toBe(0o600);
+  expect(info.pid).toBe(proc.pid);
+  expect(`ws://127.0.0.1:${info.port}`).toBe(url);
+  expect(info.token).toMatch(/^[0-9a-f]{64}$/);
+  expect(typeof info.startedAt).toBe("number");
+
+  for (const hello of [{ t: "hello" }, { t: "hello", token: "" }, { t: "hello", token: "wrong" }]) {
+    expect(await exchange(url, hello, "close")).toEqual({ messages: [{ t: "error", code: "auth_failed" }], closed: true });
+  }
+  const ok = await exchange(url, { t: "hello", token: info.token }, "message");
+  expect(ok).toEqual({ messages: [INIT as ServerMessage], closed: false });
+
+  proc.kill("SIGTERM");
+  expect(await proc.exited).toBe(0);
+  expect(await Bun.file(infoPath).exists()).toBe(false);
+});
+
+test("GREMLIN_TOKEN replaces the random token", async () => {
+  const { proc, url, infoPath } = await startDaemon({ GREMLIN_TOKEN: "known-token" });
+  const info = JSON.parse(await readFile(infoPath, "utf8")) as DaemonInfo;
+  expect(info.token).toBe("known-token");
+  expect((await exchange(url, { t: "hello", token: "known-token" }, "message")).messages).toEqual([INIT as ServerMessage]);
+  proc.kill("SIGTERM");
+  expect(await proc.exited).toBe(0);
+});
+
+test("the CLI finds the daemon through daemon.json and says when it is not running", async () => {
+  const { proc, home } = await startDaemon();
+  const cli = (env: Record<string, string> = {}) => {
+    const childEnv: Record<string, string | undefined> = { ...process.env };
+    delete childEnv.GREMLIN_TOKEN;
+    return Bun.spawn(["bun", `${import.meta.dir}/cli.ts`, "--list"], {
+      env: { ...childEnv, GREMLIN_HOME: home, ...env },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  };
+
+  const listed = cli();
+  expect(await listed.exited).toBe(0);
+  expect(await new Response(listed.stdout).text()).toBe("no sessions\n");
+
+  // GREMLIN_TOKEN overrides the file: a wrong one is refused.
+  const wrong = cli({ GREMLIN_TOKEN: "wrong" });
+  expect(await wrong.exited).toBe(1);
+  expect(await new Response(wrong.stdout).text()).toContain("error: auth_failed");
+
+  proc.kill("SIGTERM");
+  expect(await proc.exited).toBe(0);
+
+  const after = cli();
+  expect(await after.exited).toBe(2);
+  expect(await new Response(after.stderr).text()).toContain("error: daemon_not_running");
+});
+
+/** Status of a WebSocket upgrade request sent with these headers. */
+async function upgradeStatus(url: string, headers: Record<string, string>): Promise<number> {
+  const res = await fetch(url.replace("ws://", "http://"), {
+    headers: {
+      connection: "Upgrade",
+      upgrade: "websocket",
+      "sec-websocket-version": "13",
+      "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+      ...headers,
+    },
+  });
+  await res.body?.cancel();
+  return res.status;
+}
+
+test("GREMLIN_ALLOWED_ORIGINS lets the listed browser origins in, and only them", async () => {
+  const { proc, url } = await startDaemon({ GREMLIN_ALLOWED_ORIGINS: " http://localhost:5173 ,, app://desktop " });
+  expect(await upgradeStatus(url, { origin: "http://localhost:5173" })).toBe(101);
+  expect(await upgradeStatus(url, { origin: "app://desktop" })).toBe(101);
+  expect(await upgradeStatus(url, { origin: "http://localhost:5174" })).toBe(403);
+  expect(await upgradeStatus(url, { origin: "https://evil.example" })).toBe(403);
+  expect(await upgradeStatus(url, {})).toBe(101);
+  proc.kill("SIGTERM");
+  expect(await proc.exited).toBe(0);
+});
+
+test("without GREMLIN_ALLOWED_ORIGINS every browser origin is refused", async () => {
+  const envs: Record<string, string>[] = [{}, { GREMLIN_ALLOWED_ORIGINS: "" }, { GREMLIN_ALLOWED_ORIGINS: " , " }];
+  for (const env of envs) {
+    const { proc, url } = await startDaemon(env);
+    expect(await upgradeStatus(url, { origin: "http://localhost:5173" })).toBe(403);
+    expect(await upgradeStatus(url, {})).toBe(101);
+    proc.kill("SIGTERM");
+    expect(await proc.exited).toBe(0);
+  }
+});
+
+test("the daemon refuses to start with a wildcard or null origin", async () => {
+  for (const origins of ["null", "*", "http://localhost:5173,null"]) {
+    const home = await mkdtemp(join(tmpdir(), "gremlin-home-"));
+    homes.push(home);
+    const proc = Bun.spawn(["bun", `${import.meta.dir}/index.ts`], {
+      env: { ...process.env, GREMLIN_PORT: "0", GREMLIN_LLM_URL: "http://127.0.0.1:1/v1", GREMLIN_HOME: home, GREMLIN_ALLOWED_ORIGINS: origins },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    procs.push(proc);
+    expect(await proc.exited).not.toBe(0);
+    expect(await new Response(proc.stderr).text()).toContain("GREMLIN_ALLOWED_ORIGINS");
+    expect(await Bun.file(join(home, "daemon.json")).exists()).toBe(false);
+  }
+});
+
+test("init and models carry the model server state from GREMLIN_LLM_URL", async () => {
+  const { startFakeModelsServer } = await import("./testing/fake-models-server.ts");
+  const fake = startFakeModelsServer([{ id: "flint", context_length: 8192, status: { value: "unloaded" } }]);
+  try {
+    const { proc, url, infoPath } = await startDaemon({ GREMLIN_LLM_URL: fake.url });
+    const info = JSON.parse(await readFile(infoPath, "utf8")) as DaemonInfo;
+    const ws = new WebSocket(url);
+    const got: ServerMessage[] = [];
+    ws.addEventListener("message", (ev) => got.push(JSON.parse(String(ev.data))));
+    await new Promise((r) => ws.addEventListener("open", r, { once: true }));
+    ws.send(JSON.stringify({ t: "hello", token: info.token }));
+    while (!got.some((m) => m.t === "init")) await Bun.sleep(10);
+    expect(got[0]).toMatchObject({
+      t: "init",
+      models: [{ id: "flint", contextWindow: 8192, loaded: false }],
+      defaultModel: "flint",
+      llmUrl: fake.url,
+      llmOnline: true,
+    });
+    ws.send(JSON.stringify({ t: "refreshModels" }));
+    while (!got.some((m) => m.t === "models")) await Bun.sleep(10);
+    expect(got.find((m) => m.t === "models")).toMatchObject({ llmOnline: true, defaultModel: "flint" });
+    ws.close();
+    proc.kill("SIGTERM");
+    expect(await proc.exited).toBe(0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("without GREMLIN_HOME the old ~/.coding-agent moves to ~/.code-gremlin on start", async () => {
+  // A temporary HOME stands in for the user's: the real home folder is never touched.
+  const fakeHome = await mkdtemp(join(tmpdir(), "gremlin-user-"));
+  homes.push(fakeHome);
+  await mkdir(join(fakeHome, ".coding-agent", "sessions"), { recursive: true });
+  await writeFile(join(fakeHome, ".coding-agent", "config.json"), "{}");
+  const childEnv: Record<string, string | undefined> = { ...process.env };
+  for (const name of ["GREMLIN_HOME", "GREMLIN_TOKEN", "GREMLIN_ALLOWED_ORIGINS"]) delete childEnv[name];
+  const proc = Bun.spawn(["bun", `${import.meta.dir}/index.ts`], {
+    env: { ...childEnv, HOME: fakeHome, GREMLIN_PORT: "0", GREMLIN_LLM_URL: "http://127.0.0.1:1/v1" },
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  procs.push(proc);
+  const reader = proc.stdout.getReader();
+  let out = "";
+  while (!out.includes("listening on")) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error(`daemon exited early: ${out}`);
+    out += new TextDecoder().decode(value);
+  }
+  reader.releaseLock();
+  const home = join(fakeHome, ".code-gremlin");
+  expect(out).toContain(`moved the data folder ${join(fakeHome, ".coding-agent")} to ${home}`);
+  expect(out).toContain(`from ${join(home, "sessions")}`);
+  expect(await readFile(join(home, "config.json"), "utf8")).toBe("{}");
+  expect((await stat(join(home, "daemon.json"))).isFile()).toBe(true);
+  await expect(stat(join(fakeHome, ".coding-agent"))).rejects.toThrow(/ENOENT/);
+  proc.kill("SIGTERM");
+  expect(await proc.exited).toBe(0);
+});
+
+test("config.json names the connection; a session whose server is down waits for it (SPEC 4.4)", async () => {
+  const { url, infoPath, home } = await startDaemon({}, (home) =>
+    writeFile(join(home, "config.json"), JSON.stringify({ connections: [{ id: "local", name: "Test server", maxConcurrent: 1 }] })),
+  );
+  const { token } = JSON.parse(await readFile(infoPath, "utf8")) as DaemonInfo;
+  const project = join(home, "project");
+  await mkdir(project);
+  const ws = new WebSocket(url);
+  const messages: ServerMessage[] = [];
+  const waiting = new Promise<Extract<ServerMessage, { t: "session" }>>((resolve, reject) => {
+    ws.addEventListener("open", () => {
+      ws.send(JSON.stringify({ t: "hello", token }));
+      ws.send(JSON.stringify({ t: "create", reqId: "r", cwd: project, prompt: "hi", model: "m", inPlace: true }));
+    });
+    ws.addEventListener("message", (ev) => {
+      const m = JSON.parse(String(ev.data)) as ServerMessage;
+      messages.push(m);
+      if (m.t === "session" && m.session.queueReason?.code === "connection_offline") resolve(m);
+      if (m.t === "session" && m.session.status === "error") reject(new Error(`session failed: ${JSON.stringify(m.session.error)}`));
+    });
+    ws.addEventListener("error", () => reject(new Error("ws error")));
+  });
+  const { session } = await waiting;
+  ws.close();
+  expect(session.status).toBe("queued");
+  expect(session.queueReason).toEqual({
+    code: "connection_offline",
+    params: { connectionId: "local", connection: "Test server", url: "http://127.0.0.1:1/v1" },
+  });
+});

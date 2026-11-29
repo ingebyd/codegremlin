@@ -1,0 +1,122 @@
+/* Settings menu (screen 5, «Sidebar»): column with padding 4 and gap 4. */
+.sidebar {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px;
+}
+/* «Назад к сессиям esc»: 32 tall, padding 0 8, gap 8, arrow 15, label 13 text-2, keycap on the right. */
+.back {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-3);
+  text-align: left;
+  cursor: default;
+}
+.backLabel {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+/* «Настройки»: padding 16 8 6 8, 12 / 500 text-3. */
+.sectionTitle {
+  flex: none;
+  padding: 16px 8px 6px;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: normal;
+}
+/* Section row: 32 tall, padding 0 10, gap 10, icon 16 text-3, label 13 text-2. */
+.item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  --stroke-r: 8px;
+  --stroke-c: var(--pressed-stroke);
+  background: none;
+  color: var(--text-3);
+  text-align: left;
+  cursor: default;
+}
+.itemLabel {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The section on screen: raised (dark) or a card with stroke and shadow (light); icon and label text-1, 500. */
+.item[aria-current="page"] {
+  background: var(--pressed-bg);
+  --stroke-shadow: var(--shadow-pressed);
+  color: var(--text-1);
+}
+.item[aria-current="page"] .itemLabel {
+  color: var(--text-1);
+  font-weight: 500;
+}
+.spacer {
+  flex: 1;
+  min-height: 0;
+}
+/* Daemon status: stroke on top, padding 8, gap 8, a 6 dot, mono 11.5 text-3. */
+.daemon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+}
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st-running);
+}
+.dot[data-offline] {
+  background: var(--st-error);
+}
+.daemonText {
+  min-width: 0;
+  height: 15px;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.daemonText[data-offline] {
+  color: var(--error-text);
+}
+
+/* Not in design.pen (Decisions 2026-11-20): hover, keyboard focus. */
+.back:hover,
+.item:not([aria-current="page"]):hover {
+  background: var(--hover);
+}
+.back:focus-visible,
+.item:focus-visible {
+  outline: var(--focus-ring);
+}

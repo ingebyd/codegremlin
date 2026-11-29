@@ -1,0 +1,9 @@
+/* «В архив» of screen 12 (stand only): accent, icon 14, gap 6, 13/1.45. */
+.archive {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+  font-size: 13px;
+  line-height: 1.45;
+}

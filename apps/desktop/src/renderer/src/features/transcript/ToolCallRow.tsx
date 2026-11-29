@@ -1,0 +1,231 @@
+// Tool call (DESIGN-SPEC 5.1): one row «› tool args … result» without a frame; a click opens the
+// arguments the row does not show and the output. A failed call opens by itself, red cross, «error»
+// lines red. A running call shows an accent ring and the time since it started.
+import { useEffect, useLayoutEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Check, ChevronDown, ChevronRight, Square, X } from "lucide-react";
+import type { ToolResultImage } from "@code-gremlin/client";
+import { useFormat } from "@/i18n/format";
+import { Icon } from "@/ui";
+import { outputLines, type McpRef, type ToolCallView } from "./model";
+import s from "./Transcript.module.css";
+
+export interface ToolCallRowProps {
+  call: ToolCallView;
+  /** `Date.now()` when the call started running, for «идёт · N s». */
+  startedAt?: number;
+  /** Result text after the status sign, instead of the one the row derives (the stand's design text). */
+  summary?: string;
+  /** `Date.now()` when this window saw an interrupted call end: «прерван на N s» with `startedAt`. */
+  stoppedAt?: number;
+  /** Open at first (the stand shows the output). */
+  defaultExpanded?: boolean;
+}
+
+export function ToolCallRow({ call, startedAt, summary, stoppedAt, defaultExpanded }: ToolCallRowProps) {
+  const { t } = useTranslation();
+  const [toggled, setToggled] = useState<boolean | null>(defaultExpanded ? true : null);
+  // A call that fails opens, whatever the user did with it while it ran; they can close it again.
+  useEffect(() => {
+    if (call.status === "error") setToggled(null);
+  }, [call.status]);
+  const [clipped, subjectRef] = useClipped(call.subject);
+  // The row cuts its subject: the expanded part shows the whole argument (unless a detail has it).
+  const details = clipped && !call.details.some((d) => d.name === call.subjectArg.name) ? [call.subjectArg, ...call.details] : call.details;
+  const expanded = toggled ?? (call.status === "error" && !call.interrupted);
+  const canExpand = call.output !== undefined || details.length > 0 || (call.images?.length ?? 0) > 0;
+  const result =
+    summary ??
+    (call.status === "error" && call.exitCode !== undefined
+      ? t("transcript.tool.exitCode", { code: call.exitCode })
+      : call.status === "done" && call.found !== undefined
+        ? call.found === 0
+          ? t("mcpCall.notFound")
+          : t("mcpCall.found", { count: call.found })
+        : call.status === "done" && call.images?.length
+          ? t("toolResult.images", { count: call.images.length })
+          : "");
+
+  return (
+    <div className={s.tool}>
+      <button
+        type="button"
+        className={s.toolHead}
+        aria-expanded={canExpand ? expanded : undefined}
+        onClick={canExpand ? () => setToggled(!expanded) : undefined}
+      >
+        <span className={s.dim}>
+          <Icon icon={expanded && canExpand ? ChevronDown : ChevronRight} size={14} />
+        </span>
+        <ToolName name={call.name} mcp={call.mcp} />
+        <span ref={subjectRef} className={s.toolArgs}>
+          {call.subject}
+        </span>
+        {call.interrupted ? (
+          <>
+            <span className={s.interrupted}>
+              <Icon icon={Square} size={12} />
+            </span>
+            <span className={s.dim}>{summary ?? (startedAt !== undefined && stoppedAt !== undefined ? t("chips.interruptedFor", { seconds: Math.max(0, Math.round((stoppedAt - startedAt) / 1000)) }) : t("chips.interrupted"))}</span>
+          </>
+        ) : call.status === "running" ? (
+          <>
+            <Spinner />
+            <span className={s.dim}>{summary ?? <Elapsed since={startedAt} />}</span>
+          </>
+        ) : (
+          <>
+            <span className={call.status === "done" ? s.ok : s.fail} aria-label={t(call.status === "done" ? "transcript.tool.done" : "transcript.tool.failed")}>
+              <Icon icon={call.status === "done" ? Check : X} size={14} />
+            </span>
+            {result && <span className={s.dim}>{result}</span>}
+            {call.truncated && <span className={s.cutBadge}>{t("toolResultCut.badge")}</span>}
+          </>
+        )}
+      </button>
+      {expanded && canExpand && <ToolOutput call={call} details={details} />}
+    </div>
+  );
+}
+
+/** The tool's name; an MCP tool as its server (a tag) and its own name. */
+export function ToolName({ name, mcp }: { name: string; mcp?: McpRef }) {
+  const { t } = useTranslation();
+  if (!mcp) return <span className={s.dim}>{name}</span>;
+  return (
+    <span className={s.mcpName} aria-label={t("mcpCall.label", { server: mcp.server, tool: mcp.tool })} title={name}>
+      <span className={s.mcpServer} aria-hidden>
+        {mcp.server}
+      </span>
+      <span className={s.dim} aria-hidden>
+        {mcp.tool}
+      </span>
+    </span>
+  );
+}
+
+export function ToolOutput({ call, details }: { call: ToolCallView; details: ToolCallView["details"] }) {
+  return (
+    <>
+      {call.truncated && <CutNote cut={call.truncated} />}
+      {details.map((d) => (
+        <div key={d.name} className={s.output} data-stroke="line">
+          <div className={s.outScroll}>
+            <div className={s.outLabel}>{d.name}</div>
+            {d.text.split("\n").map((line, i) => (
+              <div key={i} className={`${s.outLine} ${s.outDetail}`}>
+                {line}
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+      {call.output !== undefined && (
+        <div className={s.output} data-stroke="line">
+          <div className={s.outScroll}>
+            {outputLines(call.output, call.status === "error").map((line, i) => (
+              <div key={i} className={line.error ? `${s.outLine} ${s.outError}` : s.outLine}>
+                {line.text}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {call.images && call.images.length > 0 && <ResultImages images={call.images} tool={call.mcp?.tool ?? call.name} />}
+    </>
+  );
+}
+
+/**
+ * What the model got of a result it got cut (COMPACT-063): the daemon's numbers, the words here. The output
+ * below it is the whole result.
+ */
+export function CutNote({ cut }: { cut: NonNullable<ToolCallView["truncated"]> }) {
+  const { t } = useTranslation();
+  const { number } = useFormat();
+  return (
+    <div className={s.cutNote} role="note">
+      {cut.removedChars > 0 && (
+        <div>{t("toolResultCut.note", { window: number(cut.window), lines: number(cut.removedLines), chars: number(cut.removedChars), total: number(cut.totalChars) })}</div>
+      )}
+      {cut.removedImages > 0 && <div>{t("toolResultCut.noteImages", { count: cut.removedImages })}</div>}
+    </div>
+  );
+}
+
+/** A size in bytes as the language writes it: «740 КБ», «1,4 МБ». */
+export function useBytes(): (bytes: number) => string {
+  const { t } = useTranslation();
+  const { number } = useFormat();
+  return (bytes) => {
+    if (bytes < 1024) return t("bytes.b", { value: number(bytes) });
+    if (bytes < 1024 * 1024) return t("bytes.kb", { value: number(Math.round(bytes / 1024)) });
+    return t("bytes.mb", { value: number(bytes / (1024 * 1024), { maximumFractionDigits: 1 }) });
+  };
+}
+
+/**
+ * Images of a tool result (MCP-055), in order: each the daemon sent is drawn from its base64 (raster types
+ * only, checked by the daemon); one it held back is named with its type and size.
+ */
+export function ResultImages({ images, tool }: { images: readonly ToolResultImage[]; tool: string }) {
+  const { t } = useTranslation();
+  const bytes = useBytes();
+  return (
+    <div className={s.output} data-stroke="line">
+      <div className={s.images}>
+        {images.map((img, i) =>
+          img.data ? (
+            <img key={i} className={s.image} src={`data:${img.mimeType};base64,${img.data}`} alt={t("toolResult.imageAlt", { n: i + 1, tool })} />
+          ) : (
+            <div key={i} className={`${s.outLine} ${s.outDetail} ${s.imageNote}`}>
+              {t("toolResult.imageHidden", { type: img.mimeType || "?", size: bytes(img.bytes) })}
+            </div>
+          ),
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Whether the text of the element is cut by its width (ellipsis), checked on change and resize. */
+export function useClipped(text: string): [boolean, (el: HTMLElement | null) => void] {
+  const [el, setEl] = useState<HTMLElement | null>(null);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    if (!el) return;
+    const check = () => setClipped(el.scrollWidth > el.clientWidth);
+    check();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el, text]);
+  return [clipped, setEl];
+}
+
+/** «идёт · N s», ticking every second. */
+export function Elapsed({ since }: { since: number | undefined }) {
+  const { t } = useTranslation();
+  const { number } = useFormat();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const seconds = since === undefined ? 0 : Math.max(0, Math.floor((now - since) / 1000));
+  return <>{t("transcript.tool.running", { seconds: number(seconds) })}</>;
+}
+
+/**
+ * Accent ring 12 with a 260° arc (design.pen: ellipse 12, start 90, sweep -260, stroke 2). The stroke
+ * is centered on the 12px circle, so it reaches 1px past the box, like a design.pen stroke.
+ */
+export function Spinner() {
+  const c = 2 * Math.PI * 6;
+  return (
+    <svg className={s.spinner} width={12} height={12} viewBox="0 0 12 12" overflow="visible" aria-hidden>
+      <circle cx={6} cy={6} r={6} fill="none" stroke="currentColor" strokeWidth={2} strokeDasharray={`${(c * 260) / 360} ${c}`} transform="rotate(-90 6 6)" />
+    </svg>
+  );
+}

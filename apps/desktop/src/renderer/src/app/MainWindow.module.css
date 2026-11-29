@@ -1,0 +1,7 @@
+/* Settings open (CONN-039): the sessions' sidebar and chat stay mounted but take no room. */
+.shown {
+  display: contents;
+}
+.hidden {
+  display: none;
+}

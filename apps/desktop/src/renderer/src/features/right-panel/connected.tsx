@@ -1,0 +1,224 @@
+// The right panel connected to the client and the open session (GUI-015): tab «Среда» with the blocks
+// M2 has data for. «Среда»: this computer, the project and where it lives, the session's branch and worktree
+// (PANEL-091), the model and its connection. «Контекст» (PANEL-090): the fill the daemon measures, hidden
+// without it (an older daemon). «Инструменты» (PANEL-091): calls by tool from the open transcript.
+// «Изменения» (PANEL-093): a block and a tab of their own. «Терминал» (PANEL-094): the user's shells in the
+// session's folder. «Главы» (PANEL-092): the session's chapters, from the first one on (an older daemon has none);
+// a click scrolls the transcript to the chapter's start.
+import { useEffect, useMemo, useState } from "react";
+import { Cable, Cpu, Folder, FolderGit2, GitBranch, Laptop } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { supportsConnectors } from "@code-gremlin/client";
+import { useConnection, useDaemonClient, useDaemonState, useSession } from "@code-gremlin/client/react";
+import { reconnectCount } from "@/features/settings/connectors/phase";
+import { useConnectorLogins } from "@/features/settings/connectors/starts";
+import { settingsActions } from "@/features/settings/settingsStore";
+import { canCompact, compactSession } from "@/features/compaction/actions";
+import { useOpenSessionId } from "@/app/openSession";
+import { useModelCatalog } from "@/features/composer/catalog";
+import { projectKey, splitPath, tildify } from "@/features/sidebar/tree";
+import { ContextBlock } from "./ContextBlock";
+import { ToolsBlock } from "./ToolsBlock";
+import { ChaptersBlock } from "@/features/chapters/ChaptersBlock";
+import { requestChapterJump } from "@/features/chapters/jump";
+import { countToolCalls } from "./toolCounts";
+import { EnvRow, PanelBlock, PanelBody, PanelTab, RightPanel } from "./RightPanel";
+import { useSidebarStore } from "@/features/sidebar/sidebarStore";
+import { isChatSession } from "@/features/sidebar/chatMode";
+import { ConnectedChipTab } from "@/features/chips/ChipTab";
+import { ChangesBlock, ChangesTab, useChangesAvailable, useChangesFeed } from "@/features/changes/Changes";
+import { changesActions, useChangesEntry } from "@/features/changes/store";
+import { TerminalTab } from "@/features/terminal/TerminalTab";
+import { PANEL_WIDTH, TAB_WIDTH, panelActions, panelMaxWidth, panelWidth, usePanelStore, type PanelTabId } from "./panelStore";
+
+function useWindowWidth(): number {
+  const [width, setWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const on = () => setWidth(window.innerWidth);
+    window.addEventListener("resize", on);
+    return () => window.removeEventListener("resize", on);
+  }, []);
+  return width;
+}
+
+/** Width of the open tab in this window (DESIGN-SPEC 8 and Decisions: 320 by default, 280 to `panelMaxWidth`). */
+export function useRightPanelWidth(): { width: number; max: number } {
+  const tab = usePanelTab();
+  const stored = usePanelStore((x) => x.widths[tab]);
+  const windowWidth = useWindowWidth();
+  const sidebarOpen = useSidebarStore((x) => !x.collapsed);
+  return { width: panelWidth(stored, windowWidth, sidebarOpen, TAB_WIDTH[tab]), max: panelMaxWidth(windowWidth, sidebarOpen) };
+}
+
+/**
+ * The tab the panel shows: «Чип» for an open chip, else the picked one («Изменения» only where there are changes,
+ * «Терминал» for an open session).
+ */
+function usePanelTab(): PanelTabId {
+  const session = useSession(useOpenSessionId());
+  const picked = usePanelStore((x) => x.tab);
+  const changes = useChangesAvailable(session);
+  if (session?.parentId) return "chip";
+  // A chat (POLISH-113): «Среда» alone.
+  if (isChatSession(session)) return "env";
+  if (picked === "terminal" && session && terminalAvailable()) return "terminal";
+  return picked === "changes" && changes ? "changes" : "env";
+}
+
+/** Shells need main (Electron): not in a plain browser. */
+const terminalAvailable = () => !!window.agent?.terminal;
+
+export interface ConnectedRightPanelProps {
+  offline?: boolean;
+}
+
+/**
+ * Without an open session (the new session screen) only «Этот компьютер»: the form's folder and
+ * model are a draft until the session exists.
+ */
+export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
+  const { t } = useTranslation();
+  const openId = useOpenSessionId();
+  const session = useSession(openId);
+  const catalog = useModelCatalog();
+  const collapsed = usePanelStore((x) => x.collapsed.includes("env"));
+  const contextCollapsed = usePanelStore((x) => x.collapsed.includes("context"));
+  const toolsCollapsed = usePanelStore((x) => x.collapsed.includes("tools"));
+  const chaptersCollapsed = usePanelStore((x) => x.collapsed.includes("chapters"));
+  // The open session's tool calls only (another transcript, still loading the switch, never counts here). Selected
+  // alone: a streamed text delta replaces the transcript but keeps `toolCalls`, so it does not rerender the panel.
+  const toolCalls = useDaemonState((st) => (st.transcript && st.transcript.sessionId === openId ? st.transcript.toolCalls : null));
+  const toolCounts = useMemo(() => (toolCalls ? countToolCalls(toolCalls) : null), [toolCalls]);
+  const client = useDaemonClient();
+  const connected = useConnection().status === "connected";
+  const compactionSupported = useDaemonState((st) => st.compaction.settings !== null);
+  const tab = usePanelTab();
+  const { width, max } = useRightPanelWidth();
+  // Connectors the service no longer takes (LINK-105): a line in «Среда» leads to «Коннекторы».
+  const connectorLogins = useConnectorLogins();
+  const reconnect = useDaemonState((st) => (supportsConnectors(st.protocol) ? reconnectCount(st.connectors.list, st.mcp.servers, connectorLogins) : 0));
+  // The changes (PANEL-093): loaded when the session opens and after every turn, for the block and the tab.
+  useChangesFeed(session);
+  const hasChanges = useChangesAvailable(session);
+  const changesCollapsed = usePanelStore((x) => x.collapsed.includes("changes"));
+  // The branch line: a worktree session's own branch; an in-place one has none in its metadata (the daemon leaves
+  // `branch` null), so the branch checked out in its folder, from the changes the panel loads (PANEL-093). None on a
+  // detached HEAD, outside git, before the changes come, and for a session without a folder.
+  const folderBranch = useChangesEntry(session && session.isolation === "in-place" && !session.scratch && !session.chat ? session.id : null).changes?.branch ?? null;
+  const branch = session?.scratch ? null : session?.isolation === "worktree" ? session.branch : folderBranch;
+
+  const root = session ? session.repoRoot : null;
+  const home = window.agent?.homeDir || undefined;
+  const project = root ? splitPath(projectKey(root)) : null;
+  // A chat (POLISH-113), open or new: «Среда» with the model, «Контекст» and «Инструменты»; no computer, folder,
+  // branch, worktree, changes or terminal.
+  const newChat = useSidebarStore((x) => x.mode === "chat");
+  const chat = session ? isChatSession(session) : newChat;
+
+  const resize = { width, min: PANEL_WIDTH.min, max, onResize: (w: number, done: boolean) => panelActions.setWidth(tab, w, done) };
+  if (session?.parentId) {
+    return (
+      <RightPanel offline={offline} tabs={<PanelTab active>{t("chipTab.tab")}</PanelTab>} resize={resize}>
+        <PanelBody>
+          {/* Keyed by chip: a pending merge of another chip never lands on this one. */}
+          <ConnectedChipTab key={session.id} chip={session} />
+        </PanelBody>
+      </RightPanel>
+    );
+  }
+
+  return (
+    <RightPanel
+      offline={offline}
+      tabs={
+        <>
+          <PanelTab active={tab === "env"} onClick={() => panelActions.setTab("env")}>
+            {t("rightPanel.tabs.env")}
+          </PanelTab>
+          {hasChanges && !chat && (
+            <PanelTab active={tab === "changes"} onClick={() => panelActions.setTab("changes")}>
+              {t("changes.tab")}
+            </PanelTab>
+          )}
+          {session && !chat && terminalAvailable() && (
+            <PanelTab active={tab === "terminal"} onClick={() => panelActions.setTab("terminal")}>
+              {t("terminal.tab")}
+            </PanelTab>
+          )}
+        </>
+      }
+      resize={resize}
+    >
+      {tab === "terminal" && session ? (
+        <TerminalTab session={session} />
+      ) : tab === "changes" && session ? (
+        <PanelBody>
+          {/* Keyed by session: a confirmation open for one never lands on another. */}
+          <ChangesTab key={session.id} session={session} />
+        </PanelBody>
+      ) : (
+      <PanelBody>
+        {(!chat || session || reconnect > 0) && (
+        <PanelBlock title={t("rightPanel.blocks.env")} collapsed={collapsed} onToggle={() => panelActions.toggleBlock("env")}>
+          {!chat && <EnvRow icon={Laptop} label={t("rightPanel.env.computer")} />}
+          {!chat && project && <EnvRow icon={Folder} label={project.name} meta={tildify(project.parent, home)} />}
+          {/* The branch (see `branch`), then a worktree session's worktree folder. */}
+          {!chat && branch && <EnvRow icon={GitBranch} label={branch} mono />}
+          {!chat && session?.worktree && (
+            <EnvRow icon={FolderGit2} label={t("rightPanel.env.worktree")} meta={worktreeName(session.worktree)} />
+          )}
+          {session && <EnvRow icon={Cpu} label={session.model.modelId} mono meta={catalog.connection(session.model.connectionId).name} />}
+          {reconnect > 0 && (
+            <EnvRow
+              icon={Cable}
+              warn
+              label={t("connectorsPanel.reconnect", { count: reconnect })}
+              title={t("connectorsPanel.open")}
+              onClick={() => settingsActions.open("connectors")}
+            />
+          )}
+        </PanelBlock>
+        )}
+        {session?.chapters && session.chapters.length > 0 && (
+          <ChaptersBlock
+            chapters={session.chapters}
+            collapsed={chaptersCollapsed}
+            onToggle={() => panelActions.toggleBlock("chapters")}
+            onOpen={(c) => requestChapterJump(session.id, c.toolCallId, c.nth, c.userAt)}
+          />
+        )}
+        {session?.context && (
+          <ContextBlock
+            context={session.context}
+            collapsed={contextCollapsed}
+            onToggle={() => panelActions.toggleBlock("context")}
+            // The session menu's «Сжать контекст»: the same command, active when it is.
+            canCompact={canCompact(session, connected, compactionSupported)}
+            onCompact={() => void compactSession(client, session.id)}
+          />
+        )}
+        {/* No block before the session's first call. */}
+        {toolCounts && toolCounts.total > 0 && (
+          <ToolsBlock counts={toolCounts} collapsed={toolsCollapsed} onToggle={() => panelActions.toggleBlock("tools")} />
+        )}
+        {session && hasChanges && !chat && (
+          <ChangesBlock
+            session={session}
+            collapsed={changesCollapsed}
+            onToggle={() => panelActions.toggleBlock("changes")}
+            onCommit={() => {
+              panelActions.showChanges();
+              void changesActions.startCommit(client, session.id);
+            }}
+          />
+        )}
+      </PanelBody>
+      )}
+    </RightPanel>
+  );
+}
+
+/** «s_7f3a»: the worktree's own folder (`<GREMLIN_HOME>/worktrees/<repo>/<session-id>`), as on the design. */
+export function worktreeName(path: string): string {
+  return path.split("/").filter(Boolean).at(-1) ?? path;
+}

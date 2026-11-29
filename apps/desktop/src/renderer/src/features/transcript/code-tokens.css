@@ -1,0 +1,36 @@
+/*
+ * Colors of the transcript that design.pen gives as literal values, not variables (screens 1, 14).
+ * Code scheme (highlight.ts): keyword, function, plain, string are the token fills of the code block
+ * on screen 1 in each theme. Comments use text-3 and diff lines the +/- colors of the change summary
+ * (board 6, element 05): the design draws neither in a code block.
+ */
+:root {
+  --code-keyword: #c9a8f0;
+  --code-function: #e6d49a;
+  --code-plain: #e4e4e7;
+  --code-string: #a9c98b;
+  --code-comment: var(--text-3);
+  --code-inserted: #6fbf8e;
+  --code-deleted: #d97c7f;
+
+  /* Failed tool output lines (screen 14). */
+  --tool-error-text: #e8797c;
+  /* Turn error block (screen 14): fill and stroke. */
+  --turn-error-bg: #e5484d0f;
+  --turn-error-stroke: #e5484d47;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --code-keyword: #8250df;
+    --code-function: #953800;
+    --code-plain: #2a2a2e;
+    --code-string: #1a7f37;
+    --code-inserted: #1a7f37;
+    --code-deleted: #cf222e;
+
+    --tool-error-text: #cf222e;
+    --turn-error-bg: #d930360d;
+    --turn-error-stroke: #d9303640;
+  }
+}

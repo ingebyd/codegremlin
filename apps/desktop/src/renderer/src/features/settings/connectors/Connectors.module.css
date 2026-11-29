@@ -1,0 +1,97 @@
+/* «Коннекторы» (LINK-105): the «MCP» section's rows with a line of what the connector gives and a token field. */
+.about {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.buttons {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+/* Links under the head, 24 in as the hints. */
+.footer {
+  padding-top: 0;
+  padding-left: 24px;
+}
+/* The token field: label, the masked field with its buttons, where to get one. */
+.token {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding-left: 24px;
+}
+.tokenLabel {
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: normal;
+}
+.tokenLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.tokenHint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+/* The revocation link in the disconnect dialog. */
+.revoke {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+/* A device flow under way (LINK-107): the code in mono, its two buttons, until when it is good. */
+.device {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding-left: 24px;
+}
+/* Wraps over lines, never cut (LINK-108). */
+.deviceHint {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.deviceLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+/*
+ * The code's box: the height (28), radius (7) and stroke of the sm regular button beside it, so the three line up
+ * (LINK-108).
+ */
+.deviceCode {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  --stroke-r: 7px;
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  line-height: 1;
+  user-select: all;
+}

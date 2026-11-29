@@ -1,0 +1,397 @@
+// Git operations of the daemon: per-session worktrees, branch checks and merges (SPEC 5.4).
+// Every call runs the `git` binary with arguments (no shell) and a fixed, non-interactive environment.
+import { spawn } from "node:child_process";
+import { lstat, realpath, rm, stat } from "node:fs/promises";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { DaemonError } from "./errors.ts";
+
+export interface GitResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+  /** Output went past `maxBytes`: git was stopped and `stdout` holds its head. */
+  truncated?: boolean;
+}
+
+/**
+ * Runs `git -C <cwd> ...args`. Never throws for a non-zero exit; throws `git_failed` if git cannot start.
+ * `maxBytes`: stdout read at most; past it git is stopped and the result is `truncated`. `env`: variables set on top
+ * of `gitEnv()` (a temporary index of a turn's snapshot, CHAT-101). `timeoutMs`: past it git is stopped and the result
+ * is a failure (exit 1).
+ */
+export function git(cwd: string, args: string[], maxBytes?: number, env?: Record<string, string>, timeoutMs?: number): Promise<GitResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", ["-C", cwd, ...args], { env: { ...gitEnv(), ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let truncated = false;
+    child.stdout.setEncoding("utf8").on("data", (d: string) => {
+      if (truncated) return;
+      stdout += d;
+      if (maxBytes !== undefined && stdout.length > maxBytes) {
+        stdout = stdout.slice(0, maxBytes);
+        truncated = true;
+        child.kill("SIGTERM");
+      }
+    });
+    child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
+    let timedOut = false;
+    const timer = timeoutMs === undefined ? undefined : setTimeout(() => ((timedOut = true), child.kill("SIGKILL")), timeoutMs);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(new DaemonError("git_failed", undefined, err.message));
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code: timedOut ? 1 : (code ?? 1), stdout, stderr: timedOut ? `timed out after ${timeoutMs} ms` : stderr, ...(truncated ? { truncated } : {}) });
+    });
+  });
+}
+
+/** Environment for git: no repository of the caller's, no prompts or editors. */
+export function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  // A caller's GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE would point every command at another repository.
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) delete env[key];
+  // Never wait for a password or an editor: the daemon has no terminal.
+  env.GIT_TERMINAL_PROMPT = "0";
+  env.GIT_MERGE_AUTOEDIT = "no";
+  env.GIT_EDITOR = "true";
+  env.LC_ALL = "C";
+  return env;
+}
+
+/** Like `git`, but a non-zero exit throws `git_failed` with git's own message as detail. */
+export async function gitOk(cwd: string, args: string[]): Promise<string> {
+  const r = await git(cwd, args);
+  if (r.code !== 0) throw new DaemonError("git_failed", undefined, failText(r, args));
+  return r.stdout;
+}
+
+function failText(r: GitResult, args: string[]): string {
+  return (r.stderr.trim() || r.stdout.trim() || `git ${args.join(" ")} exited with ${r.code}`).slice(0, 2000);
+}
+
+export async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Top folder of the repository (or linked worktree) that holds `dir`; null when `dir` is not in one. */
+export async function repoTopLevel(dir: string): Promise<string | null> {
+  const r = await git(dir, ["rev-parse", "--show-toplevel"]);
+  if (r.code !== 0) return null;
+  // Only git's line end: a folder name may itself end with a space.
+  const top = r.stdout.replace(/\r?\n$/, "");
+  return top || null;
+}
+
+/** Commit HEAD points at, or null on an unborn branch (a repository without commits). */
+export async function headCommit(dir: string): Promise<string | null> {
+  const r = await git(dir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+  return r.code === 0 ? r.stdout.trim() || null : null;
+}
+
+/** Name of the checked-out branch, null for a detached HEAD. */
+export async function currentBranch(dir: string): Promise<string | null> {
+  // The full ref: `--short` turns it into `heads/<name>` when a tag has the same name.
+  const r = await git(dir, ["symbolic-ref", "-q", "HEAD"]);
+  const ref = r.code === 0 ? r.stdout.trim() : "";
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
+}
+
+export async function branchExists(dir: string, branch: string): Promise<boolean> {
+  return (await git(dir, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0;
+}
+
+/** The commit a local branch points at; null when there is no such branch. */
+export async function branchTip(dir: string, branch: string): Promise<string | null> {
+  const r = await git(dir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
+  return r.code === 0 ? r.stdout.trim() : null;
+}
+
+/**
+ * Ignored files in the worktree at `dir` (untracked, present) that commit `tip` tracks: a merge of it
+ * would replace them. `--no-overwrite-ignore` covers only a fast-forward; a real merge overwrites.
+ */
+export async function ignoredInTheWay(dir: string, tip: string): Promise<string[]> {
+  const top = (await gitOk(dir, ["rev-parse", "--show-toplevel"])).trim();
+  const ignored = (await gitOk(top, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]))
+    .split("\0")
+    .filter(Boolean);
+  if (ignored.length === 0) return [];
+  // On a case-insensitive file system (macOS) `.ENV` on disk and a tracked `.env` are one file.
+  const foldCase = (await git(top, ["config", "--bool", "core.ignorecase"])).stdout.trim() === "true";
+  const key = (p: string) => (foldCase ? p.normalize("NFC").toLowerCase() : p.normalize("NFC"));
+  const files = new Set(ignored.filter((p) => !p.endsWith("/")).map(key));
+  const dirs = ignored.filter((p) => p.endsWith("/")).map(key);
+  const tracked = (await gitOk(top, ["ls-tree", "-r", "-z", "--full-tree", "--name-only", tip])).split("\0").filter(Boolean);
+  return tracked.filter((p) => files.has(key(p)) || dirs.some((d) => key(p).startsWith(d)));
+}
+
+/**
+ * Where a picked folder lives in git: its repository top, the commit to branch from and the folder's
+ * path inside the repository. Throws `cwd_not_found`, `not_git_repo` or `no_commits`.
+ */
+export async function inspectRepo(dir: string): Promise<{ top: string; head: string; subdir: string }> {
+  if (!(await isDirectory(dir))) throw new DaemonError("cwd_not_found", { path: dir });
+  const top = await repoTopLevel(dir);
+  if (!top) throw new DaemonError("not_git_repo", { path: dir });
+  const head = await headCommit(dir);
+  if (!head) throw new DaemonError("no_commits", { path: top });
+  // git prints the real path; a picked folder under a symlink (/var -> /private/var) must match it.
+  const subdir = relative(top, await realpath(dir));
+  const outside = subdir === ".." || subdir.startsWith(`..${sep}`) || isAbsolute(subdir);
+  return { top, head, subdir: outside ? "" : subdir };
+}
+
+const CYRILLIC: Record<string, string> = {
+  а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ё: "e", ж: "zh", з: "z", и: "i", й: "y", к: "k", л: "l",
+  м: "m", н: "n", о: "o", п: "p", р: "r", с: "s", т: "t", у: "u", ф: "f", х: "h", ц: "ts", ч: "ch", ш: "sh",
+  щ: "sch", ъ: "", ы: "y", ь: "", э: "e", ю: "yu", я: "ya", і: "i", ї: "yi", є: "ye", ґ: "g",
+};
+
+const SLUG_MAX = 40;
+
+/** Branch-safe slug of a title: lowercase ASCII words joined by `-` (Cyrillic transliterated). */
+export function slugify(title: string): string {
+  // Transliterated before NFKD, which would split й and ё into a base letter and a mark.
+  const latin = [...title.toLowerCase()].map((c) => CYRILLIC[c] ?? c).join("").normalize("NFKD");
+  const slug = latin
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, SLUG_MAX)
+    .replace(/-+$/, "");
+  return slug || "session";
+}
+
+/** Folder name for a repository under `<GREMLIN_HOME>/worktrees`. */
+export function repoDirName(top: string): string {
+  const name = basename(top).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+/, "");
+  return name || "repo";
+}
+
+/** First free `agent/<slug>`, `agent/<slug>-2`, ... in the repository. */
+export async function freeBranchName(dir: string, title: string): Promise<string> {
+  const base = `agent/${slugify(title)}`;
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? base : `${base}-${n}`;
+    if (!(await branchExists(dir, name))) return name;
+  }
+}
+
+/**
+ * `git worktree add -b <branch> <path> <base>` from the repository at `top`; with `branch` null the worktree
+ * is on a detached HEAD at `base` (a root session before its first change, CHIP-112).
+ */
+export async function addWorktree(top: string, path: string, branch: string | null, base: string): Promise<void> {
+  await gitOk(top, branch ? ["worktree", "add", "-b", branch, path, base] : ["worktree", "add", "--detach", path, base]);
+}
+
+/** Makes branch `name` at the current HEAD of the worktree at `dir` and checks it out there (work tree kept as it is). */
+export async function branchHere(dir: string, name: string): Promise<void> {
+  await gitOk(dir, ["checkout", "-q", "-b", name]);
+}
+
+/**
+ * Removes a linked worktree with whatever it holds (the user asked for it). A worktree already gone
+ * only loses its own registration (not a repository-wide prune: another worktree may sit on a disk that
+ * is not mounted now). Without the repository, the folder alone is removed.
+ */
+export async function removeWorktree(repo: string | null, path: string): Promise<void> {
+  if (!(await isDirectory(path))) {
+    // Not registered (any more): nothing to do.
+    if (repo) await git(repo, ["worktree", "remove", "--force", "--force", path]);
+    return;
+  }
+  if (!repo) {
+    // The repository is gone: the daemon's own folder is all that is left.
+    await rm(path, { recursive: true, force: true });
+    return;
+  }
+  await gitOk(repo, ["worktree", "remove", "--force", "--force", path]);
+}
+
+/** Deletes a local branch, merged or not (the user asked for it). A missing branch is not an error. */
+export async function deleteBranch(repo: string, branch: string): Promise<void> {
+  if (!(await branchExists(repo, branch))) return;
+  await gitOk(repo, ["branch", "-D", branch]);
+}
+
+/**
+ * Commits of `branch` that no other branch, tag or remote branch holds: what deleting it would lose.
+ */
+export async function unmergedCommits(repo: string, branch: string): Promise<number> {
+  return unmergedCommitsOf(repo, [branch], [branch]);
+}
+
+/**
+ * Commits reachable from any of `branches` that no branch, tag or remote branch outside `gone` holds:
+ * what deleting all the branches in `gone` at once would lose (each commit counted once). `branches`
+ * and `gone` are local branch names; `gone` usually includes `branches`.
+ */
+export async function unmergedCommitsOf(repo: string, branches: readonly string[], gone: readonly string[]): Promise<number> {
+  if (branches.length === 0) return 0;
+  const out = await gitOk(repo, [
+    "rev-list",
+    "--count",
+    ...branches.map((b) => `refs/heads/${b}`),
+    "--not",
+    // `--exclude` takes a glob: escaped, so a branch name with glob characters matches only itself.
+    ...gone.map((b) => `--exclude=${escapeGlob(b)}`),
+    "--branches",
+    "--tags",
+    "--remotes",
+  ]);
+  return Number(out.trim()) || 0;
+}
+
+function escapeGlob(name: string): string {
+  return name.replace(/[\\*?[]/g, (c) => `\\${c}`);
+}
+
+/**
+ * What removing a work tree would lose: uncommitted changes or untracked files (`dirty`), and files
+ * git ignores, such as `.env` or build output (`ignored`).
+ */
+export async function workTreeChanges(dir: string): Promise<{ dirty: boolean; ignored: boolean }> {
+  const lines = (await gitOk(dir, ["status", "--porcelain", "--untracked-files=normal", "--ignored"])).split("\n").filter(Boolean);
+  return { dirty: lines.some((l) => !l.startsWith("!! ")), ignored: lines.some((l) => l.startsWith("!! ")) };
+}
+
+/**
+ * Whether the work tree at `dir` has uncommitted changes or untracked files (ignored ones do not count). Read only:
+ * `--no-optional-locks` keeps git from refreshing the index, so a git command of the user's there never meets its lock.
+ */
+export async function hasWorkTreeChanges(dir: string): Promise<boolean> {
+  return (await gitOk(dir, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"])).trim() !== "";
+}
+
+/** Whether git still lists `path` as a worktree of the repository at `repo` (also when its folder is gone). */
+export async function hasWorktree(repo: string, path: string): Promise<boolean> {
+  const out = (await git(repo, ["worktree", "list", "--porcelain"])).stdout;
+  const listed = out.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length));
+  const real = await realpath(path).catch(() => path);
+  return listed.includes(path) || listed.includes(real);
+}
+
+export type MergeOutcome = { upToDate: boolean; commit: string };
+
+/**
+ * `git merge --no-edit <branch>` in `dir`. On a conflict the merge is aborted and `merge_conflict`
+ * thrown with the conflicted files; any other refusal throws `merge_failed` with git's message.
+ */
+export async function mergeBranch(dir: string, branch: string, into: string): Promise<MergeOutcome> {
+  // A merge the user left unfinished there is theirs: never abort it.
+  if (await mergeInProgress(dir)) {
+    throw new DaemonError("merge_failed", { branch, into }, "a merge is already in progress in the session's worktree");
+  }
+  // The local branch, not a tag or remote ref of the same short name.
+  const source = `refs/heads/${branch}`;
+  const tip = (await gitOk(dir, ["rev-parse", "--verify", `${source}^{commit}`])).trim();
+  if (await isAncestor(dir, tip, "HEAD")) return { upToDate: true, commit: (await headCommit(dir)) ?? "" };
+  // The session's own ignored files (a local config) are never replaced by the chip's tracked ones.
+  const inTheWay = await ignoredInTheWay(dir, tip);
+  if (inTheWay.length > 0) {
+    throw new DaemonError(
+      "merge_failed",
+      { branch, into },
+      `ignored files of the session would be overwritten by the merge: ${inTheWay.slice(0, 20).join(", ")}`,
+    );
+  }
+  // --commit and --no-squash override `merge.*`/`branch.*.mergeOptions` that would leave the merge open.
+  // --no-autostash: local changes in the way make git refuse instead of a merge that leaves conflicts behind.
+  // --no-overwrite-ignore: an ignored file of the parent (a local config) that the chip tracks makes git
+  // refuse too, instead of silently replacing it.
+  const r = await git(dir, ["merge", "--no-edit", "--commit", "--no-squash", "--no-autostash", "--no-overwrite-ignore", source]);
+  if (r.code === 0 && !(await mergeInProgress(dir)) && (await isAncestor(dir, tip, "HEAD"))) {
+    return { upToDate: false, commit: (await headCommit(dir)) ?? "" };
+  }
+  const conflicted = (await git(dir, ["diff", "--name-only", "--diff-filter=U", "-z"])).stdout
+    .split("\0")
+    .filter(Boolean);
+  // Only this request's merge is in progress here (checked above).
+  if (await mergeInProgress(dir)) await gitOk(dir, ["merge", "--abort"]);
+  if (conflicted.length > 0) {
+    throw new DaemonError(
+      "merge_conflict",
+      { branch, into, files: conflicted.join("\n"), count: conflicted.length },
+      failText(r, ["merge"]),
+    );
+  }
+  throw new DaemonError("merge_failed", { branch, into }, r.code === 0 ? "the merge did not complete" : failText(r, ["merge"]));
+}
+
+async function mergeInProgress(dir: string): Promise<boolean> {
+  return (await git(dir, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).code === 0;
+}
+
+async function isAncestor(dir: string, commit: string, of: string): Promise<boolean> {
+  return (await git(dir, ["merge-base", "--is-ancestor", commit, of])).code === 0;
+}
+
+/** Folder of the main worktree of the repository that holds `dir` (a linked worktree or the main one). */
+export async function mainWorktree(dir: string): Promise<string | null> {
+  const r = await git(dir, ["worktree", "list", "--porcelain"]);
+  if (r.code !== 0) return null;
+  const first = r.stdout.split("\n").find((l) => l.startsWith("worktree "));
+  return first ? first.slice("worktree ".length) : null;
+}
+
+/**
+ * A folder to run repository commands for a session in: the main worktree, found through the
+ * session's own worktree when the picked folder moved, else through the picked folder. Null when
+ * neither leads to a repository.
+ */
+export async function findRepo(candidates: string[]): Promise<string | null> {
+  for (const dir of candidates) {
+    if (!(await isDirectory(dir)) || !(await repoTopLevel(dir))) continue;
+    const main = await mainWorktree(dir);
+    if (main && (await isDirectory(main))) return main;
+    return dir;
+  }
+  return null;
+}
+
+/**
+ * Makes a repository of a folder that is in none yet: `git init`, `git add -A` (`.gitignore` applies)
+ * and a first commit "Initial commit" with everything there, so a worktree session sees the project.
+ * A folder already in a repository is not touched: `already_git_repo`. If a step fails, the new `.git`
+ * is removed again, so the folder is as before and the request can be retried. Returns the commit.
+ */
+export async function initRepo(dir: string): Promise<string> {
+  if (!(await isDirectory(dir))) throw new DaemonError("cwd_not_found", { path: dir });
+  const top = await repoTopLevel(dir);
+  if (top) throw new DaemonError("already_git_repo", { path: top });
+  const dotGit = join(dir, ".git");
+  // A `.git` git does not recognize (broken, or a file pointing nowhere) is not ours to replace.
+  if (await exists(dotGit)) throw new DaemonError("already_git_repo", { path: dir });
+  try {
+    await gitOk(dir, ["init", "-q"]);
+    await gitOk(dir, ["add", "-A"]);
+    // --allow-empty: an empty folder still gets the commit a worktree branches from.
+    await gitOk(dir, ["commit", "-q", "--allow-empty", "-m", "Initial commit"]);
+    return (await headCommit(dir)) ?? "";
+  } catch (err) {
+    await rm(dotGit, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** `<worktrees>/<repo>/<session-id>` plus the picked folder's place inside the repository. */
+export function worktreePaths(worktreesDir: string, top: string, id: string, subdir: string): { root: string; cwd: string } {
+  const root = join(worktreesDir, repoDirName(top), id);
+  return { root, cwd: subdir ? join(root, ...subdir.split(sep)) : root };
+}

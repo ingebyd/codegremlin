@@ -1,0 +1,214 @@
+// Contract between Electron main, the preload script and the renderer (contextIsolation on).
+import type { LanguageChoice } from "./language";
+import type { ThemeChoice } from "./theme";
+
+/** Where the renderer connects and with which token (`hello`, CORE-005). */
+export interface DaemonConnection {
+  /** `ws://127.0.0.1:<port>` */
+  url: string;
+  port: number;
+  token: string;
+  /** True when this app started the daemon and stops it on quit; false when it attached to a running one. */
+  owned: boolean;
+  /** The daemon's process id (settings sidebar status, CONN-039). */
+  pid: number;
+}
+
+/** Codes, not text: the renderer turns them into words (SPEC 8.1). */
+export type DaemonErrorCode =
+  /** `bun` could not be started (not installed or not on PATH). */
+  | "spawn_failed"
+  /** The daemon exited before it published `daemon.json`. */
+  | "exited_early"
+  /** No `daemon.json` from the started daemon within the timeout. */
+  | "start_timeout"
+  /** `daemon.json` exists but is not a daemon record. */
+  | "info_invalid"
+  /** A running daemon refuses the renderer's Origin (started without it in GREMLIN_ALLOWED_ORIGINS). */
+  | "origin_rejected"
+  /** A running daemon did not answer the Origin check in time (asking again retries). */
+  | "daemon_unreachable"
+  /** The app is quitting; no daemon was started. */
+  | "stopped";
+
+export type DaemonStatus =
+  | { state: "starting" }
+  | { state: "ready"; connection: DaemonConnection }
+  | { state: "failed"; code: DaemonErrorCode; detail?: string };
+
+/** What the app remembers between launches (GUI-012), in Electron userData. */
+export interface UiPrefs {
+  /** The session open when the window was last used. */
+  lastSessionId?: string;
+  /** Sidebar project order (repoRoot paths) as the user dragged it. */
+  projectOrder?: string[];
+  /** Sidebar projects the user collapsed (POLISH-081): repoRoot paths, `scratch:` for «Без папки». */
+  collapsedProjects?: string[];
+  /** Right panel (GUI-015): open or closed, its width per tab, collapsed blocks (for all sessions). */
+  rightPanel?: RightPanelPrefs;
+  /** Unsent composer text (GUI-019): the new session screen and each open session. */
+  drafts?: DraftPrefs;
+  /** «По умолчанию для новых сессий» (CONN-039): what the new session form starts with. */
+  defaults?: DefaultsPrefs;
+  /** «Язык» (POLISH-075): absent is `system`, the language of macOS. */
+  language?: LanguageChoice;
+  /** The sidebar's «Чат / Проекты» switch (POLISH-113): absent is `projects`. */
+  sidebarMode?: SidebarMode;
+  /** «Тема» (POLISH-116): absent is `system`, the theme of macOS. */
+  theme?: ThemeChoice;
+}
+
+/** What the sidebar lists (POLISH-113): chat sessions, or projects with their sessions. */
+export type SidebarMode = "chat" | "projects";
+
+/** A model of a connection. */
+export interface ModelRefPrefs {
+  connectionId: string;
+  modelId: string;
+}
+
+export interface DefaultsPrefs {
+  /** «Основная модель»; absent: the last used one. */
+  model?: ModelRefPrefs;
+  /** «Модель для чипов»; absent: as the session's. */
+  chipModel?: ModelRefPrefs;
+}
+
+export interface DraftPrefs {
+  /** The new session screen. */
+  newSession?: string;
+  /** Per session id; empty drafts are not kept. */
+  sessions?: Record<string, string>;
+}
+
+export interface RightPanelPrefs {
+  open?: boolean;
+  /** Width per tab id, px (DESIGN-SPEC 8: Среда 320 by default). */
+  widths?: Record<string, number>;
+  /** Ids of the collapsed blocks. */
+  collapsed?: string[];
+}
+
+/** What the preload exposes as `window.agent`. */
+export interface AgentApi {
+  /** Resolves once the daemon is ready or failed to start; after a failure asking again tries again. */
+  daemon(): Promise<DaemonStatus>;
+  /**
+   * «Перезапустить демон» (GUI-015): stops the daemon the app started and starts it again on the same
+   * port and token when it can. A daemon the app attached to is left alone (its status comes back).
+   */
+  restartDaemon(): Promise<DaemonStatus>;
+  /** «Повторить» (GUI-015): reads daemon.json again for a daemon the app attached to; starts nothing. */
+  rediscoverDaemon(): Promise<DaemonStatus>;
+  /** The user's home folder, to show paths as «~/dev». */
+  homeDir: string;
+  /** The app's version (`app.getVersion()`); the daemon ships with the app, so it is the daemon's too (CONN-039). */
+  appVersion: string;
+  /**
+   * The system's preferred languages (`app.getPreferredSystemLanguages()`, POLISH-075) when the page
+   * loaded (asked from main on every load, a reload included): what «Системный» stands for, the same
+   * list main's notifications read.
+   */
+  systemLanguages: string[];
+  /**
+   * The «Язык» choice saved in the prefs when the page loaded (POLISH-076): the first render uses it, not
+   * `system` until the prefs come.
+   */
+  languageChoice: LanguageChoice;
+  /** Subscribes to changes of the system's languages in macOS while the app runs. Returns the unsubscribe. */
+  onSystemLanguages(listener: (languages: string[]) => void): () => void;
+  /** Shows a folder or file in Finder. */
+  reveal(path: string): void;
+  /**
+   * Opens a file of a session's changes in the system's text editor (PANEL-093, `open -t`): never runs it,
+   * whatever its kind. Only an absolute path to an existing regular file; anything else is ignored.
+   */
+  openFile(path: string): void;
+  /** Remembered window state. */
+  prefs: {
+    load(): Promise<UiPrefs>;
+    /** Merges the given fields; `lastSessionId: undefined` forgets it. */
+    save(patch: UiPrefs): void;
+  };
+  /** System «open folder» dialog (sheet on the window). Resolves to the folder, or null if cancelled. */
+  pickFolder(defaultPath?: string): Promise<string | null>;
+  /**
+   * Subscribes to clicks on the macOS notifications about sessions (CHIP-027). Main sends them itself
+   * from its own daemon connection (CHIP-029), brings the window up on a click and passes the session
+   * here. Returns the unsubscribe.
+   */
+  onNotificationClick(listener: (sessionId: string) => void): () => void;
+  /** The user's shells of the «Терминал» tab (PANEL-094): see `TerminalApi`. */
+  terminal: TerminalApi;
+}
+
+/** Why a shell did not open: codes, the renderer writes the text. */
+export type TerminalErrorCode =
+  /** Main does not know the session (no daemon connection yet, or it was deleted). */
+  | "session_unknown"
+  /** The session's folder is not there. */
+  | "folder_missing"
+  /** The shell did not start. */
+  | "spawn_failed";
+
+export type TerminalOpenResult =
+  | { ok: true; id: string; shell: string; folder: string }
+  | { ok: false; code: TerminalErrorCode; detail?: string };
+
+/** Bounds main keeps a page to: the size of a terminal and of one input chunk. */
+export const TERMINAL_LIMITS = { cols: 1000, rows: 500, input: 1 << 20 } as const;
+
+/**
+ * The user's own shells (PANEL-094, DESIGN-SPEC 8.3): `$SHELL` as a login shell in a session's folder, a pty
+ * in main. Only the window that opened a shell sees it; the agent never does.
+ */
+export interface TerminalApi {
+  /** Opens a shell in the session's folder (main looks it up from the daemon). */
+  open(sessionId: string, cols: number, rows: number): Promise<TerminalOpenResult>;
+  write(id: string, data: string): void;
+  /** The screen has taken in `count` characters of the shell's output: main pauses a shell that runs ahead. */
+  ack(id: string, count: number): void;
+  resize(id: string, cols: number, rows: number): void;
+  /** Ends the shell (SIGHUP); its exit event follows. */
+  close(id: string): void;
+  /** Output of every shell of this window. Returns the unsubscribe. */
+  onData(listener: (id: string, data: string) => void): () => void;
+  /** A shell exited (the user typed `exit`, or it was closed). Returns the unsubscribe. */
+  onExit(listener: (id: string, exitCode: number) => void): () => void;
+}
+
+/** What a session notification shows (main's text, src/shared/sessionNotify.ts). */
+export interface SessionNotification {
+  sessionId: string;
+  title: string;
+  body: string;
+}
+
+export const IPC = {
+  daemonStatus: "daemon:status",
+  daemonRestart: "daemon:restart",
+  daemonRediscover: "daemon:rediscover",
+  reveal: "shell:reveal",
+  openFile: "shell:openFile",
+  prefsLoad: "prefs:load",
+  prefsSave: "prefs:save",
+  pickFolder: "folders:pick",
+  notificationClick: "notifications:click",
+  systemLanguages: "system:languages",
+  /** Sync: `{ system, choice }`, the system's languages and the saved «Язык» choice (POLISH-075, POLISH-076). */
+  languageGet: "language:get",
+  terminalOpen: "terminal:open",
+  terminalWrite: "terminal:write",
+  /** The screen took in that many characters of a shell's output (flow control). */
+  terminalAck: "terminal:ack",
+  terminalResize: "terminal:resize",
+  terminalClose: "terminal:close",
+  /** Main to the window that owns the shell: `(id, data)` and `(id, exitCode)`. */
+  terminalData: "terminal:data",
+  terminalExit: "terminal:exit",
+} as const;
+
+/** Command-line switch that hands the home folder to the sandboxed preload. */
+export const HOME_DIR_ARG = "--agent-home-dir=";
+/** Command-line switch that hands the app version to the sandboxed preload. */
+export const APP_VERSION_ARG = "--agent-app-version=";

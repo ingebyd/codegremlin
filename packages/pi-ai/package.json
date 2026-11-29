@@ -1,0 +1,110 @@
+{
+	"name": "@mariozechner/pi-ai",
+	"version": "0.73.1",
+	"description": "Unified LLM API with automatic model discovery and provider configuration",
+	"type": "module",
+	"main": "./src/index.ts",
+	"types": "./src/index.ts",
+	"exports": {
+		".": {
+			"types": "./src/index.ts",
+			"import": "./src/index.ts"
+		},
+		"./anthropic": {
+			"types": "./src/providers/anthropic.ts",
+			"import": "./src/providers/anthropic.ts"
+		},
+		"./azure-openai-responses": {
+			"types": "./src/providers/azure-openai-responses.ts",
+			"import": "./src/providers/azure-openai-responses.ts"
+		},
+		"./google": {
+			"types": "./src/providers/google.ts",
+			"import": "./src/providers/google.ts"
+		},
+		"./google-vertex": {
+			"types": "./src/providers/google-vertex.ts",
+			"import": "./src/providers/google-vertex.ts"
+		},
+		"./mistral": {
+			"types": "./src/providers/mistral.ts",
+			"import": "./src/providers/mistral.ts"
+		},
+		"./openai-codex-responses": {
+			"types": "./src/providers/openai-codex-responses.ts",
+			"import": "./src/providers/openai-codex-responses.ts"
+		},
+		"./openai-completions": {
+			"types": "./src/providers/openai-completions.ts",
+			"import": "./src/providers/openai-completions.ts"
+		},
+		"./openai-responses": {
+			"types": "./src/providers/openai-responses.ts",
+			"import": "./src/providers/openai-responses.ts"
+		},
+		"./oauth": {
+			"types": "./src/oauth.ts",
+			"import": "./src/oauth.ts"
+		},
+		"./bedrock-provider": {
+			"types": "./src/bedrock-provider.ts",
+			"import": "./src/bedrock-provider.ts"
+		}
+	},
+	"files": [
+		"dist",
+		"README.md"
+	],
+	"scripts": {
+		"clean": "shx rm -rf dist",
+		"generate-models": "npx tsx scripts/generate-models.ts",
+		"build": "npm run generate-models && tsgo -p tsconfig.build.json",
+		"dev": "tsgo -p tsconfig.build.json --watch --preserveWatchOutput",
+		"dev:tsc": "tsgo -p tsconfig.build.json --watch --preserveWatchOutput",
+		"test": "sh ../../scripts/vitest-offline.sh",
+		"prepublishOnly": "npm run clean && npm run build",
+		"typecheck": "tsc --noEmit -p tsconfig.json",
+		"test:live": "vitest --run"
+	},
+	"dependencies": {
+		"@anthropic-ai/sdk": "^0.91.1",
+		"@aws-sdk/client-bedrock-runtime": "^3.1030.0",
+		"@google/genai": "^1.40.0",
+		"@mistralai/mistralai": "^2.2.0",
+		"typebox": "^1.1.24",
+		"chalk": "^5.6.2",
+		"openai": "6.26.0",
+		"partial-json": "^0.1.7",
+		"proxy-agent": "^6.5.0",
+		"undici": "^7.19.1",
+		"zod-to-json-schema": "^3.24.6",
+		"@smithy/node-http-handler": "^4.6.1",
+		"@smithy/types": "^4.14.1"
+	},
+	"keywords": [
+		"ai",
+		"llm",
+		"openai",
+		"anthropic",
+		"gemini",
+		"bedrock",
+		"unified",
+		"api"
+	],
+	"author": "Mario Zechner",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/badlogic/pi-mono.git",
+		"directory": "packages/ai"
+	},
+	"engines": {
+		"node": ">=20.0.0"
+	},
+	"devDependencies": {
+		"@types/node": "^24.3.0",
+		"vitest": "^3.2.4",
+		"typescript": "^7.0.2",
+		"tsx": "^4.20.3"
+	}
+}

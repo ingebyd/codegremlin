@@ -1,0 +1,242 @@
+// What an older (or newer) daemon understands, judged from its `init`. Shared by the GUI client
+// (`packages/client`) and the CLI (`cli.ts`), which talk to the daemon on their own sockets: one place
+// decides when a field must not be sent (POLISH-065, POLISH-066, POLISH-073).
+import { PROTOCOL_VERSION } from "./protocol.ts";
+
+/**
+ * How the daemon's protocol version compares with the one a client was built for (POLISH-065):
+ * `daemon_outdated` (older, or no version: a daemon from before POLISH-065), `app_outdated` (newer).
+ */
+export type ProtocolMatch = "match" | "daemon_outdated" | "app_outdated";
+
+export interface ProtocolState {
+  /** `protocolVersion` from the daemon's `init`; null: it sent none (or not a whole number). */
+  daemon: number | null;
+  /** `PROTOCOL_VERSION` this client was built for. */
+  client: number;
+  match: ProtocolMatch;
+}
+
+/** The protocol version from which the daemon takes a connection's `kind` (POLISH-066). */
+export const KIND_PROTOCOL = 2;
+/** The protocol version from which the daemon makes sessions without a folder (`create` with `scratch`, POLISH-078). */
+export const SCRATCH_PROTOCOL = 3;
+/** The protocol version from which the daemon makes chat sessions (`create` with `chat`, POLISH-113). */
+export const CHAT_PROTOCOL = 18;
+/** The protocol version from which the daemon starts a chip the user asks for (`startChip`, POLISH-080). */
+export const START_CHIP_PROTOCOL = 4;
+
+/** The protocol version from which the daemon sends how long a turn took and how fast the model wrote (`turnStats`, POLISH-083). */
+export const TURN_STATS_PROTOCOL = 5;
+
+/** The protocol version from which the daemon changes the model of an open session (`setModel`, POLISH-085). */
+export const SET_MODEL_PROTOCOL = 6;
+
+/**
+ * Compares the daemon's `protocolVersion` with the client's (POLISH-065). A daemon without one (from before
+ * POLISH-065), or with something that is not a whole number, counts as older.
+ */
+export function compareProtocol(daemon: unknown, client: number = PROTOCOL_VERSION): ProtocolState {
+  const version = typeof daemon === "number" && Number.isSafeInteger(daemon) ? daemon : null;
+  const match: ProtocolMatch = version === null || version < client ? "daemon_outdated" : version > client ? "app_outdated" : "match";
+  return { daemon: version, client, match };
+}
+
+/** Whether a daemon of this protocol version takes a connection's `kind` (POLISH-066). */
+export function supportsConnectionKind(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= KIND_PROTOCOL;
+}
+
+/**
+ * Whether a daemon of this protocol version makes sessions without a folder (POLISH-078). An older one would
+ * refuse the empty folder (`cwd_required`): the client asks for a folder as before.
+ */
+export function supportsScratch(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= SCRATCH_PROTOCOL;
+}
+
+/**
+ * Whether a daemon of this protocol version makes chat sessions (POLISH-113). An older one would ignore `chat` and
+ * make a session in a folder: the client does not offer a new chat.
+ */
+export function supportsChat(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= CHAT_PROTOCOL;
+}
+
+/**
+ * Whether a daemon of this protocol version starts a chip the user asks for (POLISH-080). An older one answers
+ * `startChip` with `unknown_message_type`: the client shows no chip button.
+ */
+export function supportsStartChip(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= START_CHIP_PROTOCOL;
+}
+
+/** What the daemon's `init` carried that tells its age. */
+export interface DaemonFeatures {
+  /** `init` had `connections` (M4 daemons always send it). */
+  connections: boolean;
+  /** `init` had `permissionRules` (CONN-037: the daemon knows permission modes). */
+  permissionModes: boolean;
+  /** Protocol 3 or newer: sessions without a folder (POLISH-078). Absent: not known, counts as no. */
+  scratch?: boolean;
+  /** Protocol 18 or newer: chat sessions (POLISH-113). Absent: not known, counts as no. */
+  chat?: boolean;
+}
+
+/** The fields of `create` an older daemon would ignore. */
+export type CreateField = "connectionId" | "chipConnectionId" | "permissionMode" | "scratch" | "chat";
+
+/**
+ * The fields of a `create` this daemon does not know, in a fixed order. A daemon from before M4 ignores
+ * `connectionId` (and `chipConnectionId`) and runs on its own server; one from before CONN-037 ignores
+ * `permissionMode` and runs in Bypass; one from before POLISH-078 refuses `scratch` (no folder); one from before POLISH-113 ignores `chat`. Non-empty:
+ * the client must not send the `create`.
+ */
+export function unsupportedCreateFields(
+  daemon: DaemonFeatures,
+  input: { connectionId?: string; chipConnectionId?: string; permissionMode?: string; scratch?: boolean; chat?: boolean },
+): CreateField[] {
+  const fields: CreateField[] = [];
+  if (!daemon.connections) {
+    if (input.connectionId !== undefined) fields.push("connectionId");
+    if (input.chipConnectionId !== undefined) fields.push("chipConnectionId");
+  }
+  if (!daemon.permissionModes && input.permissionMode !== undefined) fields.push("permissionMode");
+  if (!daemon.scratch && input.scratch === true) fields.push("scratch");
+  if (!daemon.chat && input.chat === true) fields.push("chat");
+  return fields;
+}
+
+/**
+ * Whether a daemon of this protocol version sends `turnStats` (POLISH-083). An older one sends none: the GUI
+ * shows no speed line.
+ */
+export function supportsTurnStats(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= TURN_STATS_PROTOCOL;
+}
+
+/**
+ * Whether a daemon of this protocol version changes the model of an open session (POLISH-085). An older one
+ * answers `setModel` with `unknown_message_type`: the GUI's model menu of an open session only shows the model.
+ */
+export function supportsSetModel(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= SET_MODEL_PROTOCOL;
+}
+
+/** The protocol version from which the daemon sends how full a session's context is (`SessionMeta.context`, `contextUsage`, PANEL-090). */
+export const CONTEXT_USAGE_PROTOCOL = 7;
+
+/**
+ * Whether a daemon of this protocol version sends how full a session's context is (PANEL-090). An older one
+ * sends none: the GUI shows no «Контекст» block.
+ */
+export function supportsContextUsage(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= CONTEXT_USAGE_PROTOCOL;
+}
+
+/** The protocol version from which the daemon shows a session's changes (`changes`, `changes.*`, PANEL-093). */
+export const CHANGES_PROTOCOL = 8;
+
+/**
+ * Whether a daemon of this protocol version shows a session's changes (PANEL-093). An older one answers
+ * `changes` with `unknown_message_type`: the GUI shows no «Изменения» block or tab.
+ */
+export function supportsChanges(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= CHANGES_PROTOCOL;
+}
+
+/** The protocol version from which the daemon's agent asks the user questions (`ask_user`, `questionReply`, CHAT-097). */
+export const QUESTION_PROTOCOL = 9;
+
+/**
+ * Whether a daemon of this protocol version asks questions (CHAT-097). An older one never sends a
+ * `questionRequest` and answers `questionReply` with `unknown_message_type`.
+ */
+export function supportsQuestions(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= QUESTION_PROTOCOL;
+}
+
+/** The protocol version from which the daemon keeps the chapters of a session (`SessionMeta.chapters`, PANEL-092). */
+export const CHAPTERS_PROTOCOL = 10;
+
+/**
+ * Whether a daemon of this protocol version keeps chapters (PANEL-092). An older one sends no `chapters` and its
+ * model has no `chapter` tool: the client shows no «Главы» block.
+ */
+export function supportsChapters(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= CHAPTERS_PROTOCOL;
+}
+
+/** The protocol version from which the daemon's agent keeps a plan (`update_plan`, `SessionMeta.plan`, CHAT-098). */
+export const PLAN_PROTOCOL = 11;
+
+/** Whether a daemon of this protocol version keeps the agent's plan (CHAT-098). An older one never sends it. */
+export function supportsPlan(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= PLAN_PROTOCOL;
+}
+
+/** The protocol version from which the daemon's agent proposes chips (`propose_chip`, `chipProposalReply`, CHAT-099). */
+export const CHIP_PROPOSAL_PROTOCOL = 12;
+
+/**
+ * Whether a daemon of this protocol version proposes chips (CHAT-099). An older one sends no `chipProposals` and
+ * answers `chipProposalReply` with `unknown_message_type`.
+ */
+export function supportsChipProposals(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= CHIP_PROPOSAL_PROTOCOL;
+}
+
+/** The protocol version from which the daemon's agent ends a turn with a summary (`turn_summary`, CHAT-100). */
+export const TURN_SUMMARY_PROTOCOL = 13;
+
+/**
+ * Whether a daemon of this protocol version gives the agent `turn_summary` (CHAT-100). An older one never sends a
+ * tool result with `summary`, and its recap is always the last reply.
+ */
+export function supportsTurnSummary(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= TURN_SUMMARY_PROTOCOL;
+}
+
+/** The protocol version from which the daemon tells which files a turn changed (`turnChanges`, CHAT-101). */
+export const TURN_CHANGES_PROTOCOL = 14;
+
+/**
+ * Whether a daemon of this protocol version sends a turn's changed files (CHAT-101). An older one never sends
+ * `turnChanges`: no block of the turn's changes.
+ */
+export function supportsTurnChanges(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= TURN_CHANGES_PROTOCOL;
+}
+
+/** The protocol version from which the daemon has connectors (`connectors.*`, LINK-104). */
+export const CONNECTORS_PROTOCOL = 15;
+
+/**
+ * Whether a daemon of this protocol version has connectors (LINK-104). An older one answers `connectors.*`
+ * with `unknown_message_type`: the GUI shows no «Коннекторы» section.
+ */
+export function supportsConnectors(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= CONNECTORS_PROTOCOL;
+}
+
+/** The protocol version from which the daemon cancels one login by its id (`mcp.cancelLogin`, LINK-106). */
+export const CANCEL_LOGIN_PROTOCOL = 16;
+
+/**
+ * Whether a daemon of this protocol version cancels one login (LINK-106). An older one answers
+ * `mcp.cancelLogin` with `unknown_message_type`: only the wait in the GUI ends, the browser page stays valid.
+ */
+export function supportsCancelLogin(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= CANCEL_LOGIN_PROTOCOL;
+}
+
+/** The protocol version from which the daemon loads a model on a pick (`models.autoload`, `modelLoad`, CONN-120). */
+export const MODEL_AUTOLOAD_PROTOCOL = 21;
+
+/**
+ * Whether a daemon of this protocol version loads a picked model on its own (CONN-120). An older one answers
+ * `models.autoload` with `unknown_message_type`: the client does not send it.
+ */
+export function supportsModelAutoload(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= MODEL_AUTOLOAD_PROTOCOL;
+}

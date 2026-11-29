@@ -1,0 +1,266 @@
+/* «MCP» (MCP-051, not in design.pen): screen 5's server rows (Connections.module.css) plus what they lack. */
+
+/* A failed server: the error status color (the rows of screen 5 have no failed state). */
+span.dot[data-dot="error"] {
+  background: var(--st-error);
+}
+
+.note,
+.emptyRow {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
+}
+.emptyRow {
+  padding: 12px 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+/* The project: its name and folder as «Правила Авто» shows a project. */
+.project {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+}
+.projectHead {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 0;
+}
+.projectName {
+  flex: none;
+  color: var(--text-1);
+  font-size: 14px;
+  font-weight: 500;
+}
+.projectPath {
+  min-width: 0;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A state error: its text, then the daemon's raw detail (stderr tail) in mono, two lines at most. */
+.stateError {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.detail {
+  display: -webkit-box;
+  margin: 0;
+  padding-left: 24px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.loginLine {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* The tools: the model table's rows (screen 5) with three columns. */
+.cTool {
+  flex: none;
+  width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cDescription {
+  flex: 1;
+  min-width: 0;
+}
+.cReadOnly {
+  flex: none;
+  width: 100px;
+}
+/* Cells of the model table are mono; the description and the flag are text, as the model table's status. */
+div[role="row"] > .cDescription,
+div[role="row"] > .cReadOnly {
+  font-family: var(--font);
+}
+div[role="row"] > .cDescription {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.readOnly {
+  color: var(--text-1);
+}
+
+/* The server form (the connection form's shape): rows, a note, the actions. */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.formTitle {
+  margin: 0;
+  color: var(--text-1);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+}
+.formRows {
+  display: flex;
+  flex-direction: column;
+}
+.formNote {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
+}
+.error {
+  margin: 0;
+  color: var(--error-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.spacer {
+  flex: 1;
+}
+.muted {
+  color: var(--text-3);
+  font-size: 13.5px;
+  line-height: 18px;
+}
+.danger {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--error-text);
+  font-size: 13px;
+  line-height: 18px;
+  cursor: default;
+}
+.danger:hover {
+  text-decoration: underline;
+}
+.danger:focus-visible {
+  outline: var(--focus-ring);
+  border-radius: 4px;
+}
+
+/* Lists in a row (arguments, variables, headers): a 28 field overhangs its 17 line by 5.5, so 18 apart
+   leaves 7 between the boxes. */
+.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 18px;
+  min-width: 0;
+}
+.pair {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 17px;
+}
+
+/* «секрет»: the delete dialogs' check (16 box, accent when on), word 13 text-2. */
+.check {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+.checkInput {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  opacity: 0;
+}
+.checkBox {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  box-shadow:
+    0 0 0 0.75px var(--line-strong),
+    inset 0 0 0 0.75px var(--line-strong);
+  color: var(--accent-ink);
+}
+.checkBox[data-checked] {
+  background: var(--accent);
+  box-shadow: none;
+}
+.checkInput:focus-visible + .checkBox {
+  outline: var(--focus-ring);
+}
+.checkLabel {
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+/* The approval dialog: what goes to the server, label over value. */
+.facts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  /* A long entry scrolls inside the dialog: its top is 160 down, the actions stay in the window. */
+  max-height: calc(100vh - 400px);
+  min-height: 80px;
+  overflow-y: auto;
+}
+.fact {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.factLabel {
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
+}
+.factValue {
+  margin: 0;
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.factHint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* A field with a hint under it: the 28 box overhangs its 17 line by 5 below, so the hint moves down. */
+.fieldLine {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding-bottom: 6px;
+}

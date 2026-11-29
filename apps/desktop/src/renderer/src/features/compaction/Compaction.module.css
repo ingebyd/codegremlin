@@ -1,0 +1,179 @@
+/*
+ * Context compaction in the transcript (COMPACT-059, no design). The strip is the chips' divider (a line,
+ * the text mono 12 in --text-3, a line, gap 12); its text is a button with the reasoning block's chevron.
+ * The expanded part is the reasoning block's body: 20 in, the dimmed quote with a line on the left.
+ */
+.strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 6px;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  min-width: 24px;
+  height: 1px;
+  background: var(--line);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.head:hover {
+  color: var(--text-2);
+}
+.head:focus-visible {
+  outline: var(--focus-ring);
+}
+
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.running {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 20px;
+}
+.meta {
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 19px;
+}
+.summaryTitle {
+  margin-top: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 19px;
+}
+.quote {
+  padding: 2px 0 2px 14px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  --stroke-r: 0px;
+}
+
+/* A failed compaction: one line (it wraps), muted, red for a failure of the method; the code mono on the right. */
+.notice {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.notice[data-failed] {
+  color: var(--st-error);
+}
+.notice .label {
+  flex: 1;
+}
+.code {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+/* COMPACT-060: why Jev did not help (the meta line, its code mono on the right, as a failure's line). */
+.fallback {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  color: var(--warn-text);
+  font-size: 12.5px;
+  line-height: 19px;
+}
+.fallback > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+/* What Jev removed: the quote's line on the left, one call per line in mono (tool, arguments, what went). */
+.dropped {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 2px 0 2px 14px;
+  list-style: none;
+  --stroke-r: 0px;
+}
+.droppedRow {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 19px;
+}
+.droppedTool {
+  flex: none;
+  color: var(--text-2);
+}
+.droppedInput {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.droppedAction {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 12px;
+}
+.more {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12.5px;
+  line-height: 19px;
+  cursor: default;
+}
+.more:hover {
+  text-decoration: underline;
+}
+.more:focus-visible {
+  outline: var(--focus-ring);
+  border-radius: 4px;
+}

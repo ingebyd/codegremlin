@@ -1,0 +1,58 @@
+// The Code Mode section of the system prompt (MCP-050; insertion from the Code Mode spike CODEMODE-021).
+import { describe, expect, test } from "bun:test";
+import { insertSection, systemPromptBuilder } from "./index.ts";
+
+describe("Code Mode section", () => {
+  test("only when Code Mode is on, before the rules; the rest of the prompt is the same", () => {
+    const build = systemPromptBuilder();
+    const off = build({ cwd: "/w" });
+    const on = build({ cwd: "/w", codeMode: true });
+    expect(off).not.toContain("mcp_search");
+    expect(on).toContain("# MCP tools and scripts");
+    expect(on.indexOf("# MCP tools and scripts")).toBeLessThan(on.indexOf("# Rules"));
+    expect(on.replace(/\n# MCP tools and scripts\n[\s\S]*?\n(?=\n# Rules)/, "")).toBe(off);
+  });
+
+  test("a template without the rules heading gets the section at its end", () => {
+    expect(insertSection("# A\ntext\n", "# B\nmore")).toBe("# A\ntext\n\n# B\nmore\n");
+    expect(insertSection("# A\n\n# Rules\n- r\n", "# B")).toBe("# A\n\n# B\n\n# Rules\n- r\n");
+  });
+});
+
+describe("source marks (TALK-120)", () => {
+  test("a parent learns that task reports are not the user; a chip that parent messages are not", () => {
+    const build = systemPromptBuilder();
+    const root = build({ cwd: "/w" });
+    const chip = build({ cwd: "/w", isChip: true });
+    expect(root).toContain('[from task "..." (id ...)]');
+    expect(root).toContain("not by the user");
+    expect(root).not.toContain("[from parent");
+    expect(chip).toContain('[from parent "Title" (id ...)]');
+    expect(chip).toContain("not from the user typing here");
+    expect(chip).not.toContain("[from task");
+  });
+});
+
+describe("ask_parent (TALK-121)", () => {
+  test("a chip asks its parent only when it cannot go on; the parent answers with message_task", () => {
+    const build = systemPromptBuilder();
+    const root = build({ cwd: "/w" });
+    const chip = build({ cwd: "/w", isChip: true });
+    expect(chip).toContain("`ask_parent`");
+    expect(chip).toContain("Only when you cannot go on");
+    expect(root).not.toContain("ask_parent");
+    expect(root).toContain("A task's question waits for you: answer it with `message_task`.");
+  });
+});
+
+describe("notify_parent (TALK-122)", () => {
+  test("a chip writes progress notes only for news; the root prompt does not grow", () => {
+    const build = systemPromptBuilder();
+    const root = build({ cwd: "/w" });
+    const chip = build({ cwd: "/w", isChip: true });
+    expect(chip).toContain("`notify_parent`");
+    expect(chip).toContain("Not for routine steps");
+    // The parent reads that a note waits for no answer in the note itself (`taskNoteText`): the root prompt stays short.
+    expect(root).not.toContain("notify_parent");
+  });
+});

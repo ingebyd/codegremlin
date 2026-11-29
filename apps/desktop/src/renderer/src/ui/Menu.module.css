@@ -1,0 +1,80 @@
+/* Context menu (screen 10): popover, radius 10, stroke line-strong, padding 4, gap 1, items 28. */
+.menu {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--popover);
+  --stroke-shadow: var(--shadow-menu);
+  --stroke-r: 10px;
+  outline: none;
+  /* A menu over the window's drag regions (POLISH-086) takes its own presses. */
+  -webkit-app-region: no-drag;
+}
+.item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: normal;
+  text-align: left;
+  cursor: default;
+}
+.icon {
+  color: var(--text-2);
+}
+.label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.key {
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: normal;
+}
+.highlighted {
+  background: var(--accent-soft);
+}
+.disabled,
+.disabled .icon {
+  color: var(--text-3);
+}
+.danger,
+.danger .icon {
+  color: var(--st-error);
+}
+.separator {
+  flex: none;
+  padding: 3px 8px;
+}
+.separator::before {
+  content: "";
+  display: block;
+  height: 1px;
+  background: var(--line);
+}
+/* A list taller than the menu's max-height (settings dropdowns): it scrolls, the stroked panel does not. */
+.scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+/* Rows keep their 28 in a list that scrolls instead of shrinking to fit its max-height. */
+.scroll > * {
+  flex: none;
+}

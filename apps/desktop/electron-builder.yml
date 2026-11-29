@@ -1,0 +1,56 @@
+# Unsigned macOS build (GUI-018, REL-127) that runs on a clean Mac: no repository, Bun or Node needed.
+# Apple Silicon (arm64) only: macOS 28 drops Rosetta, and an Intel component makes macOS warn that the
+# app needs an update. No signing, no notarization, no auto-update. The version comes from package.json.
+appId: dev.codegremlin.app
+productName: Code Gremlin
+directories:
+  output: dist
+  # build/icon.icns: the app icon, a copy of the design source kept inside the app's folder.
+  buildResources: build
+files:
+  - out/**/*
+  # Lists of bundled files for the third-party notices (electron.vite.config.ts), not part of the app.
+  - "!out/inputs/**"
+  - package.json
+  # The renderer and main are bundled by electron-vite; the only runtime module is node-pty (below).
+  - "!**/node_modules/**"
+  # node-pty for the «Терминал» tab (PANEL-094): its JS and the darwin-arm64 N-API prebuild, which
+  # loads in Electron without a rebuild. node-addon-api is build time only.
+  - from: node_modules/node-pty
+    to: node_modules/node-pty
+    filter:
+      - package.json
+      - LICENSE
+      - lib/**/*.js
+      - "!lib/**/*.test.js"
+      - prebuilds/darwin-arm64/**
+# A native module and its spawn-helper cannot run from inside app.asar.
+asarUnpack:
+  - node_modules/node-pty/prebuilds/**
+# The daemon compiled into one executable (packages/daemon/scripts/compile.ts), started by main from
+# Contents/Resources/daemon (src/main/daemon.ts, daemonLaunch).
+extraResources:
+  - from: ../../packages/daemon/dist/arm64/code-gremlin-daemon
+    to: daemon/code-gremlin-daemon
+  # Licenses (REL-130): the app's own, the generated list of third-party software (checked against this
+  # build by `pnpm package`, scripts/third-party-notices.ts) and Electron's own list for Chromium.
+  - from: ../../THIRD_PARTY_NOTICES
+    to: THIRD_PARTY_NOTICES
+  - from: ../../LICENSE
+    to: LICENSE
+  - from: node_modules/electron/dist/LICENSES.chromium.html
+    to: LICENSES.chromium.html
+npmRebuild: false
+afterPack: scripts/after-pack.cjs
+mac:
+  target:
+    - target: zip
+      arch: [arm64]
+    - target: dmg
+      arch: [arm64]
+  icon: build/icon.icns
+  identity: null
+  category: public.app-category.developer-tools
+  artifactName: code-gremlin-${version}-mac-${arch}.${ext}
+dmg:
+  artifactName: code-gremlin-${version}-mac-${arch}.${ext}

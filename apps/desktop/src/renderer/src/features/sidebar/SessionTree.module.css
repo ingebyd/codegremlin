@@ -1,0 +1,305 @@
+/*
+ * Session tree (design.pen «Tree»): a column with gap 2, scrolls when it does not fit. Its bar is the
+ * shared thin one (POLISH-089) and its gutter is kept at all times, so the rows never change width
+ * when the tree starts to scroll. The tree reaches over the sidebar's right padding (4, Sidebar.module.css
+ * `.tree`), so the gutter costs the rows 4 instead of 8.
+ */
+.list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.project {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+}
+/* «Gap» frame between projects: 12 tall, plus the tree gap on both sides. */
+.projectGap {
+  flex: none;
+  height: 12px;
+}
+
+/* Project row: 32 tall, padding 0/8, gap 8; folder icon 16, name 13/500, «+» on the right (POLISH-109). */
+.projectRow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px;
+  color: var(--text-3);
+}
+.projectName {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The folder icon as the collapse toggle (POLISH-081, not in design.pen): a 20 button around the 16
+   icon, its margin keeps the row as drawn. On hover and keyboard focus the folder gives way to a
+   chevron: down while the sessions show, right while they are hidden. */
+.fold {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0 -2px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  cursor: default;
+}
+.fold:hover,
+.fold:focus-visible {
+  color: var(--text-1);
+}
+.fold:focus-visible {
+  outline: var(--focus-ring);
+}
+.foldChevron {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  opacity: 0;
+}
+.fold:hover .foldFolder,
+.fold:focus-visible .foldFolder {
+  opacity: 0;
+}
+.fold:hover .foldChevron,
+.fold:focus-visible .foldChevron {
+  opacity: 1;
+}
+/* A collapsed project (POLISH-081): its session count after the name, mono 12 text-3 like a row's
+   chip count, and the status sign of its most urgent running or waiting session. */
+.projectCount {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+/* The «+» of a project row (POLISH-109, in place of the path design.pen draws): a 20 icon button at
+   the right end, its place always kept; it shows while the pointer is on the row and on keyboard focus. */
+.projectFill {
+  flex: 1;
+  min-width: 0;
+}
+.projectAdd {
+  flex: none;
+  margin-right: -2px;
+  opacity: 0;
+}
+.projectRow:hover .projectAdd,
+.projectAdd:focus-visible {
+  opacity: 1;
+}
+/* No «+» under a project being dragged. */
+/* (.list keeps this over the hover rule above.) */
+.list[data-dragging] .projectAdd {
+  opacity: 0;
+}
+
+/* Session row: padding 7/8, radius 8, title line and recap line with gap 2. */
+.row {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  --stroke-r: 8px;
+  --stroke-c: transparent;
+}
+/* Chat row (POLISH-120): in the «Чат» mode the text starts 2 right of the pencil of «Новый чат» (its
+   padding 10, Sidebar.module.css `.newSession`), as the session rows of «Проекты» sit under their project. */
+.list[data-chat-list] .row {
+  padding-left: 12px;
+}
+/* Chip row (design.pen «Chip …»): indented under its parent, padding-left 30. */
+.row.chip {
+  padding-left: 30px;
+}
+/* The whole row selects the session; the «…» button sits above it. */
+.hit {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  cursor: default;
+}
+.hit:focus-visible {
+  outline: var(--focus-ring);
+}
+/* Hover (screen 10): hover fill, no stroke, «…» on the right in place of the status sign. */
+.row:hover,
+.row[data-hover] {
+  background: var(--hover);
+}
+/* Active (screen 1): dark active + line-strong; light card + line + shadow. */
+.row.active {
+  background: var(--row-active-bg);
+  --stroke-c: var(--row-active-stroke);
+  --stroke-shadow: var(--shadow-row-active);
+}
+/* Rename (screen 11): dark raised; light like the active row. */
+.row.renaming {
+  background: var(--row-renaming-bg);
+  --stroke-c: var(--row-renaming-stroke);
+  --stroke-shadow: var(--shadow-row-renaming);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.title {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-1);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quiet {
+  color: var(--text-2);
+}
+/* Chip count of a root session (design.pen «Count»): mono 12, text-3, on the right of the title. */
+.count {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.strong {
+  font-weight: 500;
+}
+/* Status slot on the right of the title line (GUI-033, Decisions 2026-11-24): 20 wide, the size of
+   the row «…», with the 16 px status sign in its middle. On hover, keyboard focus and while the
+   row's menu is open «…» takes the sign's place; the slot keeps its size, so nothing moves. It lets
+   clicks through to the row except on «…». */
+.slot {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  align-self: stretch;
+  justify-content: center;
+  width: 20px;
+  pointer-events: none;
+}
+/* Row «…»: 20, over the slot, centered on the title line half a pixel below the sign's center: on the
+   17 px line it stands 1 px above it, where it stood before (GUI-032), so showing it does not grow the
+   row (design.pen draws the hovered row 52 tall against 49, Decisions). */
+.more {
+  position: absolute;
+  top: calc(50% - 9.5px);
+  left: 0;
+  display: none;
+  pointer-events: auto;
+}
+.row:hover .more,
+.row[data-hover] .more,
+.row:has(.hit:focus-visible) .more,
+.more:focus-visible {
+  display: inline-flex;
+}
+.row:hover .slot:has(.more) > [data-status],
+.row[data-hover] .slot:has(.more) > [data-status],
+.row:has(.hit:focus-visible) .slot:has(.more) > [data-status],
+.slot:has(.more:focus-visible) > [data-status] {
+  visibility: hidden;
+}
+.renameField {
+  flex: 1;
+}
+
+/* Recap line: under the title (GUI-033: no indent, the sign moved to the right), branch icon 12,
+   text 12 on a 16 line. */
+.recap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 16px;
+  color: var(--text-3);
+}
+.recapText {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.warn {
+  color: var(--warn-text);
+}
+.error {
+  color: var(--error-text);
+}
+/* «↵ сохранить · esc отмена» under the rename field: mono 11.5, padding-top 2, under the field. */
+.hint {
+  padding: 2px 0 0;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+/* «Проектов пока нет» (screen 20): padding 12/8, gap 4. */
+.empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 8px;
+}
+.emptyTitle {
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.emptyHint {
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+/* Dragging a project (not in design.pen, decided 2026-11-20): the dragged block fades, an accent
+   line marks where it lands. */
+.list {
+  position: relative;
+}
+.project[data-dragged] {
+  opacity: 0.4;
+}
+.dropLine {
+  position: absolute;
+  right: 8px;
+  left: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}

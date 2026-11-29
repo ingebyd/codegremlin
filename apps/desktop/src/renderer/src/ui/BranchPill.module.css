@@ -1,0 +1,22 @@
+/* Branch name pill in the chat header: sunken, stroke line, radius 6, padding 3/8. */
+.pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--sunken);
+  --stroke-r: 6px;
+  color: var(--text-3);
+  min-width: 0;
+}
+.name {
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

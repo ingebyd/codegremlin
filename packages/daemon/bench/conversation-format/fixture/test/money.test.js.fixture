@@ -1,0 +1,12 @@
+import { expect, test } from "bun:test";
+import { formatPrice, parsePrice } from "../src/money.js";
+
+test("formatPrice", () => {
+  expect(formatPrice(1250)).toBe("12.50 EUR");
+  expect(formatPrice(5, "USD")).toBe("0.05 USD");
+});
+
+test("parsePrice", () => {
+  expect(parsePrice("12.5")).toBe(1250);
+  expect(parsePrice("x")).toBeNull();
+});

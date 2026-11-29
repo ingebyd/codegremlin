@@ -1,0 +1,41 @@
+/* Geist and Geist Mono ship with the app (SIL OFL, see assets/fonts/LICENSE-Geist.txt). Weights 400 and 500 only (DESIGN-SPEC 1.3). */
+@font-face {
+  font-family: "Geist";
+  src: url("../assets/fonts/Geist-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+  /* Google Fonts subsets latin, latin-ext, cyrillic: the set design.pen renders with. Other symbols
+     (⌘ ↵ ⌫) fall back to a system font in the design, so they do here too. */
+  unicode-range: U+0000-00FF, U+0100-02BA, U+02BB-02BC, U+02BD-02C5, U+02C6, U+02C7-02CC, U+02CD-02D9, U+02DA, U+02DB, U+02DC, U+02DD-02FF, U+0300-036F, U+0400-045F, U+0460-052F, U+1C80-1C8A, U+1D00-1DBF, U+1E00-1EFF, U+2000-206F, U+2020, U+20A0-20C0, U+20AC, U+2113, U+2116, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+2DE0-2DFF, U+A640-A69F, U+A720-A7FF, U+FE2E-FE2F, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Geist";
+  src: url("../assets/fonts/Geist-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: block;
+  /* Google Fonts subsets latin, latin-ext, cyrillic: the set design.pen renders with. Other symbols
+     (⌘ ↵ ⌫) fall back to a system font in the design, so they do here too. */
+  unicode-range: U+0000-00FF, U+0100-02BA, U+02BB-02BC, U+02BD-02C5, U+02C6, U+02C7-02CC, U+02CD-02D9, U+02DA, U+02DB, U+02DC, U+02DD-02FF, U+0300-036F, U+0400-045F, U+0460-052F, U+1C80-1C8A, U+1D00-1DBF, U+1E00-1EFF, U+2000-206F, U+2020, U+20A0-20C0, U+20AC, U+2113, U+2116, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+2DE0-2DFF, U+A640-A69F, U+A720-A7FF, U+FE2E-FE2F, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../assets/fonts/GeistMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+  /* Google Fonts subsets latin, latin-ext, cyrillic: the set design.pen renders with. Other symbols
+     (⌘ ↵ ⌫) fall back to a system font in the design, so they do here too. */
+  unicode-range: U+0000-00FF, U+0100-02BA, U+02BB-02BC, U+02BD-02C5, U+02C6, U+02C7-02CC, U+02CD-02D9, U+02DA, U+02DB, U+02DC, U+02DD-02FF, U+0300-036F, U+0400-045F, U+0460-052F, U+1C80-1C8A, U+1D00-1DBF, U+1E00-1EFF, U+2000-206F, U+2020, U+20A0-20C0, U+20AC, U+2113, U+2116, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+2DE0-2DFF, U+A640-A69F, U+A720-A7FF, U+FE2E-FE2F, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../assets/fonts/GeistMono-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: block;
+  /* Google Fonts subsets latin, latin-ext, cyrillic: the set design.pen renders with. Other symbols
+     (⌘ ↵ ⌫) fall back to a system font in the design, so they do here too. */
+  unicode-range: U+0000-00FF, U+0100-02BA, U+02BB-02BC, U+02BD-02C5, U+02C6, U+02C7-02CC, U+02CD-02D9, U+02DA, U+02DB, U+02DC, U+02DD-02FF, U+0300-036F, U+0400-045F, U+0460-052F, U+1C80-1C8A, U+1D00-1DBF, U+1E00-1EFF, U+2000-206F, U+2020, U+20A0-20C0, U+20AC, U+2113, U+2116, U+2122, U+2191, U+2193, U+2212, U+2215, U+2C60-2C7F, U+2DE0-2DFF, U+A640-A69F, U+A720-A7FF, U+FE2E-FE2F, U+FEFF, U+FFFD;
+}

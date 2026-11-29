@@ -1,0 +1,253 @@
+// PANEL-094: the «Терминал» tab of the right panel (DESIGN-SPEC 8.3): the tab of a session, 560 wide, the first
+// shell opening by itself in the session's folder, «+» opening another, closing a tab, a shell that exits, the
+// line about the agent, an error that comes back. Main is a fake `window.agent.terminal`; the xterm screen is a
+// fake view (jsdom has no canvas or layout).
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { I18nextProvider } from "react-i18next";
+import { DaemonProvider } from "@code-gremlin/client/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ConnectedMainWindow } from "@/app/MainWindow";
+import { openSession, useOpenSessionStore } from "@/app/openSession";
+import { useDaemonStatusStore } from "@/app/daemonStatus";
+import { FakeDaemon, session, settle } from "@/features/composer/fakeDaemon.test-util";
+import { usePanelStore } from "@/features/right-panel/panelStore";
+import { createI18n } from "@/i18n";
+import type { AgentApi, TerminalApi, TerminalOpenResult } from "../../../../shared/api";
+import { resetTerminals } from "./store";
+
+interface FakeView {
+  written: string;
+  attachedTo: HTMLElement | null;
+  disposed: boolean;
+  input(data: string): void;
+}
+const fakeViews: FakeView[] = [];
+
+vi.mock("./xtermView", () => ({
+  createTerminalView: ({ onInput }: { onInput(d: string): void }) => {
+    const v: FakeView & Record<string, unknown> = {
+      written: "",
+      attachedTo: null,
+      disposed: false,
+      input: onInput,
+      attach(el: HTMLElement) {
+        v.attachedTo = el;
+      },
+      detach() {
+        v.attachedTo = null;
+      },
+      fit() {},
+      focus() {},
+      retheme() {},
+      write(d: string, done?: () => void) {
+        v.written += d;
+        done?.();
+      },
+      dispose() {
+        v.disposed = true;
+      },
+    };
+    fakeViews.push(v);
+    return v;
+  },
+}));
+
+/** Main's side: opened shells, what was typed, closes, and the listeners to push output and exits. */
+class FakeMain implements TerminalApi {
+  opened: { sessionId: string; id: string }[] = [];
+  writes: [string, string][] = [];
+  acks: [string, number][] = [];
+  closed: string[] = [];
+  next: TerminalOpenResult | null = null;
+  private dataL = new Set<(id: string, d: string) => void>();
+  private exitL = new Set<(id: string, c: number) => void>();
+  async open(sessionId: string): Promise<TerminalOpenResult> {
+    if (this.next) {
+      const r = this.next;
+      this.next = null;
+      return r;
+    }
+    const id = `t${this.opened.length + 1}`;
+    this.opened.push({ sessionId, id });
+    return { ok: true, id, shell: "zsh", folder: "/Users/me/dev/Code-Gremlin" };
+  }
+  write(id: string, data: string) {
+    this.writes.push([id, data]);
+  }
+  ack(id: string, n: number) {
+    this.acks.push([id, n]);
+  }
+  resize() {}
+  close(id: string) {
+    this.closed.push(id);
+  }
+  onData(l: (id: string, d: string) => void) {
+    this.dataL.add(l);
+    return () => this.dataL.delete(l);
+  }
+  onExit(l: (id: string, c: number) => void) {
+    this.exitL.add(l);
+    return () => this.exitL.delete(l);
+  }
+  async data(id: string, d: string) {
+    await act(async () => this.dataL.forEach((l) => l(id, d)));
+  }
+  async exit(id: string) {
+    await act(async () => this.exitL.forEach((l) => l(id, 0)));
+  }
+}
+
+let main: FakeMain;
+
+beforeEach(() => {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1441 });
+  main = new FakeMain();
+  fakeViews.length = 0;
+  window.agent = {
+    daemon: async () => ({ state: "ready", connection: { url: "ws://x", port: 1, token: "t", owned: true, pid: 1 } }),
+    homeDir: "/Users/me",
+    reveal: () => {},
+    prefs: { load: async () => ({}), save: () => {} },
+    pickFolder: async () => null,
+    terminal: main,
+  } as unknown as AgentApi;
+  useOpenSessionStore.setState({ openSessionId: null });
+  usePanelStore.setState({ open: true, tab: "env", widths: {}, collapsed: [] });
+});
+afterEach(() => {
+  cleanup();
+  resetTerminals();
+  delete window.agent;
+});
+
+async function mount(d: FakeDaemon, lang: "ru" | "en" = "ru") {
+  useDaemonStatusStore.setState({ status: { state: "ready", connection: { url: "ws://x", port: 1, token: "t", owned: true, pid: 1 } }, busy: false, restartFailure: null });
+  render(
+    <I18nextProvider i18n={createI18n(lang)}>
+      <DaemonProvider client={d.client}>
+        <ConnectedMainWindow />
+      </DaemonProvider>
+    </I18nextProvider>,
+  );
+  await settle();
+  await act(async () => openSession("s1"));
+}
+
+async function openTerminalTab(name = "Терминал") {
+  await act(async () => fireEvent.click(screen.getByRole("tab", { name })));
+  await settle();
+  return within(screen.getByRole("tabpanel"));
+}
+
+const shellTabs = (panel: ReturnType<typeof within>) => within(panel.getByRole("tablist")).queryAllByRole("tab").map((t) => t.textContent);
+
+test("the tab opens 560 wide with one shell in the session's folder; output shows, typing goes to main", async () => {
+  await mount(new FakeDaemon({ sessions: [session()] }));
+  expect(main.opened).toEqual([]);
+  const panel = await openTerminalTab();
+  expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe("560");
+  expect(main.opened).toEqual([{ sessionId: "s1", id: "t1" }]);
+  expect(shellTabs(panel)).toEqual(["zsh · Code-Gremlin"]);
+  expect(fakeViews[0]!.attachedTo).toBe(panel.getByTestId("terminal-screen"));
+  await main.data("t1", "~/dev/Code-Gremlin $ ");
+  expect(fakeViews[0]!.written).toBe("~/dev/Code-Gremlin $ ");
+  // Flow control: what the screen took in goes back to main.
+  expect(main.acks).toEqual([["t1", "~/dev/Code-Gremlin $ ".length]]);
+  fakeViews[0]!.input("ls\r");
+  expect(main.writes).toEqual([["t1", "ls\r"]]);
+  expect(panel.getByText("Ваша оболочка в папке сессии. Агент её не видит и в ней не работает")).toBeTruthy();
+});
+
+test("«+» opens another shell and shows it; a click on a tab switches; × closes it", async () => {
+  await mount(new FakeDaemon({ sessions: [session()] }));
+  const panel = await openTerminalTab();
+  await act(async () => fireEvent.click(panel.getByRole("button", { name: "Новая оболочка" })));
+  expect(main.opened.map((o) => o.id)).toEqual(["t1", "t2"]);
+  expect(shellTabs(panel)).toHaveLength(2);
+  expect(panel.getAllByRole("tab")[1]!.getAttribute("aria-selected")).toBe("true");
+  expect(fakeViews[1]!.attachedTo).not.toBeNull();
+  expect(fakeViews[0]!.attachedTo).toBeNull();
+
+  fireEvent.click(panel.getAllByRole("tab")[0]!);
+  expect(fakeViews[0]!.attachedTo).not.toBeNull();
+
+  fireEvent.click(panel.getAllByRole("button", { name: "Закрыть zsh" })[0]!);
+  expect(main.closed).toEqual(["t1"]);
+  expect(fakeViews[0]!.disposed).toBe(true);
+  expect(shellTabs(panel)).toHaveLength(1);
+  expect(panel.getAllByRole("tab")[0]!.getAttribute("aria-selected")).toBe("true");
+});
+
+test("a shell that exits drops its tab; with none left the tab says so and does not reopen one by itself", async () => {
+  await mount(new FakeDaemon({ sessions: [session()] }));
+  const panel = await openTerminalTab();
+  await main.exit("t1");
+  expect(shellTabs(panel)).toEqual([]);
+  expect(panel.getByText("Оболочек нет. «+» откроет новую")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "Среда" }));
+  await openTerminalTab();
+  expect(main.opened).toHaveLength(1);
+});
+
+test("shells keep running across tabs: back on «Терминал» the same screen, no new shell", async () => {
+  await mount(new FakeDaemon({ sessions: [session()] }));
+  await openTerminalTab();
+  fireEvent.click(screen.getByRole("tab", { name: "Среда" }));
+  expect(fakeViews[0]!.attachedTo).toBeNull();
+  await main.data("t1", "later");
+  const panel = await openTerminalTab();
+  expect(main.opened).toHaveLength(1);
+  expect(fakeViews[0]!.attachedTo).toBe(panel.getByTestId("terminal-screen"));
+  expect(fakeViews[0]!.written).toBe("later");
+});
+
+test("an error opening a shell is shown; «+» tries again", async () => {
+  await mount(new FakeDaemon({ sessions: [session({ worktree: "/w/s1", isolation: "worktree", cwd: "/w/s1" })] }), "en");
+  main.next = { ok: false, code: "folder_missing", detail: "/w/s1" };
+  const panel = await openTerminalTab("Terminal");
+  expect(panel.getByRole("alert").textContent).toBe("The shell did not open: the session's folder is missing (/w/s1)");
+  expect(panel.getByText("Your shell in the session's worktree. The agent does not see it or work in it")).toBeTruthy();
+  await act(async () => fireEvent.click(panel.getByRole("button", { name: "New shell" })));
+  expect(panel.queryByRole("alert")).toBeNull();
+  expect(shellTabs(panel)).toEqual(["zsh · Code-Gremlin"]);
+});
+
+test("no tab outside Electron (no shells there)", async () => {
+  delete (window.agent as Partial<AgentApi>).terminal;
+  await mount(new FakeDaemon({ sessions: [session()] }));
+  expect(screen.queryByRole("tab", { name: "Терминал" })).toBeNull();
+});
+
+test("the first shell opens once even when asked twice (a replayed effect)", async () => {
+  const { terminalActions } = await import("./store");
+  await act(async () => {
+    await Promise.all([terminalActions.openFirst("s1"), terminalActions.openFirst("s1")]);
+  });
+  expect(main.opened).toHaveLength(1);
+});
+
+test("a large paste reaches main in ordered chunks within its bound", async () => {
+  const { INPUT_CHUNK } = await import("./store");
+  await mount(new FakeDaemon({ sessions: [session()] }));
+  await openTerminalTab();
+  const paste = "a".repeat(INPUT_CHUNK * 2 + 10);
+  fakeViews[0]!.input(paste);
+  expect(main.writes.map(([, d]) => d.length)).toEqual([INPUT_CHUNK, INPUT_CHUNK, 10]);
+  expect(main.writes.map(([, d]) => d).join("")).toBe(paste);
+});
+
+test("a paste's chunk boundary never splits a character outside the BMP; the shell's screen owns its keys", async () => {
+  const { INPUT_CHUNK } = await import("./store");
+  await mount(new FakeDaemon({ sessions: [session()] }));
+  const panel = await openTerminalTab();
+  expect(panel.getByTestId("terminal-screen").hasAttribute("data-own-keys")).toBe(true);
+  // The emoji's two code units sit across the first boundary.
+  const paste = "a".repeat(INPUT_CHUNK - 1) + "😀" + "b".repeat(5);
+  fakeViews[0]!.input(paste);
+  const pieces = main.writes.map(([, d]) => d);
+  expect(pieces.map((d) => d.length)).toEqual([INPUT_CHUNK - 1, 7]);
+  // Each piece is encoded on its own (as node-pty does): the bytes are the paste's.
+  const enc = new TextEncoder();
+  const bytes = pieces.flatMap((d) => [...enc.encode(d)]);
+  expect(bytes).toEqual([...enc.encode(paste)]);
+});

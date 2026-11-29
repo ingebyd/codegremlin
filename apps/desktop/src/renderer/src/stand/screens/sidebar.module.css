@@ -1,0 +1,9 @@
+/* The floating sidebar at the window padding (screen 3), as SidebarEdge places it in the app. */
+.overlay {
+  position: absolute;
+  top: var(--gap-window);
+  bottom: var(--gap-window);
+  left: var(--gap-window);
+  z-index: 45;
+  display: flex;
+}

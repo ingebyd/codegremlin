@@ -1,0 +1,18 @@
+{
+  "name": "code-gremlin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --filter @code-gremlin/desktop dev",
+    "daemon": "pnpm --filter @code-gremlin/daemon start",
+    "daemon:dev": "pnpm --filter @code-gremlin/daemon dev",
+    "cli": "bun packages/daemon/src/cli.ts",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @code-gremlin/daemon --filter @code-gremlin/client --filter @code-gremlin/fast-jev-compaction test",
+    "test:pi": "pnpm --filter \"./packages/pi-*\" test",
+    "visual": "pnpm --filter @code-gremlin/desktop visual",
+    "test:desktop": "pnpm --filter @code-gremlin/desktop test",
+    "package": "pnpm --filter @code-gremlin/desktop package",
+    "notices": "pnpm --filter @code-gremlin/daemon compile && pnpm --filter @code-gremlin/desktop build && bun scripts/third-party-notices.ts"
+  }
+}

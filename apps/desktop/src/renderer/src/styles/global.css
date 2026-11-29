@@ -1,0 +1,51 @@
+@import "./fonts.css";
+@import "./tokens.css";
+@import "./stroke.css";
+@import "./scrollbars.css";
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: normal;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+  overflow: hidden;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+::selection {
+  background: var(--selection);
+}
+/* The text a reply quotes (POLISH-079) keeps its selection color while the focus is in the reply field. */
+::highlight(gremlin-quote) {
+  background: var(--selection);
+}
+
+/* «Reduce motion» in System Settings: the sidebar and other transitions jump to their end state. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-sidebar-collapse: 0ms;
+    --dur-sidebar-expand: 0ms;
+    --dur-overlay: 0ms;
+  }
+}

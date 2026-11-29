@@ -1,0 +1,339 @@
+/*
+ * Chips in the transcript (DESIGN-SPEC 5.2). Numbers from design.pen: screen 1 «Chips», screens 17
+ * and 18 «Brief», «Parent note», «Tools 2».
+ */
+
+/* «Запустил N чипов»: icon 14 and 13/1.55 text-3, gap 8, 6 above the columns. */
+.chips {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+}
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.table {
+  display: flex;
+  flex-direction: column;
+}
+/* Rows: gap 16, bottom stroke line; the column row padding 6, chip rows 8. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 0;
+}
+.columns {
+  padding: 6px 0;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.name {
+  display: flex;
+  flex: 0 1 250px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+/* The 8px mark of the 16 status slot sits where the design's 8px dot is. */
+.sign {
+  display: flex;
+  flex: none;
+  margin: 0 -4px;
+}
+.title {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.55;
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+button.title:focus-visible {
+  outline: var(--focus-ring);
+}
+.columns .name {
+  font-size: 12px;
+}
+.branch {
+  flex: 0 1 200px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+}
+.progress {
+  display: flex;
+  flex: 1 1 64px;
+  align-items: center;
+  gap: 10px;
+  min-width: 64px;
+}
+/* Bar 64x3, raised, radius 2; the fill st-running. */
+.bar {
+  flex: none;
+  width: 64px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--raised);
+}
+/* The fill takes the chip's status color (screen 1 running, screen 15 queued). */
+.fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--st-running);
+}
+.row[data-status="queued"] .fill {
+  background: var(--st-queued);
+}
+.row[data-status="waiting"] .fill {
+  background: var(--st-waiting);
+}
+.row[data-status="done"] .fill {
+  background: var(--st-done);
+}
+.row[data-status="error"] .fill {
+  background: var(--st-error);
+}
+.row[data-status="stopped"] .fill {
+  background: var(--st-stopped);
+}
+.progressText {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.columns .progress {
+  display: block;
+}
+.time {
+  flex: none;
+  width: 48px;
+  color: var(--text-3);
+  text-align: right;
+}
+/* A narrow column (wide right panel, DESIGN-SPEC 8): the progress keeps only its bar. */
+@container (max-width: 560px) {
+  .row:not(.columns) .bar + .progressText {
+    display: none;
+  }
+}
+
+/* «Задание от «родитель»» (screen 17): stroke line, radius 10, padding 12/14, gap 6. */
+.brief {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  --stroke-r: 10px;
+}
+/* Line boxes as design.pen rounds them: head 19, brief lines 20, mono 15. */
+.briefHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 19px;
+}
+.briefTitle {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.briefMeta {
+  flex: 1;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 15px;
+  text-align: right;
+  white-space: nowrap;
+}
+.briefText {
+  color: var(--text-2);
+  font-size: 13.5px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* «Итог хода уйдёт в «родитель»»: centered, icon 13, 12.5/1.5 text-3, 6 more above. */
+.parentNote {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding-top: 6px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 19px;
+}
+
+/* «остановлен вами · время · родитель уведомлён»: a line, the text mono 12, a line; gap 12. */
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 6px;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+/* A chip's report in its parent (Decisions in docs/prd/chips.md, no design). */
+.report {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.reportHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.reportTitle {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+button.reportTitle:focus-visible {
+  outline: var(--focus-ring);
+}
+.report[data-status="error"] .reportTitle,
+.report[data-status="error"] .reportStatus {
+  color: var(--error-text);
+}
+/* The source of a message between sessions (TALK-120): icon and «От чипа «X»» / «От родителя «X»», a link. */
+.source {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sourceName {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+button.sourceName {
+  cursor: pointer;
+}
+button.sourceName:hover {
+  color: var(--text-2);
+}
+button.sourceName:focus-visible {
+  outline: var(--focus-ring);
+}
+.reportStatus {
+  white-space: nowrap;
+}
+.reportBranch {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: normal;
+  white-space: nowrap;
+}
+.reportText {
+  display: -webkit-box;
+  padding-left: 22px;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+/* After .reportText: the failure reason keeps the error color. */
+.reportText.reportError {
+  color: var(--error-text);
+}
+
+/* A chip's question to its parent (TALK-121): the question in full, its options dimmed under it. */
+.questionText {
+  padding-left: 22px;
+  color: var(--text-1);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.questionOptions {
+  margin: 0;
+  padding-left: 40px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* A chip's latest progress note to its parent (TALK-122), on a line of its own under the title, dimmed. */
+.note {
+  display: block;
+  flex-basis: 100%;
+  padding-left: 24px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name:has(> .note) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}

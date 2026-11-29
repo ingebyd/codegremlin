@@ -1,0 +1,25 @@
+.title {
+  min-width: 0;
+  color: var(--text-1);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Transcript slot: takes the space between the header and the composer. */
+.transcript {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.transcript[data-offline] {
+  opacity: 0.6;
+}
+.composer {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+}

@@ -1,0 +1,264 @@
+/* The changes block and tab (PANEL-093, DESIGN-SPEC 8.1, 8.2, screens 22). Diff colors from design.pen: dark
+   +/- #6FBF8E / #D97C7F, rows #4CC38A14 / #E5484D14, code #BFE3CC / #F0B8BA, the hunk row #86A8FF0F; light
+   #1A7F37 / #CF222E, rows #1E9E6214 / #D9303612, code #116329 / #82071E, the hunk row #3358D40F. */
+.tab,
+.blockRow {
+  --diff-add: #6fbf8e;
+  --diff-del: #d97c7f;
+  --diff-add-bg: #4cc38a14;
+  --diff-del-bg: #e5484d14;
+  --diff-add-code: #bfe3cc;
+  --diff-del-code: #f0b8ba;
+  --diff-hunk-bg: #86a8ff0f;
+}
+@media (prefers-color-scheme: light) {
+  .tab,
+  .blockRow {
+    --diff-add: #1a7f37;
+    --diff-del: #cf222e;
+    --diff-add-bg: #1e9e6214;
+    --diff-del-bg: #d9303612;
+    --diff-add-code: #116329;
+    --diff-del-code: #82071e;
+    --diff-hunk-bg: #3358d40f;
+  }
+}
+
+/* The block row of «Среда»: «3 файла» 13, +/- mono 12, «Коммит» on the right; gap 8. */
+.blockRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+.fill {
+  flex: 1;
+}
+.files {
+  color: var(--text-1);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.strong {
+  font-weight: 500;
+}
+.add,
+.del {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.add {
+  color: var(--diff-add);
+}
+.del {
+  color: var(--diff-del);
+}
+.muted {
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+/* The tab fills the panel body edge to edge (its own padding per row). */
+.tab {
+  display: flex;
+  flex-direction: column;
+  margin: -16px;
+}
+/* «Summary»: padding [12, 16], gap 8, a line under it. */
+.summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.branch {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* «Отменить всё»: a text button, 26 tall, text-3. */
+.ghost {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: default;
+}
+.ghost:hover:not(:disabled) {
+  background: var(--raised);
+  color: var(--text-1);
+}
+.ghost:disabled {
+  opacity: 0.5;
+}
+.ghost:focus-visible {
+  outline: var(--focus-ring);
+}
+
+.commit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.message {
+  width: 100%;
+  min-height: 64px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--sunken);
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.message:focus {
+  outline: var(--focus-ring);
+}
+.commitActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.error {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--diff-del);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+
+/* A file: its head on sunken (36 tall, padding [0, 16], gap 8), a line under it. */
+.file {
+  border-bottom: 1px solid var(--line);
+}
+.fileHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 16px;
+  border: 0;
+  background: var(--sunken);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+.fileHead:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+.chevron {
+  flex: none;
+  color: var(--text-3);
+}
+.path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dir {
+  color: var(--text-3);
+}
+.name {
+  color: var(--text-1);
+}
+
+/* The diff: padding [4, 0, 8, 0]; lines 19 tall, mono 11.5; two number columns 36, the sign, the code. */
+.diff {
+  padding: 4px 0 8px;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.hunk {
+  padding: 4px 16px;
+  background: var(--diff-hunk-bg);
+  color: var(--text-3);
+  white-space: pre;
+}
+.line {
+  display: flex;
+  min-width: max-content;
+  line-height: 19px;
+  cursor: pointer;
+}
+.line:hover {
+  background: var(--raised);
+}
+.line[data-kind="add"] {
+  background: var(--diff-add-bg);
+}
+.line[data-kind="del"] {
+  background: var(--diff-del-bg);
+}
+.num {
+  flex: none;
+  width: 36px;
+  padding-right: 6px;
+  color: var(--st-queued);
+  text-align: right;
+  box-sizing: border-box;
+  user-select: none;
+}
+.sign {
+  flex: none;
+  width: 21px;
+  color: var(--text-3);
+  text-align: center;
+  user-select: none;
+}
+.line[data-kind="add"] .sign {
+  color: var(--diff-add);
+}
+.line[data-kind="del"] .sign {
+  color: var(--diff-del);
+}
+.code {
+  padding-right: 16px;
+  color: var(--text-2);
+  white-space: pre;
+}
+.line[data-kind="add"] .code {
+  color: var(--diff-add-code);
+}
+.line[data-kind="del"] .code {
+  color: var(--diff-del-code);
+}
+.note {
+  padding: 8px 16px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.empty {
+  padding: 16px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+/* «Hint»: padding [12, 16], 12 text-3. */
+.hint {
+  padding: 12px 16px;
+  color: var(--text-3);
+  font-size: 12px;
+}

@@ -1,0 +1,51 @@
+/* Icon-only buttons: 28 (title bar, header), 22 (selection toolbar), 20 (row «…»). */
+.button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--s);
+  height: var(--s);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r);
+  background: none;
+  color: var(--text-3);
+  cursor: default;
+  --stroke-r: var(--r);
+  --stroke-c: transparent;
+}
+.s28 {
+  --s: 28px;
+  --r: 6px;
+}
+.s22 {
+  --s: 22px;
+  --r: 6px;
+}
+.s20 {
+  --s: 20px;
+  --r: 5px;
+}
+/* Hover and pressed-in state (screen 3, «Btn panel-left»): see --pressed-* in tokens.css. */
+.button:not(:disabled):hover,
+.button[data-force-state="hover"],
+.active {
+  background: var(--pressed-bg);
+  --stroke-shadow: var(--shadow-pressed);
+  --stroke-c: var(--pressed-stroke);
+}
+/* Not in design.pen (Decisions 2026-11-20): keyboard focus, disabled. */
+.button:focus-visible,
+.button[data-force-state="focus"] {
+  outline: var(--focus-ring);
+}
+.button:disabled {
+  opacity: var(--disabled-opacity);
+  background: none;
+  --stroke-c: transparent;
+  --stroke-shadow: none;
+}
+.strong {
+  color: var(--text-1);
+}

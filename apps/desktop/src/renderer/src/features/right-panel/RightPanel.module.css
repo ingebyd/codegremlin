@@ -1,0 +1,187 @@
+/* The panel column: the card, and the resize handle over its left edge. */
+.panel {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+/* No connection to the daemon (screen 16): the whole panel at 0.45. */
+.panel[data-offline] {
+  opacity: 0.45;
+}
+
+/* «Tab» (screen 1): 28 tall, radius 6, padding [0, 10], 13; the open tab raised, text-1, 500. */
+.tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 400;
+  cursor: default;
+}
+.tabActive {
+  background: var(--raised);
+  color: var(--text-1);
+  font-weight: 500;
+}
+.tab:focus-visible {
+  outline: var(--focus-ring);
+}
+
+/*
+ * «Body»: padding 16, gap 20 between the blocks. The bar's gutter (POLISH-089) is kept at all times and
+ * comes out of the right padding, so the rows keep their width when a section opens and it overflows.
+ */
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 20px;
+  min-height: 0;
+  padding: 16px calc(16px - var(--scrollbar-w)) 16px 16px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+/* «Section»: the head and the rows, gap 8. */
+.block {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+}
+/* «Head»: chevron 13 text-3, title 13 / 500 text-2 filling the row, mono meta; gap 6. */
+.head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: default;
+}
+.head:focus-visible {
+  outline: var(--focus-ring);
+}
+.chevron {
+  flex: none;
+  color: var(--text-3);
+}
+.headTitle {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 500;
+}
+.headMeta {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+/* «Env …» rows: 24 tall, gap 10, a 15 icon in text-3, label 13 (or mono 12) text-1, mono meta text-3. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 24px;
+  min-width: 0;
+}
+.rowIcon {
+  flex: none;
+  color: var(--text-3);
+}
+.rowLabel {
+  flex: none;
+  max-width: 100%;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.rowLabel:has(+ .rowMeta) {
+  flex: 0 1 auto;
+}
+.rowMeta {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/*
+ * The left edge (DESIGN-SPEC 8): a strip over the gap and the card's edge with the `col-resize`
+ * cursor; under the pointer (and while dragging) a thin line on the edge. Not drawn in design.pen.
+ */
+.resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -5px;
+  z-index: 2;
+  width: 10px;
+  cursor: col-resize;
+  -webkit-app-region: no-drag;
+}
+.resize::after {
+  content: "";
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  left: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--line-strong);
+  opacity: 0;
+  transition: opacity var(--dur-overlay, 0.15s) ease-out;
+}
+.resize:hover::after,
+.resize:focus-visible::after,
+.resize[data-dragging]::after {
+  opacity: 1;
+}
+.resize:focus-visible {
+  outline: none;
+}
+/* A row that is a link (LINK-105: «Коннекторы: нужно переподключить N»): the row's look, a button. */
+.rowLink {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: default;
+}
+.rowLink:hover .rowLabel {
+  text-decoration: underline;
+}
+.rowLink:focus-visible {
+  outline: var(--focus-ring);
+  border-radius: 4px;
+}
+.rowWarn {
+  color: var(--warn-text);
+}

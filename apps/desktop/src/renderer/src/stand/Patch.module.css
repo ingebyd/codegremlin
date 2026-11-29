@@ -1,0 +1,16 @@
+.patch {
+  position: absolute;
+  display: flex;
+  align-items: center;
+}
+.backdrop {
+  position: absolute;
+  inset: -4px;
+}
+.content {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+}

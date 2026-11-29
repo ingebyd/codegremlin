@@ -1,0 +1,177 @@
+// Permission request in the transcript (DESIGN-SPEC 5.3, board 6 section 09, screen 1): a normal
+// request is one amber row (tool, command, «Запретить», «Всегда», «Разрешить ↵»); a dangerous one
+// (denylist, outside the worktree, .git internals) is a red block: «Опасная команда», the reasons in
+// mono, the command, what allowing it does, «Запретить» as the main button and «Разрешить один раз».
+// No «Всегда» when the daemon offers no rule (`alwaysRules` absent). Presentational: the connected
+// transcript gives `onReply` (PermissionActionsContext), the stand renders it with fixtures.
+import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
+import { TriangleAlert } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import type { PermissionDecision, PermissionRequest } from "@code-gremlin/client";
+import { Button, Icon } from "@/ui";
+import { ToolName } from "@/features/transcript/ToolCallRow";
+import { alwaysText, consequenceText, reasonMcp, reasonsText, requestSubject } from "./text";
+import s from "./PermissionCard.module.css";
+
+export interface PermissionCardProps {
+  request: Pick<PermissionRequest, "tool" | "args" | "dangerous" | "reasons" | "alwaysRules" | "mcp">;
+  onReply?(decision: PermissionDecision): void;
+  /** An answer is on its way: the buttons wait for the daemon. */
+  busy?: boolean;
+}
+
+export function PermissionCard(props: PermissionCardProps) {
+  return props.request.dangerous ? <DangerCard {...props} /> : <RequestRow {...props} />;
+}
+
+function RequestRow({ request, onReply, busy }: PermissionCardProps) {
+  const { t } = useTranslation();
+  const subject = requestSubject(request);
+  // An MCP call (MCP-052): its server and tool instead of the `mcp__` name; the arguments are the subject.
+  const mcp = reasonMcp(request);
+  // A part of the command the row does not show (a second line, a tail cut by the width) can be
+  // opened under the row; until then ↵ does not allow it (`data-permission-hidden`), only a click does.
+  // The same element whether or not it can open: the size observer always watches what is mounted.
+  const cmd = useRef<HTMLSpanElement>(null);
+  const [cut, setCut] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  // MCP arguments open indented on several lines, but their row holds them all unless cut by the width.
+  const multiLine = !mcp && (subject.full.includes("\n") || (request.tool === "bash" && subject.full !== subject.line));
+  useLayoutEffect(() => {
+    const el = cmd.current;
+    if (!el) return;
+    // A row not laid out (zero width) says nothing: it does not clear an earlier «cut».
+    const measure = () => {
+      if (el.isConnected && el.clientWidth > 0) setCut(el.scrollWidth > el.clientWidth + 0.5);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [subject.line]);
+  // write / edit: what they would write opens under the row too (↵ does not wait for it: the path is the
+  // request, the text is there to check).
+  const details = subject.details;
+  const more = multiLine || cut || details.length > 0;
+  const hidden = (multiLine || cut) && !expanded;
+  const toggle = () => setExpanded((x) => !x);
+  return (
+    <div
+      className={s.row}
+      data-stroke=""
+      role="group"
+      aria-label={t("permission.label", { tool: mcp ? t("mcpCall.label", { server: mcp.server, tool: mcp.tool }) : request.tool })}
+      data-permission-card=""
+      data-permission-hidden={hidden ? "" : undefined}
+    >
+      <span className={s.dot} />
+      {/* An MCP name sits in the row itself: its width cap is the row's share, not the label's. */}
+      {mcp ? <ToolName name={request.tool} mcp={mcp} /> : <span className={s.tool}>{request.tool}</span>}
+      <span
+        ref={cmd}
+        className={[s.cmd, more && s.cmdButton].filter(Boolean).join(" ")}
+        role={more ? "button" : undefined}
+        tabIndex={more ? 0 : undefined}
+        aria-expanded={more ? expanded : undefined}
+        title={more ? t(expanded ? "permission.collapse" : "permission.expand") : undefined}
+        onClick={more ? toggle : undefined}
+        onKeyDown={
+          more
+            ? (e) => {
+                if (e.key !== "Enter" && e.key !== " ") return;
+                e.preventDefault();
+                toggle();
+              }
+            : undefined
+        }
+      >
+        {subject.line}
+        {multiLine && <span className={s.more}>{t("permission.moreLines", { count: subject.full.split("\n").length - 1 })}</span>}
+      </span>
+      <Button variant="ghost" size="compact" disabled={busy} onClick={() => onReply?.("deny")}>
+        {t("permission.deny")}
+      </Button>
+      {request.alwaysRules && (
+        <Button
+          variant="ghost"
+          size="compact"
+          className={s.always}
+          title={alwaysText(t, request.alwaysRules)}
+          disabled={busy}
+          onClick={() => onReply?.("always")}
+        >
+          {t("permission.always")}
+        </Button>
+      )}
+      <Button variant="soft" size="compact" hint={<span className={hidden ? s.hintOff : undefined}>↵</span>} disabled={busy} onClick={() => onReply?.("once")}>
+        {t("permission.allow")}
+      </Button>
+      {more && expanded && <Details full={multiLine || cut ? subject.full : null} details={details} />}
+    </div>
+  );
+}
+
+function DangerCard({ request, onReply, busy }: PermissionCardProps) {
+  const { t } = useTranslation();
+  const subject = requestSubject(request);
+  const bash = request.tool === "bash";
+  const title = t(bash ? "permission.dangerTitle" : "permission.dangerTitleAction");
+  const consequence = consequenceText(t, request);
+  return (
+    <div className={s.danger} data-stroke="" data-permission-card="" role="group" aria-label={title}>
+      <div className={s.head}>
+        <Icon icon={TriangleAlert} size={14} className={s.alert} />
+        <span className={s.title}>{title}</span>
+        <span className={s.meta}>{reasonsText(t, request.reasons)}</span>
+      </div>
+      <div className={s.command} data-stroke="line">
+        <span className={s.prompt}>{bash ? "$" : request.tool}</span>
+        {/* A file tool's line keeps what the path alone does not say (a read's line range). */}
+        <span className={s.commandText}>{bash ? subject.full : subject.line}</span>
+      </div>
+      {subject.details.length > 0 && <Details full={null} details={subject.details} boxed />}
+      {consequence && <div className={s.body}>{consequence}</div>}
+      <div className={s.actions}>
+        <Button variant="inverse" size="sm" disabled={busy} onClick={() => onReply?.("deny")}>
+          {t("permission.deny")}
+        </Button>
+        <Button variant="ghost" size="sm" data-stroke="" className={s.once} disabled={busy} onClick={() => onReply?.("once")}>
+          {t("permission.allowOnce")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** The whole command and the texts of a write or edit (`content`, `old`, `new`), named like the tool row's details. */
+function Details({ full, details, boxed }: { full: string | null; details: readonly { name: string; text: string }[]; boxed?: boolean }) {
+  return (
+    <div className={boxed ? s.detailsBoxed : s.full} data-stroke={boxed ? "line" : undefined}>
+      {full !== null && <div className={s.detailText}>{full}</div>}
+      {details.map((d) => (
+        <div key={d.name} className={s.detail}>
+          <span className={s.detailName}>{d.name}</span>
+          <span className={s.detailText}>{d.text}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** What the connected transcript lets the open session's card do. */
+export interface PermissionActions {
+  /** The request the card shows (an older card of the same session is inert). */
+  requestId: string;
+  onReply(decision: PermissionDecision): void;
+  busy: boolean;
+}
+
+export const PermissionActionsContext = createContext<PermissionActions | null>(null);
+
+/** The card of a transcript item, wired to the context when it is the pending request. */
+export function PermissionItem({ request }: { request: PermissionRequest }) {
+  const actions = useContext(PermissionActionsContext);
+  const live = actions?.requestId === request.id ? actions : null;
+  return <PermissionCard request={request} onReply={live?.onReply} busy={live?.busy} />;
+}
