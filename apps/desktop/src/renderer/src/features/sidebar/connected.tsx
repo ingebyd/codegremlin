@@ -19,7 +19,7 @@ import { SessionMenu, type SessionMenuAction } from "./SessionMenu";
 import { ChatList, SessionTree, type MenuAnchor } from "./SessionTree";
 import { chatList, isChatSession, projectSessions } from "./chatMode";
 import { settingsActions } from "@/features/settings/settingsStore";
-import { useUpdateBadge } from "@/features/updates/updateStore";
+import { useAppVersion, useUpdateBadge } from "@/features/updates/updateStore";
 import { Sidebar } from "./Sidebar";
 import { sidebarActions, useSidebarStore } from "./sidebarStore";
 import { groupProjects, moveProject } from "./tree";
@@ -133,10 +133,12 @@ export function ConnectedSidebar({ overlay, shown = true }: { overlay?: boolean;
   const mode = useSidebarStore((x) => x.mode);
   const client = useDaemonClient();
   const update = useUpdateBadge();
+  const appVersion = useAppVersion();
   return (
     <Sidebar
       overlay={overlay}
       update={update}
+      appVersion={appVersion}
       offline={offline}
       mode={mode}
       onMode={(m) => switchSidebarMode(m, client.getState().sessions)}

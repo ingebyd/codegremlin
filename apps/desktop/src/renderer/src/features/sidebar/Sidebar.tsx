@@ -37,6 +37,11 @@ export interface SidebarProps {
   update?: { version: string; onInstall(): void };
   /** Stand only: the update badge as under the pointer, with its tooltip. */
   forceUpdateHover?: boolean;
+  /**
+   * The app's version (POLISH-138): quiet text at the right of «Настройки», where the update badge stands, while
+   * no update is ready; `dev` marks a dev run.
+   */
+  appVersion?: { version: string; dev?: boolean };
 }
 
 /** Title bar of the sidebar: room for the traffic lights, «sidebar» and «search». Also the settings menu's (CONN-039). */
@@ -127,7 +132,22 @@ export function UpdateBadge({ version, onInstall, forceHover }: { version: strin
   );
 }
 
-export function Sidebar({ tree, footerExtra, onNewSession, onOpenSettings, onToggleSidebar, onSearch, overlay, forceToggleHover, offline, mode, onMode, update, forceUpdateHover }: SidebarProps) {
+export function Sidebar({
+  tree,
+  footerExtra,
+  onNewSession,
+  onOpenSettings,
+  onToggleSidebar,
+  onSearch,
+  overlay,
+  forceToggleHover,
+  offline,
+  mode,
+  onMode,
+  update,
+  forceUpdateHover,
+  appVersion,
+}: SidebarProps) {
   const { t } = useTranslation();
   const [toggleHover, setToggleHover] = useState(false);
   const showTip = overlay && (toggleHover || forceToggleHover);
@@ -157,7 +177,15 @@ export function Sidebar({ tree, footerExtra, onNewSession, onOpenSettings, onTog
             <Icon icon={Settings} size={16} />
             <span className={s.footerLabel}>{t("sidebar.settings")}</span>
           </button>
-          {update && <UpdateBadge version={update.version} onInstall={update.onInstall} forceHover={forceUpdateHover} />}
+          {update ? (
+            <UpdateBadge version={update.version} onInstall={update.onInstall} forceHover={forceUpdateHover} />
+          ) : (
+            appVersion && (
+              <span className={s.appVersion} data-app-version="">
+                {t(appVersion.dev ? "updates.appVersionDev" : "updates.appVersion", { version: appVersion.version })}
+              </span>
+            )
+          )}
         </div>
       </div>
       {showTip && (

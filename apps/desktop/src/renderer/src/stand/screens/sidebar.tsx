@@ -180,6 +180,12 @@ export const sidebarScreens: StandScreen[] = [
     render: () => <Window sidebar={<Sidebar tree={<Tree />} update={{ version: "0.3.0", onInstall: () => {} }} forceUpdateHover />} />,
   },
   {
+    id: "sidebar-version",
+    title: "Сайдбар: версия приложения у «Настройки» без обновления (нет в макете)",
+    task: "POLISH-138",
+    render: () => <Window sidebar={<Sidebar tree={<Tree />} appVersion={{ version: "0.4.0" }} />} />,
+  },
+  {
     id: "sidebar-1",
     title: "Сайдбар и шапка чата (экран 1)",
     task: "GUI-012",

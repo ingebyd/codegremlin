@@ -15,6 +15,16 @@ export function useUpdateBadge(): { version: string; onInstall(): void } | undef
   return update.state === "ready" ? { version: update.version, onInstall: () => void updateActions.install(update.version) } : undefined;
 }
 
+/**
+ * The app's version for the «Настройки» row (POLISH-138): the one «Обновления» in «Общие» shows
+ * (`window.agent.appVersion`, main's `app.getVersion()`); a dev run (Vite's dev server) is marked. Absent without
+ * `window.agent` (the stand, a browser) or while main did not hand it over.
+ */
+export function useAppVersion(): { version: string; dev: boolean } | undefined {
+  const version = window.agent?.appVersion;
+  return version ? { version, dev: import.meta.env.DEV } : undefined;
+}
+
 export const updateActions = {
   /** The remembered choice (prefs load); absent is on. */
   loadAuto(auto: boolean | undefined) {

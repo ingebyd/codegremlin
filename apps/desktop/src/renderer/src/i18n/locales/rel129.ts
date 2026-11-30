@@ -13,6 +13,9 @@ export const rel129Ru = {
     install: "Обновить и перезапустить",
     /** The badge in the «Настройки» row and its tooltip. */
     badge: "Обновить до {{version}} и перезапустить",
+    /** The app's version in the badge's place while no update is ready (POLISH-138). */
+    appVersion: "v{{version}}",
+    appVersionDev: "v{{version}} dev",
     states: {
       idle: "Установлена последняя версия",
       idleLatest: "Установлена последняя версия ({{version}})",
@@ -51,6 +54,8 @@ export const rel129En: typeof rel129Ru = {
     dev: "Updates are not available in a dev build",
     install: "Update and restart",
     badge: "Update to {{version}} and restart",
+    appVersion: "v{{version}}",
+    appVersionDev: "v{{version}} dev",
     states: {
       idle: "You have the latest version",
       idleLatest: "You have the latest version ({{version}})",
