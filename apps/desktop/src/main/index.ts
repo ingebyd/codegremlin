@@ -3,7 +3,7 @@
 import { createRequire } from "node:module";
 import { isAbsolute, join } from "node:path";
 import { DaemonClient } from "@code-gremlin/client";
-import { app, BrowserWindow, ipcMain, nativeTheme, net, shell, systemPreferences, type IpcMainEvent } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, shell, systemPreferences, type IpcMainEvent } from "electron";
 import { IPC, type DaemonStatus, type UpdateInstallResult, type UpdateState } from "../shared/api";
 import { resolveLanguage } from "../shared/language";
 import { webUrl } from "../shared/webUrl";
@@ -17,6 +17,7 @@ import { SessionWatcher } from "./sessionWatcher";
 import { registerTerminalHandlers } from "./terminalIpc";
 import { TerminalManager, terminalEnv, userShell } from "./terminals";
 import { applyTheme } from "./theme";
+import { appMenuTemplate, createUpdateMenuAction } from "./updateMenu";
 import { bundleOf, cleanupLeftovers, GITHUB_API, UPDATE_API_ENV, Updater } from "./updater";
 import { createMainWindow, isAppUrl } from "./window";
 
@@ -130,6 +131,8 @@ ipcMain.on(IPC.prefsSave, (event, patch: unknown) => {
   if (patch && typeof patch === "object" && "theme" in patch) applyTheme(nativeTheme, prefs.load().theme);
   // «Проверять автоматически» (REL-129) applies at once too.
   if (patch && typeof patch === "object" && "autoUpdate" in patch) updater?.setAuto(prefs.load().autoUpdate !== false);
+  // «Язык» renames «Check for Updates…» of the app menu (POLISH-139).
+  if (patch && typeof patch === "object" && "language" in patch && app.isReady()) setAppMenu();
 });
 
 // «Системный» (POLISH-075): the page asks for the system's languages on every load, from the same source
@@ -138,6 +141,9 @@ ipcMain.on(IPC.prefsSave, (event, patch: unknown) => {
 ipcMain.on(IPC.languageGet, (event) => {
   event.returnValue = fromAppPage(event) ? { system: app.getPreferredSystemLanguages(), choice: prefs.load().language ?? "system" } : { system: [], choice: "system" };
 });
+
+/** The UI language, as the renderer picks it (SPEC 8.1): the one set in settings or the system's. */
+const uiLanguage = () => resolveLanguage(prefs.load().language, app.getPreferredSystemLanguages());
 
 registerFolderHandlers(rendererUrl);
 // A click on a notification remembers its session as the open one: a window that is still loading, or
@@ -161,7 +167,7 @@ watcher = new SessionWatcher({
   rediscover: () => daemon.rediscover(),
   notify: (n) => notifier.show(n),
   // The UI language, as the renderer picks it (SPEC 8.1): the one set in settings or the system's.
-  language: () => resolveLanguage(prefs.load().language, app.getPreferredSystemLanguages()),
+  language: () => uiLanguage(),
   // A deleted session takes its shells with it (PANEL-094).
   onSessions: (sessions) => terminals.retainSessions(new Set(sessions.map((s) => s.id))),
 });
@@ -204,10 +210,10 @@ ipcMain.handle(IPC.updateCheck, (event) => {
   if (!fromAppPage(event)) throw new Error("updates are for the app window only");
   return updater ? updater.check(true) : updateState();
 });
-ipcMain.handle(IPC.updateInstall, async (event, version: unknown): Promise<UpdateInstallResult> => {
-  if (!fromAppPage(event)) throw new Error("updates are for the app window only");
+/** Installs the downloaded update and restarts into it: the badge, «Обновления» and the app menu. */
+const installUpdate = async (version: string | undefined): Promise<UpdateInstallResult> => {
   if (!updater) return { ok: false, code: "install_failed", detail: "updates are off in a dev run" };
-  const result = await updater.install(typeof version === "string" ? version : undefined);
+  const result = await updater.install(version);
   if (!result.ok) return result;
   // The new app is in place: quit the usual way (the windows save their drafts, `before-quit` stops the shells
   // and the daemon of this one), then the new version starts.
@@ -215,7 +221,25 @@ ipcMain.handle(IPC.updateInstall, async (event, version: unknown): Promise<Updat
   app.relaunch();
   app.quit();
   return result;
+};
+ipcMain.handle(IPC.updateInstall, (event, version: unknown): Promise<UpdateInstallResult> => {
+  if (!fromAppPage(event)) throw new Error("updates are for the app window only");
+  return installUpdate(typeof version === "string" ? version : undefined);
 });
+
+// «Check for Updates…» of the app menu (POLISH-139): the same check and install, answered in native dialogs.
+const checkUpdatesFromMenu = createUpdateMenuAction({
+  updater,
+  install: (version) => installUpdate(version),
+  showMessageBox: (options) => dialog.showMessageBox(options),
+  language: uiLanguage,
+  icon: nativeImage.createFromPath(dockIcon),
+  log: (line) => console.log(`[update] ${line}`),
+});
+const setAppMenu = () => {
+  if (process.platform !== "darwin") return;
+  Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(app.name, uiLanguage(), () => void checkUpdatesFromMenu())));
+};
 
 let quitting = false;
 /** Main's own connection, the shells and the daemon this app started. */
@@ -240,12 +264,14 @@ void app.whenReady().then(() => {
   // The built app takes its icon from the bundle; in dev Electron's own icon is replaced here.
   app.dock?.setIcon(dockIcon);
   app.setAboutPanelOptions({ applicationName: app.name });
+  setAppMenu();
   // «Системный» follows macOS (POLISH-075): a change of the preferred languages goes to the windows;
   // the notifications read the list each time.
   if (process.platform === "darwin") {
     systemPreferences.subscribeNotification("AppleLanguagePreferencesChangedNotification", () => {
       const languages = app.getPreferredSystemLanguages();
       for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.systemLanguages, languages);
+      setAppMenu();
     });
   }
   void tracked(daemon.start()).then((status) => {
