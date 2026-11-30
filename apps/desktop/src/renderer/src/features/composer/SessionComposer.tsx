@@ -107,7 +107,8 @@ export function SessionComposer({ sessionId, showAttach = false }: SessionCompos
   return (
     <ComposerWrap>
       {first && <QueueBar count={queue.length} first={first.text} onSendNow={sendNow} onEdit={edit} onRemove={remove} />}
-      <ModelLoadLine model={session ? (session.pendingModel ?? session.model) : null} />
+      {/* While a turn runs on the model its load shows in the chat instead (CONN-140). */}
+      <ModelLoadLine model={session ? (session.pendingModel ?? (busy ? null : session.model)) : null} />
       <WebTaintLine sessionId={sessionId} />
       <ComposerColumn
         overlay={

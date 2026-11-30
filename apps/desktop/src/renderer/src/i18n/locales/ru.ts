@@ -34,6 +34,7 @@ import { talk120Ru } from "./talk120";
 import { talk121Ru } from "./talk121";
 import { talk122Ru } from "./talk122";
 import { conn120Ru } from "./conn120";
+import { conn140Ru } from "./conn140";
 import { polish083Ru } from "./polish083";
 import { panel090Ru } from "./panel090";
 import { panel091Ru } from "./panel091";
@@ -89,6 +90,7 @@ export const ru = {
   ...talk121Ru,
   ...talk122Ru,
   ...conn120Ru,
+  ...conn140Ru,
   ...polish083Ru,
   ...panel090Ru,
   ...panel091Ru,

@@ -32,6 +32,7 @@ import { talk120En } from "./talk120";
 import { talk121En } from "./talk121";
 import { talk122En } from "./talk122";
 import { conn120En } from "./conn120";
+import { conn140En } from "./conn140";
 import { polish083En } from "./polish083";
 import { panel090En } from "./panel090";
 import { panel091En } from "./panel091";
@@ -93,6 +94,7 @@ export const en: PluralFree<Dictionary> = {
   ...talk121En,
   ...talk122En,
   ...conn120En,
+  ...conn140En,
   ...polish083En,
   ...panel090En,
   ...panel091En,

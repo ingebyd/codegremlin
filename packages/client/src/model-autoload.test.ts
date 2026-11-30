@@ -52,9 +52,10 @@ describe("loads on a pick (CONN-120)", () => {
     lm!.loadDelayMs = 300;
     a.autoloadModel({ connectionId: "lm", modelId: "qwen" });
     const s = await waitFor(a, (st) => st.modelLoads[QWEN]?.status === "loading", "loading");
-    expect(s.modelLoads[QWEN]).toEqual({ connectionId: "lm", modelId: "qwen", status: "loading" });
+    // With its start time (CONN-140, protocol 32), the same from the event and from `init`.
+    expect(s.modelLoads[QWEN]).toEqual({ connectionId: "lm", modelId: "qwen", status: "loading", since: expect.any(Number) });
     const b = await client();
-    expect(b.getState().modelLoads[QWEN]?.status).toBe("loading");
+    expect(b.getState().modelLoads[QWEN]).toEqual(s.modelLoads[QWEN]!);
     await waitFor(a, (st) => st.modelLoads[QWEN] === undefined, "load over");
     await waitFor(b, (st) => st.modelLoads[QWEN] === undefined, "load over (b)");
     expect(lm!.lmModels[0]!.loaded_instances).toHaveLength(1);

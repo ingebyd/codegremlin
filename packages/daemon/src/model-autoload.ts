@@ -2,10 +2,13 @@
 // load on a server that can load (LM Studio's native API, llama.app's `POST /models/load`) when the model is not
 // in memory; a turn on the model waits for the load to end; the model a session leaves is unloaded when the app
 // loaded it and no session uses it any more.
+// A turn's start (CONN-140): the server may have unloaded the model after idle. `beforeTurn` asks it quickly; an
+// unloaded model is loaded like a pick (the turn waits), or, on a server that loads only on request, shown as
+// loading until the reply's first output.
 import type { ConnectionRegistry } from "./connection-registry.ts";
-import { typeOf, urlOf } from "./connections.ts";
+import { typeOf, urlOf, type ConnectionConfig } from "./connections.ts";
 import { DaemonError, toUserError } from "./errors.ts";
-import { llamaLoadStart, llamaModelStatus, llamaUnload, loadModel, unloadModel, type LoadOptions } from "./model-scan.ts";
+import { llamaLoadStart, llamaModelStatus, llamaUnload, lmStudioList, loadModel, serverRoot, unloadModel, type LoadOptions } from "./model-scan.ts";
 import type { ModelsProbe } from "./models.ts";
 import type { ProfileRegistry } from "./profiles.ts";
 import type { ModelLoadState, SessionModelRef, UserError } from "./protocol.ts";
@@ -13,6 +16,17 @@ import type { ModelLoadState, SessionModelRef, UserError } from "./protocol.ts";
 export interface AutoloadOptions extends LoadOptions {
   /** How often a llama.app load is looked at while it runs. Default 1 s. */
   pollMs?: number;
+  /** How long a turn's start waits for the server to say whether its model is in memory (CONN-140). Default 1.5 s. */
+  checkMs?: number;
+}
+
+/** What a turn's start got from `beforeTurn` (CONN-140). */
+export interface TurnWake {
+  /**
+   * The model is shown loading until the reply's first output: call this then, or at the turn's end, whichever
+   * comes first (more calls do nothing).
+   */
+  settle?: () => void;
 }
 
 export interface ModelAutoloaderDeps {
@@ -34,6 +48,18 @@ interface Load {
   error?: UserError;
   /** Settles (never rejects) when the load ends either way. */
   done: Promise<void>;
+  /** When it was shown loading. */
+  since?: number;
+  /** llama.app had no load route after all: a turn's start shows it until the reply instead (CONN-140). */
+  noRoute?: boolean;
+  /** Turn starts waiting for it (CONN-140). */
+  waiters: number;
+}
+
+/** Turns that run on a model the server loads on their request (CONN-140): shown until their first output. */
+interface ReplyWait {
+  turns: number;
+  since: number;
 }
 
 /** A model the app loaded: unloaded again when no session uses it. */
@@ -54,6 +80,7 @@ export class ModelAutoloader {
   private readonly releaseAfterLoad = new Set<string>();
   /** llama.app servers (by URL) without `POST /models/load`: they load on the first request. */
   private readonly noLoadRoute = new Set<string>();
+  private readonly replyWaits = new Map<string, ReplyWait>();
   private stopped = false;
 
   constructor(private readonly deps: ModelAutoloaderDeps) {}
@@ -64,7 +91,12 @@ export class ModelAutoloader {
     for (const [k, l] of this.loads) {
       if (l.status === "checking") continue;
       const [connectionId, modelId] = k.split("\u0000") as [string, string];
-      out.push({ connectionId, modelId, status: l.status, ...(l.error ? { error: l.error } : {}) });
+      out.push({ connectionId, modelId, status: l.status, ...(l.error ? { error: l.error } : {}), ...(l.status === "loading" && l.since !== undefined ? { since: l.since } : {}) });
+    }
+    for (const [k, w] of this.replyWaits) {
+      if (this.loads.get(k)?.status === "loading") continue;
+      const [connectionId, modelId] = k.split("\u0000") as [string, string];
+      out.push({ connectionId, modelId, status: "loading", since: w.since, untilReply: true });
     }
     return out;
   }
@@ -76,10 +108,153 @@ export class ModelAutoloader {
   }
 
   /**
+   * A turn on `ref` starts (CONN-140; not its follow-ups): what it waits for before its model is asked. A load
+   * under way (a pick) is waited for as in CONN-120. Otherwise the server is asked whether the model is in memory
+   * (at most `checkMs`; no answer: the turn goes as usual). Unloaded: loaded like a pick, the turn waits; on a
+   * server that loads only on request (llama.app without `POST /models/load`, or one loading it already) the
+   * model is shown loading until the reply's first output (`TurnWake.settle`). Null: nothing to wait for (a
+   * server type that does not say, or the daemon stopping), the turn starts in the same tick.
+   */
+  beforeTurn(ref: SessionModelRef, signal?: AbortSignal): Promise<TurnWake> | null {
+    if (this.stopped) return null;
+    const c = this.deps.connections.get(ref.connectionId);
+    if (!c) return null;
+    const type = typeOf(c);
+    if (type !== "lmstudio" && type !== "llama.app") return null;
+    const cur = this.loads.get(keyOf(ref));
+    if (cur && cur.status !== "failed") return this.waitLoad(ref, cur);
+    return this.wake(ref, c, signal).catch(() => ({}));
+  }
+
+  private async wake(ref: SessionModelRef, c: ConnectionConfig, signal?: AbortSignal): Promise<TurnWake> {
+    const state = await this.quickState(ref, c);
+    // The turn was stopped meanwhile: nothing starts for it.
+    if (!state || this.stopped || signal?.aborted) return {};
+    const k = keyOf(ref);
+    if (state === "loaded") {
+      // In memory after all (loaded by the turn's request, or by hand): a failure from before goes.
+      if (this.loads.get(k)?.status === "failed") this.finish(k, ref);
+      return {};
+    }
+    // A pick started a load meanwhile.
+    const cur = this.loads.get(k);
+    if (cur && cur.status !== "failed") return this.waitLoad(ref, cur);
+    // The connection moved to another server meanwhile: its answer is about the old one.
+    const now = this.deps.connections.get(ref.connectionId);
+    if (!now || urlOf(now) !== urlOf(c) || typeOf(now) !== typeOf(c)) return {};
+    // Another connection to the same server loads the model already: no second copy.
+    const twin = this.sameServerLoad(ref, c);
+    if (twin) return this.waitTwin(ref, twin);
+    if (state === "unloaded" && !(typeOf(c) === "llama.app" && this.noLoadRoute.has(urlOf(c)))) {
+      this.request(ref, true);
+      const l = this.loads.get(k);
+      return l && l.status !== "failed" ? this.waitLoad(ref, l) : {};
+    }
+    return this.untilReply(ref);
+  }
+
+  /** A turn on `ref` waits for the load of the same model through another connection: shown under its own key. */
+  private async waitTwin(ref: SessionModelRef, twin: Load): Promise<TurnWake> {
+    const since = twin.since ?? Date.now();
+    if (!this.stopped) this.deps.publish({ ...ref, status: "loading", since });
+    await twin.done;
+    if (this.stopped || this.loads.has(keyOf(ref))) return {};
+    if (twin.status === "failed") {
+      // Kept like a failed load of its own: listed in `init`, cleared or retried by the next turn or pick.
+      const error = twin.error;
+      this.loads.set(keyOf(ref), { status: "failed", ...(error ? { error } : {}), done: Promise.resolve(), waiters: 0 });
+      this.deps.publish({ ...ref, status: "failed", ...(error ? { error } : {}) });
+    } else this.deps.publish({ ...ref, status: "done" });
+    return {};
+  }
+
+  /** A load of `ref`'s model under way through another connection to the same server. */
+  private sameServerLoad(ref: SessionModelRef, c: ConnectionConfig): Load | undefined {
+    const root = serverRoot(urlOf(c));
+    for (const [k, l] of this.loads) {
+      if (l.status === "failed") continue;
+      const [connectionId, modelId] = k.split("\u0000") as [string, string];
+      if (modelId !== ref.modelId || connectionId === ref.connectionId) continue;
+      const other = this.deps.connections.get(connectionId);
+      if (other && typeOf(other) === typeOf(c) && serverRoot(urlOf(other)) === root) return l;
+    }
+    return undefined;
+  }
+
+  /** A turn's start waits for `load`; one that found no load route shows the model until the reply. */
+  private async waitLoad(ref: SessionModelRef, load: Load): Promise<TurnWake> {
+    load.waiters++;
+    try {
+      await load.done;
+    } finally {
+      load.waiters--;
+    }
+    return load.noRoute && !this.stopped ? this.untilReply(ref, load.since) : {};
+  }
+
+  /** Shows `ref` loading until the turn's first output (`settle`); turns on the same model share it. */
+  private untilReply(ref: SessionModelRef, since?: number): TurnWake {
+    const k = keyOf(ref);
+    // A failure from before: the server is loading the model now.
+    if (this.loads.get(k)?.status === "failed") this.loads.delete(k);
+    let w = this.replyWaits.get(k);
+    if (!w) {
+      w = { turns: 0, since: since ?? Date.now() };
+      this.replyWaits.set(k, w);
+    }
+    w.turns++;
+    const wait = w;
+    if (this.loads.get(k)?.status !== "loading") this.deps.publish({ ...ref, status: "loading", since: wait.since, untilReply: true });
+    let settled = false;
+    return {
+      settle: () => {
+        if (settled) return;
+        settled = true;
+        if (this.replyWaits.get(k) !== wait || --wait.turns > 0) return;
+        this.replyWaits.delete(k);
+        // A load a pick started meanwhile and shows reports its own end; one still checking may end unseen.
+        if (this.loads.get(k)?.status !== "loading" && !this.stopped) this.deps.publish({ ...ref, status: "done" });
+      },
+    };
+  }
+
+  /**
+   * Whether the server has `ref` in memory now: `loaded`, `unloaded`, `loading` (llama.app loads it already), or
+   * null (not listed, not known, or no answer within `checkMs`).
+   */
+  private async quickState(ref: SessionModelRef, c: ConnectionConfig): Promise<"loaded" | "unloaded" | "loading" | null> {
+    const ms = this.deps.options?.checkMs ?? 1500;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), ms);
+    });
+    try {
+      return await Promise.race([this.readState(ref, c, ms).catch(() => null), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async readState(ref: SessionModelRef, c: ConnectionConfig, ms: number): Promise<"loaded" | "unloaded" | "loading" | null> {
+    const apiKey = await this.deps.connections.keyOf(c);
+    if (typeOf(c) === "lmstudio") {
+      const list = await lmStudioList(urlOf(c), apiKey, ms);
+      if (list.kind !== "models") return null;
+      // An instance under its own identifier is not in the native list: not known.
+      const loaded = list.models.find((m) => m.id === ref.modelId)?.loaded;
+      return loaded === false ? "unloaded" : loaded === true ? "loaded" : null;
+    }
+    const st = await llamaModelStatus(c, apiKey, ref.modelId, ms);
+    if (!st) return null;
+    // An earlier start that failed leaves its exit code on an unloaded model: a new load may work.
+    return st.state === "other" ? null : st.state;
+  }
+
+  /**
    * The user picked `ref`: starts its load when its server can load and does not have it in memory. Picking a
    * model whose load is under way does nothing; one whose load failed tries again.
    */
-  request(ref: SessionModelRef): void {
+  request(ref: SessionModelRef, shown = false): void {
     if (this.stopped) return;
     const k = keyOf(ref);
     const cur = this.loads.get(k);
@@ -92,14 +267,19 @@ export class ModelAutoloader {
       if (cur) this.finish(k, ref);
       return;
     }
+    // Another connection to the same server loads the model already: no second copy.
+    if (this.sameServerLoad(ref, c)) return;
     this.releaseAfterLoad.delete(k);
-    const load: Load = { status: "checking", done: Promise.resolve() };
+    const load: Load = { status: "checking", done: Promise.resolve(), waiters: 0 };
+    // A turn's start found it unloaded (CONN-140): shown at once, not after the server is scanned again.
+    if (shown) this.show(ref, load);
     // A failure clients still show goes away even when no load turns out to be needed now.
     const failedBefore = cur !== undefined;
     load.done = this.run(ref, load).then(
       () => {
         if (this.loads.get(k) !== load) return;
-        this.finish(k, ref, load.status !== "checking" || failedBefore);
+        // No load route after all: the turn that asked shows the model until its reply (`beforeTurn`).
+        this.finish(k, ref, (load.status !== "checking" || failedBefore) && !(load.noRoute && load.waiters > 0));
         if (this.releaseAfterLoad.delete(k)) this.release(ref);
       },
       (err: unknown) => {
@@ -166,8 +346,13 @@ export class ModelAutoloader {
 
   private finish(k: string, ref: SessionModelRef, shown = true): void {
     this.loads.delete(k);
-    if (shown && !this.stopped) this.deps.publish({ ...ref, status: "done" });
+    if (!shown || this.stopped) return;
+    // Turns still wait for their reply on it (CONN-140): it stays shown for them.
+    const w = this.replyWaits.get(k);
+    if (w) this.deps.publish({ ...ref, status: "loading", since: w.since, untilReply: true });
+    else this.deps.publish({ ...ref, status: "done" });
   }
+
 
   private async run(ref: SessionModelRef, load: Load): Promise<void> {
     const k = keyOf(ref);
@@ -196,6 +381,7 @@ export class ModelAutoloader {
       const started = await llamaLoadStart(c, apiKey, ref.modelId, this.deps.options);
       if (started === "unsupported") {
         this.noLoadRoute.add(url);
+        load.noRoute = true;
         return;
       }
       this.show(ref, load);
@@ -207,9 +393,11 @@ export class ModelAutoloader {
   }
 
   private show(ref: SessionModelRef, load: Load): void {
+    if (load.status === "loading") return;
     load.status = "loading";
+    load.since = Date.now();
     delete load.error;
-    if (!this.stopped) this.deps.publish({ ...ref, status: "loading" });
+    if (!this.stopped) this.deps.publish({ ...ref, status: "loading", since: load.since });
   }
 
   /** Follows a llama.app load until the server has the model in memory, or says the start failed. */

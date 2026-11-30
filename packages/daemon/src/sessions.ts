@@ -183,6 +183,17 @@ import { CHIP_TITLE_MAX_TOKENS, CHIP_TITLE_TIMEOUT_MS, chipBrief, chipTitleConte
 /** Tool factory contract shared with CORE-002 (`src/tools/index.ts`). */
 export type ToolsFactory = (opts: { cwd: string }) => AgentTool<any>[];
 
+/** What a turn's start got from its model wait (CONN-140): `settle` ends a «model loading» status at the first output. */
+export interface ModelWake {
+  settle?: () => void;
+}
+
+/**
+ * What a turn waits for before its model is asked (CONN-120, CONN-140); null: nothing, the turn starts in the
+ * same tick.
+ */
+export type ModelWait = (ref: SessionModelRef, signal?: AbortSignal) => Promise<ModelWake | void> | null;
+
 /** Storage contract shared with CORE-003 (`SessionStore` in `src/store.ts`). */
 export interface SessionStoreLike<T extends { id: string }> {
   load(): Promise<T[]>;
@@ -556,6 +567,8 @@ interface LiveSession {
   cancelMcpWait?: () => void;
   /** Ends the wait for a model load of the turn's start (CONN-120). */
   cancelModelWait?: () => void;
+  /** Ends the turn's «model loading» status (CONN-140): at the reply's first output or the turn's end. */
+  modelSettle?: () => void;
   /** The current run, including its save; set while the session is in `running`. */
   runPromise?: Promise<void>;
   /** The tool call waiting for the user's permission (status `waiting`). */
@@ -785,8 +798,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   private readonly offline = new Set<string>();
   /** How to ask a connection's model server whether it answers (`setConnectionProbe`). */
   private readonly probes = new Map<string, () => Promise<boolean>>();
-  /** What a turn waits for before its model is asked (`setModelWait`, CONN-120). */
-  private modelWait: ((ref: SessionModelRef) => Promise<void> | null) | undefined;
+  /** What a turn waits for before its model is asked (`setModelWait`, CONN-120, CONN-140). */
+  private modelWait: ModelWait | undefined;
   private readonly toolsFactory: ToolsFactory;
   private readonly modelFactory: (modelId: string, connectionId: string) => Model<any>;
   /** Tail of the store operations per session id; kept until the last one settles. */
@@ -3198,7 +3211,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
    * What a turn waits for before its model is asked (CONN-120): the load of the model the user picked, when one
    * is under way (null: none, the turn starts in the same tick); `null` removes it.
    */
-  setModelWait(wait: ((ref: SessionModelRef) => Promise<void> | null) | null): void {
+  setModelWait(wait: ModelWait | null): void {
     this.modelWait = wait ?? undefined;
   }
 
@@ -4264,6 +4277,13 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     s.cancelModelWait?.();
   }
 
+  /** The turn's «model loading» status ends (CONN-140). */
+  private settleModel(s: LiveSession): void {
+    const settle = s.modelSettle;
+    s.modelSettle = undefined;
+    settle?.();
+  }
+
   /** Applies a run outcome to `meta` (the session's or a record's copy) without telling clients. */
   private applyOutcome(meta: SessionMeta, o: RunOutcome): void {
     meta.status = o.status;
@@ -4552,6 +4572,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     } finally {
       this.running.delete(id);
       s.parked = false;
+      this.settleModel(s);
     }
     // The turn is over (MCP-110): the tools it described are not direct tools any more. A turn that waits for
     // its model server goes on later and keeps them.
@@ -4940,14 +4961,23 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     // Saved with the session meanwhile (`persist`): a crash during a slow key read keeps the task.
     s.preparing = batch;
     try {
-      // The model the user picked is still loading (CONN-120): the turn waits for it; a stop ends the wait.
-      const load = this.modelWait?.(s.meta.model);
+      // The model the user picked is still loading (CONN-120), or the server unloaded it (CONN-140): the turn
+      // waits for it; a stop ends the wait.
+      // A stop also tells the check: no load starts for a turn that is gone.
+      const stop = new AbortController();
+      const load = this.modelWait?.(s.meta.model, stop.signal);
       if (load) {
-        await new Promise<void>((resolve) => {
-          s.cancelModelWait = resolve;
-          void load.then(resolve, resolve);
+        const wake = await new Promise<ModelWake | void>((resolve) => {
+          s.cancelModelWait = () => {
+            stop.abort();
+            resolve();
+          };
+          void load.then(resolve, () => resolve());
         });
         s.cancelModelWait = undefined;
+        if (wake) s.modelSettle = wake.settle;
+        // Stopped first: a status the wait still brings ends at once.
+        else void load.then((w) => w?.settle?.(), () => {});
       }
       const { model, apiKey, run } = await prepareRun(s.meta.model.connectionId, s.meta.model.modelId);
       s.preparing = undefined;
@@ -5368,6 +5398,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         break;
       case "message_update": {
         const e = event.assistantMessageEvent;
+        if (isOutput(e)) this.settleModel(s);
         if (s.request && isOutput(e)) {
           const now = Date.now();
           s.request.firstTokenAt ??= now;

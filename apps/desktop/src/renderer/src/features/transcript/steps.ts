@@ -45,7 +45,7 @@ function stillGoing(item: TranscriptItem): boolean {
   // The live plan card sits under the turn's last reply (CHAT-098): the steps before it still run.
   if (item.kind === "plan") return item.live;
   // A message the model has not read yet (POLISH-121) comes after the reply under way: the reply still goes on.
-  return (item.kind === "text" && item.live && !item.text.trim()) || item.kind === "parentNote" || item.kind === "compacting" || item.kind === "waiting";
+  return (item.kind === "text" && item.live && !item.text.trim()) || item.kind === "parentNote" || item.kind === "compacting" || item.kind === "waiting" || item.kind === "modelLoad";
 }
 
 /** A step under way: a running call or reasoning still streamed. */

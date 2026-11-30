@@ -42,6 +42,12 @@ export interface FakeServer {
    * Without it only `/models/unload` answers, as llama.app b12375 does; load is 404 «File Not Found».
    */
   routerLoad?: boolean;
+  /** GET requests to these paths never get an answer (CONN-140: a status read that hangs). */
+  hangPaths?: string[];
+  /** GET requests to these paths answer HTTP 500 (CONN-140: a status read that fails). */
+  failPaths?: string[];
+  /** GET requests to these paths answer after this many ms (CONN-140: a slow status read). */
+  delayPaths?: Record<string, number>;
   down(): Promise<void>;
   up(): void;
   stop(): Promise<void>;
@@ -64,6 +70,7 @@ const record = (v: unknown): Record<string, unknown> | undefined => (v && typeof
 
 export function startFakeServer(kind: FakeKind, init: { models?: Record<string, unknown>[]; lmModels?: FakeLmModel[]; token?: string; port?: number } = {}): FakeServer {
   let server: ReturnType<typeof Bun.serve> | null = null;
+  const hanging = new Set<() => void>();
   const fake: FakeServer = {
     kind,
     port: init.port ?? 0,
@@ -73,6 +80,8 @@ export function startFakeServer(kind: FakeKind, init: { models?: Record<string, 
     token: init.token,
     log: [],
     async down() {
+      for (const end of hanging) end();
+      hanging.clear();
       await server?.stop(true);
       server = null;
     },
@@ -91,6 +100,16 @@ export function startFakeServer(kind: FakeKind, init: { models?: Record<string, 
     const auth = req.headers.get("authorization");
     const body = req.method === "POST" ? await req.json().catch(() => null) : undefined;
     fake.log.push({ method: req.method, path, auth, ...(body === undefined ? {} : { body }) });
+    if (req.method === "GET" && fake.hangPaths?.includes(path)) {
+      // Until the asker gives up or the server goes down.
+      return new Promise<Response>((resolve) => {
+        const end = () => resolve(new Response(null, { status: 504 }));
+        req.signal.addEventListener("abort", end);
+        hanging.add(end);
+      });
+    }
+    if (req.method === "GET" && fake.delayPaths?.[path]) await Bun.sleep(fake.delayPaths[path]!);
+    if (req.method === "GET" && fake.failPaths?.includes(path)) return Response.json({ error: "internal" }, { status: 500 });
     if (kind === "lmstudio" && fake.token && /^\/(api|v1)\//.test(path) && auth !== `Bearer ${fake.token}`) {
       return Response.json({ error: { message: "Invalid or missing API token", type: "invalid_api_key" } }, { status: 401 });
     }

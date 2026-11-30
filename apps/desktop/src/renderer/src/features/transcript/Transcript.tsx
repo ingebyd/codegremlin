@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useConnection, useDaemonClient, useDaemonState, useSession, useSessions, useTranscript } from "@code-gremlin/client/react";
-import { supportsStartChip, type ClientError, type SessionStatus, type TranscriptState } from "@code-gremlin/client";
+import { modelLoadKey, supportsStartChip, type ClientError, type ModelLoadState, type SessionStatus, type TranscriptState } from "@code-gremlin/client";
 import { openSession } from "@/app/openSession";
 import { ChipDataContext, type ChipData } from "@/features/chips/context";
 import { startChipFromSelection } from "@/features/chips/startChip";
@@ -26,6 +26,7 @@ import {
   withSummaries,
   withQuestion,
   withSessionError,
+  withModelLoad,
   withWaiting,
   type TranscriptItem,
 } from "./model";
@@ -81,11 +82,16 @@ export function Transcript({ sessionId }: TranscriptProps) {
     () => (current ? historyItems(current, { chip, ...(compactionFailure ? { compactionFailure } : {}) }) : []),
     [current?.messages, current?.toolCalls, chip, compactionFailure],
   );
+  // The load of the session's model (CONN-140): in place of the reply's caret while the turn waits.
+  const busyTurn = session ? BUSY.includes(session.status) : false;
+  const loadKey = session ? modelLoadKey(session.model.connectionId, session.model.modelId) : null;
+  const modelLoad = useDaemonState((st) => (loadKey && Object.hasOwn(st.modelLoads, loadKey) ? st.modelLoads[loadKey] : undefined));
+  const loadSeen = useFirstSeen(modelLoad);
   const previous = useRef<TranscriptItem[]>([]);
   const items = useMemo(() => {
     if (!current) return (previous.current = []);
     // Messages the model has not read yet (POLISH-121): last, after the reply under way and its cards.
-    const next = withWaiting(withParentNote(
+    const next = withWaiting(withModelLoad(withParentNote(
       withPermission(
         withCompacting(
           withQuestion(
@@ -105,12 +111,11 @@ export function Transcript({ sessionId }: TranscriptProps) {
         session,
       ),
       session,
-    ), current.waiting);
+    ), connected ? modelLoad : undefined, busyTurn, current.streaming, loadSeen, current.messages), current.waiting);
     previous.current = reuseItems(previous.current, next);
     return previous.current;
-  }, [current, history, session, connected]);
+  }, [current, history, session, connected, modelLoad, busyTurn, loadSeen]);
   // Steps between two texts of the model as one block (POLISH-087); groups that did not change are kept.
-  const busyTurn = session ? BUSY.includes(session.status) : false;
   const folder = session?.cwd ?? null;
   const shownBefore = useRef<ShownItem[]>([]);
   const shown = useMemo(
@@ -308,6 +313,17 @@ export function Transcript({ sessionId }: TranscriptProps) {
       </TurnErrorContext.Provider>
     </ChipDataContext.Provider>
   );
+}
+
+/** When this window first saw the load (CONN-140): the start of one whose daemon did not send it. */
+function useFirstSeen(load: ModelLoadState | undefined): number {
+  const seen = useRef<{ load: ModelLoadState | undefined; at: number }>({ load: undefined, at: 0 });
+  if (load && (!seen.current.load || seen.current.load.status !== load.status || seen.current.load.modelId !== load.modelId)) {
+    seen.current = { load, at: Date.now() };
+  } else if (!load) {
+    seen.current = { load: undefined, at: 0 };
+  }
+  return seen.current.at;
 }
 
 /**

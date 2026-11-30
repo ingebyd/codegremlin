@@ -125,12 +125,12 @@ describe("load on a pick (LM Studio)", () => {
     const { lm, client } = await start({ profiles: [{ connectionId: "lm", modelId: "qwen", contextWindow: 8192 }] });
     lm.loadDelayMs = 100;
     client.send({ t: "models.autoload", connectionId: "lm", modelId: "qwen" });
-    expect(await loadEvent(client, "qwen", "loading")).toEqual({ t: "modelLoad", connectionId: "lm", modelId: "qwen", status: "loading" });
+    expect(await loadEvent(client, "qwen", "loading")).toEqual({ t: "modelLoad", connectionId: "lm", modelId: "qwen", status: "loading", since: expect.any(Number) });
     // A client that connects meanwhile hears of it in `init`.
     const late = await TestClient.connect(server!.url);
     clients.push(late);
     late.send({ t: "hello", token: TEST_TOKEN });
-    expect((await late.waitFor("init")).modelLoads).toEqual([{ connectionId: "lm", modelId: "qwen", status: "loading" }]);
+    expect((await late.waitFor("init")).modelLoads).toEqual([{ connectionId: "lm", modelId: "qwen", status: "loading", since: expect.any(Number) }]);
     // The scan after the load comes before `done`: the server's context size of the loaded instance.
     const scan = client.waitFor("connectionModels", (m) => m.id === "lm" && m.models.some((x) => x.id === "qwen" && x.loaded === true), 5000);
     await loadEvent(client, "qwen", "done");
@@ -309,15 +309,18 @@ describe("load on a pick (llama.app)", () => {
     expect(await loadEvent(client, "gemma", "failed")).toMatchObject({ error: { code: "model_load_failed", detail: "the model's server exited with code 1" } });
   });
 
-  test("without the load route (llama.app b12375): nothing shows, the server loads on the first request as before", async () => {
+  test("without the load route (llama.app b12375): a pick shows nothing, the server loads on the first request as before", async () => {
     const { app, client } = await start({ routerLoad: false });
     const id = await create(client, "app", "flint", "hi");
     await settled(id);
     expect(manager!.get(id)!.status).toBe("done");
+    const before = client.received.length;
     client.send({ t: "models.autoload", connectionId: "app", modelId: "gemma" });
     await Bun.sleep(100);
     // Asked once per server: the second pick does not ask again.
     expect(app.log.filter((r) => r.path === "/models/load")).toHaveLength(1);
-    expect(client.received.some((m) => m.t === "modelLoad")).toBe(false);
+    expect(client.received.slice(before).some((m) => m.t === "modelLoad")).toBe(false);
+    // The turn on the unloaded model showed it loading until its reply (CONN-140).
+    expect(client.received.filter((m) => m.t === "modelLoad").map((m) => (m as { status: string }).status)).toEqual(["loading", "done"]);
   });
 });

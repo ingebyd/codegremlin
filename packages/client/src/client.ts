@@ -750,7 +750,16 @@ export class DaemonClient {
         const key = modelLoadKey(msg.connectionId, msg.modelId);
         const next = { ...this.state.modelLoads };
         if (msg.status === "done") delete next[key];
-        else next[key] = { connectionId: msg.connectionId, modelId: msg.modelId, status: msg.status, ...(msg.error ? { error: msg.error } : {}) };
+        else
+          next[key] = {
+            connectionId: msg.connectionId,
+            modelId: msg.modelId,
+            status: msg.status,
+            ...(msg.error ? { error: msg.error } : {}),
+            // CONN-140 (protocol 32): when it started, and whether it lasts until a reply's first output.
+            ...(typeof msg.since === "number" ? { since: msg.since } : {}),
+            ...(msg.untilReply === true ? { untilReply: true } : {}),
+          };
         this.update({ modelLoads: next });
         return;
       }

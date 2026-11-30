@@ -30,7 +30,7 @@ export function ModelLoadLine({ model }: { model: SessionModelRef | null | undef
 }
 
 /** The server's own words when it gave some, else a text by the code. */
-function reasonText(t: TFunction, error: UserError | undefined): string {
+export function reasonText(t: TFunction, error: UserError | undefined): string {
   if (error?.detail) return error.detail;
   const code = error?.code ?? "internal";
   if (isReason(code)) return t(`modelLoad.reasons.${code}`);

@@ -372,7 +372,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     inUse: (ref) => manager.list().some((m) => sameServerModel(m.model, ref) || (m.pendingModel !== undefined && sameServerModel(m.pendingModel, ref))),
     options: opts.autoloadOptions ?? opts.loadOptions,
   });
-  manager.setModelWait((ref) => autoloader.wait(ref));
+  manager.setModelWait((ref, signal) => autoloader.beforeTurn(ref, signal));
 
   /** Whether two model references name the same model of the same server (CONN-120). */
   function sameServerModel(a: { connectionId: string; modelId: string }, b: { connectionId: string; modelId: string }): boolean {

@@ -12,6 +12,7 @@ import {
   type CompactionTrigger,
   type MessageOrigin,
   type MessageSource,
+  type ModelLoadState,
   type PermissionRequest,
   type PlanStep,
   type QuestionAnswer,
@@ -242,7 +243,12 @@ export type TranscriptItem =
    * after the current reply». `item` is the message as it shows once read (a user message, a brief, a chip's report,
    * question or note), with its `source` (TALK-120).
    */
-  | { kind: "waiting"; key: string; item: Extract<TranscriptItem, { kind: "user" | "brief" | "taskReport" | "taskQuestion" | "taskNote" }> };
+  | { kind: "waiting"; key: string; item: Extract<TranscriptItem, { kind: "user" | "brief" | "taskReport" | "taskQuestion" | "taskNote" }> }
+  /**
+   * The session's model is loading (or its load failed) while the turn waits for the reply (CONN-140): «Загрузка
+   * модели… 12 с» in place of the reply's caret. `since`: when the load started (the daemon's, else first seen).
+   */
+  | { kind: "modelLoad"; key: string; modelId: string; status: "loading" | "failed"; since: number; error?: ModelLoadState["error"] };
 
 /**
  * A failed compaction as the transcript shows it: from the daemon's `compactionEnd` (the client's
@@ -818,6 +824,37 @@ export function withWaiting(items: TranscriptItem[], waiting: TranscriptState["w
   return out;
 }
 
+/**
+ * The load of the session's model in place of the reply's empty caret (CONN-140), while a turn is under way and
+ * the reply has said nothing yet: once text or reasoning streams, the line is gone. `since` stands for a load
+ * whose start the daemon did not send (before protocol 32).
+ */
+export function withModelLoad(
+  items: TranscriptItem[],
+  load: ModelLoadState | undefined,
+  busy: boolean,
+  streaming: TranscriptState["streaming"],
+  since: number,
+  messages: readonly ChatMessage[] = [],
+): TranscriptItem[] {
+  if (!busy || !load || load.status === "done") return items;
+  // The model answered since the load started (this turn's reply before its tool call): a status other turns
+  // share is not this one's. The new prompt itself enters the transcript only after the load.
+  const start = load.since ?? since;
+  if (messages.some((m) => m.role === "assistant" && m.timestamp >= start)) return items;
+  if (streaming && (streaming.text.trim() || streaming.thinking.trim())) return items;
+  const out = items.filter((it) => !(it.kind === "text" && it.live && !it.text.trim()));
+  out.push({
+    kind: "modelLoad",
+    key: "model-load",
+    modelId: load.modelId,
+    status: load.status,
+    since: load.since ?? since,
+    ...(load.status === "failed" && load.error ? { error: load.error } : {}),
+  });
+  return out;
+}
+
 /** Adds the error of a refused `open` (the transcript then has no current messages). */
 export function withOpenError(items: TranscriptItem[], t: Pick<TranscriptState, "status" | "error">): TranscriptItem[] {
   return t.status === "error" && t.error ? [...items, { kind: "openError", key: "open-error", error: t.error }] : items;
@@ -857,6 +894,8 @@ function sameItem(a: TranscriptItem, b: TranscriptItem): boolean {
       return b.kind === a.kind && JSON.stringify(a.error) === JSON.stringify(b.error);
     case "stopped":
       return b.kind === "stopped";
+    case "modelLoad":
+      return b.kind === "modelLoad" && a.modelId === b.modelId && a.status === b.status && a.since === b.since && JSON.stringify(a.error) === JSON.stringify(b.error);
     case "turnChanges":
       return b.kind === "turnChanges" && (a.changes === b.changes || JSON.stringify(a.changes) === JSON.stringify(b.changes));
     case "turnStats":

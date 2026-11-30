@@ -672,3 +672,20 @@ ul.list > .li::before {
 .stepsList > .thinking + * {
   margin-top: 4px;
 }
+
+/* CONN-140: the model loads while the turn waits for its reply. */
+.modelLoad {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.modelLoadTime {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.modelLoadFailed {
+  color: var(--error-text);
+}

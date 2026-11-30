@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 31;
+export const PROTOCOL_VERSION = 32;
 
 // Versions: 1 POLISH-065 (`protocolVersion` in `init`); 2 POLISH-066 (`kind` of `ConnectionInput`,
 // `ownKind` of `ConnectionInfo`); 3 POLISH-078 (`create` with `scratch`); 4 POLISH-080 (`startChip`);
@@ -41,7 +41,8 @@ export const PROTOCOL_VERSION = 31;
 // `ChatMessage.webSearch` and `ChatMessage.webFetch` of their results; `web.settings`, `web.test`, the `webSettings` and
 // `webTest` answers, `init.webSettings`; permission reasons `web_url_unknown`, `web_local_address`, `web_scheme`,
 // `web_port`, `web_tainted`; errors `web_settings_invalid`, `web_search_*`); 31 WEB-137 (`SessionMeta.webTaint`,
-// `ChatMessage.web` of a message from a session with web data in its context, `via` params of `web_tainted`).
+// `ChatMessage.web` of a message from a session with web data in its context, `via` params of `web_tainted`); 32 CONN-140
+// (`ModelLoadState.since` and `ModelLoadState.untilReply`: a turn found its model unloaded by the server).
 
 /** Values substituted into a localized string. */
 export type Params = Record<string, string | number>;
@@ -1201,8 +1202,10 @@ export interface ModelCapabilities {
 }
 
 /**
- * A load of a model the daemon started because the user picked it (CONN-120):
- * - `loading`: under way; a turn of a session on the model waits for it to end;
+ * A load of a model the daemon started because the user picked it (CONN-120), or because a turn found the model
+ * unloaded by its server (CONN-140):
+ * - `loading`: under way; a turn of a session on the model waits for it to end (with `untilReply`: the server
+ *   loads it on the turn's request, and the status lasts until the reply's first output);
  * - `failed`: it failed (`error`, e.g. `model_load_failed` with the server's text in `detail`); the choice stays,
  *   and picking the model again tries again;
  * - `done`: nothing to show any more (loaded, or the server loads on the first request after all).
@@ -1213,6 +1216,13 @@ export interface ModelLoadState {
   modelId: string;
   status: "loading" | "failed" | "done";
   error?: UserError;
+  /** When the load started (ms since epoch), for a `loading` one (protocol 32, CONN-140). */
+  since?: number;
+  /**
+   * The daemon does not load it: the server does on the turn's request, the status ends with the reply's first
+   * output (protocol 32, CONN-140).
+   */
+  untilReply?: boolean;
 }
 
 export interface ModelInstance {
