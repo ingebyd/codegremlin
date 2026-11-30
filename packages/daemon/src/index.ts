@@ -9,7 +9,7 @@ import { FileKeyStore, secretsPath } from "./keystore.ts";
 import { LLM_URL } from "./models.ts";
 import { ProfileRegistry } from "./profiles.ts";
 import { sessionModelHooks } from "./session-models.ts";
-import { discoverServers } from "./discovery.ts";
+import { answeringPorts, discoverServers } from "./discovery.ts";
 import { parseAllowedOrigins, startServer } from "./server.ts";
 import { systemPromptBuilder } from "./prompts/index.ts";
 import { SessionManager, type SessionRecord } from "./sessions.ts";
@@ -21,6 +21,7 @@ import { MemoryStore } from "./memory/store.ts";
 import { ChatIndex } from "./memory/chat-index.ts";
 import { canEmbed, settingsEmbedder } from "./memory/embeddings.ts";
 import { MemorySettingsStore } from "./memory/settings.ts";
+import { WebSettingsStore } from "./web/settings.ts";
 import { McpManager } from "./mcp/manager.ts";
 import { McpRegistry } from "./mcp/registry.ts";
 import { sessionMcpRevision, sessionMcpTools } from "./mcp/tools.ts";
@@ -97,6 +98,10 @@ const { store: memorySettings, warnings: memoryWarnings } = await MemorySettings
 for (const w of memoryWarnings) console.warn(w);
 const chatIndex = new ChatIndex(undefined, { embedder: settingsEmbedder(() => memorySettings.settings(), registry) });
 
+// Web search and page reading (WEB-135): `web` in `config.json`, the user's SearXNG.
+const { store: webSettings, warnings: webWarnings } = await WebSettingsStore.load(configPath());
+for (const w of webWarnings) console.warn(w);
+
 const sessionsDir = defaultSessionsDir();
 const manager = new SessionManager({
   // The files each turn of a session in git changed (CHAT-101).
@@ -113,6 +118,7 @@ const manager = new SessionManager({
   // The agent's memory (MEM-128): `<GREMLIN_HOME>/memory/owner.md` and `projects.md`.
   memory: new MemoryStore(),
   chatIndex,
+  web: { settings: () => webSettings.settings() },
   permissions: permissions.rules,
   // MCP tools reach the model before each turn (MCP-048); a removed worktree's servers stop.
   mcpTools: sessionMcpTools(mcp, () => mcpRegistry.settings()),
@@ -134,6 +140,7 @@ const server = startServer({
   connections: registry,
   probeConnection: hooks.probeConnection,
   discover: () => discoverServers(),
+  discoverPing: () => answeringPorts(),
   profiles,
   profileDefaults: hooks.profileDefaults,
   llmUrl: LLM_URL,
@@ -143,6 +150,7 @@ const server = startServer({
   compaction,
   openRouter,
   memorySettings,
+  webSettings,
 });
 
 // Clients find the port and the token here. Never printed: the file is owner-only.

@@ -6,6 +6,7 @@ import { DaemonClient } from "@code-gremlin/client";
 import { app, BrowserWindow, ipcMain, nativeTheme, net, shell, systemPreferences, type IpcMainEvent } from "electron";
 import { IPC, type DaemonStatus, type UpdateInstallResult, type UpdateState } from "../shared/api";
 import { resolveLanguage } from "../shared/language";
+import { webUrl } from "../shared/webUrl";
 import dockIcon from "./assets/code-gremlin-icon.png?asset";
 import { DaemonController, daemonLaunch } from "./daemon";
 import { registerFolderHandlers } from "./folders";
@@ -87,6 +88,14 @@ ipcMain.on(IPC.reveal, (event, path: unknown) => {
 ipcMain.on(IPC.openFile, (event, path: unknown) => {
   if (!fromAppPage(event) || typeof path !== "string" || !isAbsolute(path)) return;
   void openAsText(path);
+});
+
+// A link of a web search result or a read page (WEB-136): in the system's browser, only http(s).
+ipcMain.on(IPC.openUrl, (event, url: unknown) => {
+  const href = webUrl(url);
+  if (!fromAppPage(event) || !href) return;
+  // The URL may carry a query worth keeping private: only its origin goes to the log.
+  shell.openExternal(href).catch((err: unknown) => console.error(`cannot open ${new URL(href).origin} in the browser:`, err));
 });
 
 /** userData folder of the app before the rename to Code Gremlin (GUI-018): it took the package name. */

@@ -28,6 +28,36 @@ function run(text: string, size = 7) {
 
 const LINE = "Проверить, что сервер отвечает на запрос";
 
+/**
+ * Linear time without a clock threshold (POLISH-134): 4 times the input may cost at most 8 times the
+ * time (a quadratic pass costs about 16). `make(size)` builds the input and returns the pass, which
+ * finds no loop. Interleaved best of 3: a busy machine slows both sizes alike, and one stall decides
+ * nothing. Passes under 2 ms count as 2 ms (timer noise).
+ */
+function expectLinear(make: (size: number) => () => unknown, size: number) {
+  const small = make(size / 4);
+  const big = make(size);
+  const time = (pass: () => unknown) => {
+    const started = performance.now();
+    expect(pass()).toBeNull();
+    return performance.now() - started;
+  };
+  let bestSmall = Infinity;
+  let bestBig = Infinity;
+  for (let i = 0; i < 3; i++) {
+    bestSmall = Math.min(bestSmall, time(small));
+    bestBig = Math.min(bestBig, time(big));
+  }
+  expect(bestBig).toBeLessThan(8 * Math.max(bestSmall, 2));
+}
+
+/** The tail rule's comparisons over `text` fed in chunks of `size`: the work itself, independent of the clock. */
+function work(text: string, size: number): number {
+  const d = new TextLoopDetector();
+  for (let i = 0; i < text.length; i += size) expect(d.feed(text.slice(i, i + size))).toBeNull();
+  return d.comparisons;
+}
+
 describe("TextLoopDetector", () => {
   test("list numbers and markers do not hide a repeated line", () => {
     expect(normalizeLine("12.   **Шаг**  один ")).toBe("**Шаг** один");
@@ -64,9 +94,9 @@ describe("TextLoopDetector", () => {
 
   test("a long rule of one character is not a loop, and is fast", () => {
     expect(run("=".repeat(2000) + "\n" + "─".repeat(500))).toBeNull();
-    const started = performance.now();
-    expect(run("=".repeat(8192), 8192)).toBeNull();
-    expect(performance.now() - started).toBeLessThan(300);
+    expectLinear((n) => () => run("=".repeat(n), n), 8192);
+    // Past `TEXT_LOOP_MAX_CHUNK` units without a letter the walk is skipped: no more than one window's worth.
+    expect(work("=".repeat(8192), 8192)).toBeLessThanOrEqual(TEXT_LOOP_MAX_CHUNK ** 2);
   });
 
   test("the last line of a block counts without a line break (finish)", () => {
@@ -253,32 +283,41 @@ describe("POLISH-102", () => {
   });
 
   test("a ~512k character reply is checked in linear time and does not fire", () => {
-    const parts: string[] = [];
-    for (let i = 0, size = 0; size < 512 * 1024; i++) {
-      const add = [
-        `## Раздел ${i}\n\nФункция \`handle${i}\` читает файл src/mod${i % 97}.ts и пишет ${i * 7} строк в журнал.\n`,
-        `| key${i} | ${i * 3} | ${(i * 7919) % 1000} |\n`,
-        "```ts\nconst value = compute(" + i + ");\nif (value > " + (i % 13) + ") return value;\n```\n",
-        "=".repeat(60 + (i % 50)) + "\n",
-        `Note ${i}: ${"word".repeat(1 + (i % 9))} 😀 ${String.fromCharCode(0x0410 + (i % 32))}.\n\n`,
-      ];
-      parts.push(...add);
-      for (const a of add) size += a.length;
-    }
-    const text = parts.join("");
-    expect(text.length).toBeGreaterThan(500_000);
-    /** Each pass over about 512k characters: under 300 ms. */
-    const timed = (fn: () => unknown) => {
-      const started = performance.now();
-      expect(fn()).toBeNull();
-      expect(performance.now() - started).toBeLessThan(300);
+    const reply = (total: number) => {
+      const parts: string[] = [];
+      for (let i = 0, size = 0; size < total; i++) {
+        const add = [
+          `## Раздел ${i}\n\nФункция \`handle${i}\` читает файл src/mod${i % 97}.ts и пишет ${i * 7} строк в журнал.\n`,
+          `| key${i} | ${i * 3} | ${(i * 7919) % 1000} |\n`,
+          "```ts\nconst value = compute(" + i + ");\nif (value > " + (i % 13) + ") return value;\n```\n",
+          "=".repeat(60 + (i % 50)) + "\n",
+          `Note ${i}: ${"word".repeat(1 + (i % 9))} 😀 ${String.fromCharCode(0x0410 + (i % 32))}.\n\n`,
+        ];
+        parts.push(...add);
+        for (const a of add) size += a.length;
+      }
+      return parts.join("");
     };
-    timed(() => run(text, 256));
+    expect(reply(512 * 1024).length).toBeGreaterThan(500_000);
+    // Each pass over about 512k characters grows linearly with the text (no clock threshold, POLISH-134).
+    expectLinear((n) => {
+      const text = reply(n);
+      return () => run(text, 256);
+    }, 512 * 1024);
     // Also delivered whole at the block's end (a server that sends the text only at the end).
-    timed(() => new TextLoopDetector().end(text));
+    expectLinear((n) => {
+      const text = reply(n);
+      return () => new TextLoopDetector().end(text);
+    }, 512 * 1024);
     // A long rule of a letter-free piece, and a line of list markers only (the line rule reads it once).
-    timed(() => run("=-".repeat(256 * 1024), 4096));
-    timed(() => run("- ".repeat(256 * 1024) + "\n", 4096));
+    expectLinear((n) => () => run("=-".repeat(n / 2), 4096), 512 * 1024);
+    expectLinear((n) => () => run("- ".repeat(n / 2) + "\n", 4096), 512 * 1024);
+    // The work per unit, counted (POLISH-134): a scan of every distance would cost TEXT_LOOP_MAX_CHUNK
+    // per unit; the walk over equal units costs about a tenth of it on this text, letter-free rules nothing.
+    const text = reply(512 * 1024);
+    expect(work(text, 256) / text.length).toBeLessThan(TEXT_LOOP_MAX_CHUNK / 5);
+    expect(work("=-".repeat(256 * 1024), 4096)).toBeLessThanOrEqual(TEXT_LOOP_MAX_CHUNK ** 2);
+    expect(work("- ".repeat(256 * 1024) + "\n", 4096)).toBeLessThanOrEqual(TEXT_LOOP_MAX_CHUNK ** 2);
     expect(normalizeLine("> 1. - > * foo")).toBe("foo");
   });
 

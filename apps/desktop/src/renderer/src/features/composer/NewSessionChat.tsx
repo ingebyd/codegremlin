@@ -108,6 +108,14 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
   }, []);
   const [picked, setPicked] = useState<ModelRef | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  // A model server switched on since the last look shows at once (CONN-134): when the form opens (or the
+  // link comes back) and when a model menu opens; the daemon also looks every 12 s while a window is open.
+  useEffect(() => {
+    if (connected) client.recheckServers();
+  }, [client, connected]);
+  useEffect(() => {
+    if (menuOpen || chipMenuOpen) client.recheckServers();
+  }, [client, menuOpen, chipMenuOpen]);
   const frame = useRef<ComposerFrameHandle>(null);
   // A project «+» while the form is on screen (POLISH-109): the text field takes the keyboard again,
   // as it does when the form opens. Not on the first render: autoFocus does that.

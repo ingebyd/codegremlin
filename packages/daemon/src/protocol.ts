@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 28;
+export const PROTOCOL_VERSION = 31;
 
 // Versions: 1 POLISH-065 (`protocolVersion` in `init`); 2 POLISH-066 (`kind` of `ConnectionInput`,
 // `ownKind` of `ConnectionInfo`); 3 POLISH-078 (`create` with `scratch`); 4 POLISH-080 (`startChip`);
@@ -36,7 +36,12 @@ export const PROTOCOL_VERSION = 28;
 // daemon set after a chat turn); 26 MEM-128 (`memory_read`, `memory_write`: `ChatMessage.memory` of a write's result,
 // `ContextUsage.memory`); 27 MEM-129 (`chats_search`, `chat_read`: `ChatMessage.chatHits` and `ChatMessage.chatRead` of
 // their results; `memory.settings`, `memory.reindex`, the `memorySettings` answer, `init.memorySettings`; mode
-// `project` of `MemoryWrite`); 28 MEM-130 (`memory.file`, the `memoryFile` answer: the memory files for the settings).
+// `project` of `MemoryWrite`); 28 MEM-130 (`memory.file`, the `memoryFile` answer: the memory files for the settings); 29
+// CONN-134 (`servers.recheck`: the model menu or the new session form opened); 30 WEB-135 (`web_search`, `web_fetch`:
+// `ChatMessage.webSearch` and `ChatMessage.webFetch` of their results; `web.settings`, `web.test`, the `webSettings` and
+// `webTest` answers, `init.webSettings`; permission reasons `web_url_unknown`, `web_local_address`, `web_scheme`,
+// `web_port`, `web_tainted`; errors `web_settings_invalid`, `web_search_*`); 31 WEB-137 (`SessionMeta.webTaint`,
+// `ChatMessage.web` of a message from a session with web data in its context, `via` params of `web_tainted`).
 
 /** Values substituted into a localized string. */
 export type Params = Record<string, string | number>;
@@ -351,6 +356,19 @@ export type ErrorCode =
    * `connectionId`: no such connection, or one without embeddings).
    */
   | "memory_settings_invalid"
+  /** `web.settings` with a wrong field (protocol 30, WEB-135). params: { field } (`changes`, `enabled`, `searxngUrl`) */
+  | "web_settings_invalid"
+  /** `web.test` without a SearXNG address in the settings or the command (protocol 30). */
+  | "web_search_not_configured"
+  /** SearXNG could not be reached or did not answer in time (protocol 30). params: { url }; `detail` has the reason. */
+  | "web_search_unreachable"
+  /**
+   * SearXNG refused the JSON format (HTTP 403) or answered something else than JSON (protocol 30): `json` is not in
+   * `search.formats` of its `settings.yml`. params: { url }
+   */
+  | "web_search_no_json"
+  /** SearXNG answered with another HTTP error (protocol 30). params: { url, status } */
+  | "web_search_error"
   /** `memory.file` with a wrong field (protocol 28, MEM-130). params: { field } (`file`, `content`, `revision`) */
   | "memory_file_invalid"
   /**
@@ -433,7 +451,29 @@ export type PermissionReasonCode =
   /** Запрос mode: a call of an MCP tool. params: { server, tool } (the pi name is the request's `tool`) */
   | "mcp_tool"
   /** Авто mode: an MCP tool its server does not mark read-only (`readOnlyHint`). params: { server, tool } */
-  | "mcp_not_read_only";
+  | "mcp_not_read_only"
+  /**
+   * Авто mode (protocol 30, WEB-135): `web_fetch` of a URL that is neither in this session's `web_search` results nor
+   * in the user's messages (the model made it up or took it from a page). params: { url }
+   */
+  | "web_url_unknown"
+  /**
+   * Dangerous (protocol 30): `web_fetch` of `localhost`, a loopback, private, link-local or other non-public address
+   * (the host's DNS answer counts). params: { url, host, address } (`address` "" for a name like `localhost`)
+   */
+  | "web_local_address"
+  /** Dangerous (protocol 30): `web_fetch` of a URL that is not http or https. params: { url, scheme } */
+  | "web_scheme"
+  /** Dangerous (protocol 30): `web_fetch` of a port other than 80 (http) or 443 (https). params: { url, port } */
+  | "web_port"
+  /**
+   * Protocol 30: the session's context holds web content (`web_fetch`, or `web_search` results), so a command, a file
+   * change, an MCP tool that is not read-only, a task or a memory write asks. params: { kind: "fetch", domain } or
+   * { kind: "search", query }. Protocol 31 (WEB-137): it stays while the content is in the context (until a compaction
+   * removes it), and a message from another session with web data in its context brings it; then params also have
+   * `via` (`chip` or `parent`), `viaId` and `viaTitle`: that session, which read it.
+   */
+  | "web_tainted";
 
 export interface PermissionReason {
   code: PermissionReasonCode;
@@ -588,6 +628,10 @@ export interface ChipProposal {
   at: number;
   /** With `started` or `dismissed`: when the user decided. */
   decidedAt?: number;
+  /**
+   * Protocol 31 (WEB-137): the session's web data when it proposed the chip; the chip starts with it in its context.
+   */
+  web?: WebTaintSource[];
   /** With `started`: the chip's id. */
   chipId?: string;
 }
@@ -783,6 +827,12 @@ export interface SessionMeta {
    */
   parentNote?: { text: string; at: number };
   /**
+   * Web data in the session's context (protocol 31, WEB-137, SPEC 6.9 layer 3): what was read, oldest first, at most
+   * `MAX_WEB_TAINT`. While it is set, risky calls ask (`web_tainted`). Saved with the session; it goes when a
+   * compaction leaves no web result and no message marked `ChatMessage.web` in the context. Absent: clean.
+   */
+  webTaint?: WebTaintSource[];
+  /**
    * The chapters of the session (PANEL-092), oldest first: stages of the agent's work the model marked with
    * `chapter`. Saved with the session; every new one comes in a `session` event. Absent: none yet, or a daemon
    * before protocol 10.
@@ -932,6 +982,52 @@ export interface MemorySettings {
    * the search is by words alone.
    */
   embeddings: { connectionId: string; modelId: string } | null;
+}
+
+/**
+ * Web settings (`web` in `config.json`, protocol 30, WEB-135): `web_search` and `web_fetch` are in every session when
+ * `enabled` and `searxngUrl` is set.
+ */
+export interface WebSettings {
+  enabled: boolean;
+  /** The user's SearXNG (`http(s)://host[:port][/path]`), searched by `<url>/search?q=...&format=json`. null: none. */
+  searxngUrl: string | null;
+}
+
+/** One result of a `web_search` (protocol 30). Title and snippet come from the web: data, cleaned and cut. */
+export interface WebSearchHit {
+  title: string;
+  url: string;
+  /** The URL's host, lowercase. */
+  domain: string;
+  /** A short excerpt (at most 300 characters); "" when none. */
+  snippet: string;
+}
+
+/** A `web_search` result (`ChatMessage.webSearch`, protocol 30): the query and the results in their order. */
+export interface WebSearchResult {
+  query: string;
+  results: WebSearchHit[];
+}
+
+/** A `web_fetch` result (`ChatMessage.webFetch`, protocol 30). */
+export interface WebFetchResult {
+  /** The URL the model asked for. */
+  url: string;
+  /** The URL after redirects. */
+  finalUrl: string;
+  /** `finalUrl`'s host, lowercase. */
+  domain: string;
+  /** The page's title ("" when none). */
+  title: string;
+  /** The response's `Content-Type` without parameters. */
+  contentType: string;
+  /** Bytes of the response body read. */
+  bytes: number;
+  /** Characters of the cleaned text the model got. */
+  chars: number;
+  /** The text was cut at `maxChars`, or the body at the size limit. */
+  truncated: boolean;
 }
 
 /** The chat index as it is now (protocol 27, MEM-129). */
@@ -1571,13 +1667,31 @@ export interface MessageSource {
   title: string;
 }
 
+/**
+ * A web read whose text is in a session's context (protocol 31, WEB-137): a page of `domain`, or results of a search
+ * for `query`. `via`: the other session that read it and sent a message with it (a chip's report, note or question,
+ * the parent's brief or `message_task`); absent: the session read it itself.
+ */
+export type WebTaintSource = ({ kind: "fetch"; domain: string } | { kind: "search"; query: string }) & { via?: MessageSource };
+
+/** Most entries of `SessionMeta.webTaint` and `ChatMessage.web`. */
+export const MAX_WEB_TAINT = 20;
+
 /** A transcript entry as the GUI sees it (simplified pi message). */
 export type ChatMessage =
   /**
    * `origin` is set when the daemon wrote the message on someone else's behalf (see `MessageOrigin`);
    * `source` when another session sent it (see `MessageSource`).
    */
-  | { role: "user"; text: string; timestamp: number; origin?: MessageOrigin; source?: MessageSource }
+  | {
+      role: "user";
+      text: string;
+      timestamp: number;
+      origin?: MessageOrigin;
+      source?: MessageSource;
+      /** A message from another session (`source`) that had web data in its context (protocol 31, WEB-137): what. */
+      web?: WebTaintSource[];
+    }
   | {
       role: "assistant";
       text: string;
@@ -1637,6 +1751,10 @@ export type ChatMessage =
       chatHits?: ChatHit[];
       /** A `chat_read` result (protocol 27, MEM-129): the chat it read; absent when the call failed. */
       chatRead?: { chatId: string; title: string };
+      /** A `web_search` result (protocol 30, WEB-135): the query and its results; absent when the call failed. */
+      webSearch?: WebSearchResult;
+      /** A `web_fetch` result (protocol 30, WEB-135): what was read; absent when the call failed. */
+      webFetch?: WebFetchResult;
     }
   /**
    * A compaction of the context (M6), where it happened: the GUI draws the bar here. `timestamp` is its end.
@@ -2130,6 +2248,13 @@ export type ClientMessage =
   /** Looks for model servers on `127.0.0.1` again ("find again"). Answered by `discovery` with this `reqId`. */
   | { t: "discovery.scan"; reqId: string }
   /**
+   * The model menu or the new session form opened (CONN-134): the daemon looks at once whether a server on a
+   * known port (or of a local connection) that did not answer answers now, or one that answered went away, as
+   * it does every 12 s while a client is connected. No answer: `discovery` and `connectionModels` follow when
+   * something changed.
+   */
+  | { t: "servers.recheck" }
+  /**
    * Loads a model on an LM Studio connection (`POST /api/v1/models/load`), with `contextLength` when given
    * (the GUI sends the model profile's `contextWindow` when it sets one, POLISH-066), else the server's default.
    * May take minutes. Answered by `modelLoaded`; every client gets `connectionModels` with the change.
@@ -2276,6 +2401,16 @@ export type ClientMessage =
    * `memory_file_too_long`, `memory_file_failed`, `memory_unavailable`.
    */
   | { t: "memory.file"; reqId: string; file: MemoryFileName; content?: string; revision?: string }
+  /**
+   * Reads the web settings, or with `changes` changes them (protocol 30, WEB-135); sessions get the tools (or lose them)
+   * from their next turn. Answered by `webSettings`. Errors: `web_settings_invalid`, `config_write_failed`.
+   */
+  | { t: "web.settings"; reqId: string; changes?: Partial<WebSettings> }
+  /**
+   * Checks a SearXNG address with one search (protocol 30): `url` when given (before saving it), else the one in the
+   * settings. Answered by `webTest`.
+   */
+  | { t: "web.test"; reqId: string; url?: string }
   /** Whether an OpenRouter key (for `jev` compactions) is stored. Answered by `openRouterKey`. The value never leaves the daemon. */
   | { t: "openrouter.key"; reqId: string }
   /**
@@ -2321,6 +2456,8 @@ export type ServerMessage =
       memorySettings?: MemorySettings;
       /** Loads started on a pick that are under way or failed (CONN-120); absent from older daemons. */
       modelLoads?: ModelLoadState[];
+      /** Web settings (protocol 30, WEB-135); absent from older daemons. */
+      webSettings?: WebSettings;
     }
   /**
    * The connections: to every client when they change (`reqId` absent), and to the requester of
@@ -2568,6 +2705,13 @@ export type ServerMessage =
    * without the chat index.
    */
   | { t: "memorySettings"; reqId?: string; settings: MemorySettings; index?: MemoryIndexState }
+  /** The web settings (protocol 30, WEB-135): to every client when they change (`reqId` absent), and to the requester of `web.settings`. */
+  | { t: "webSettings"; reqId?: string; settings: WebSettings }
+  /**
+   * Answer to `web.test` (protocol 30): `ok` with the number of results, else `error` (`web_search_not_configured`,
+   * `web_settings_invalid`, `web_search_unreachable`, `web_search_no_json`, `web_search_error`).
+   */
+  | { t: "webTest"; reqId: string; ok: boolean; results?: number; error?: UserError }
   /** Answer to `memory.file` (protocol 28, MEM-130). */
   | { t: "memoryFile"; reqId: string; memory: MemoryFileState }
   /** Whether an OpenRouter key is stored: to every client when it changes (`reqId` absent), and to the requester. Never the value. */

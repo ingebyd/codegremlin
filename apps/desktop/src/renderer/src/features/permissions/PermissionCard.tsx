@@ -10,7 +10,7 @@ import { useTranslation } from "react-i18next";
 import type { PermissionDecision, PermissionRequest } from "@code-gremlin/client";
 import { Button, Icon } from "@/ui";
 import { ToolName } from "@/features/transcript/ToolCallRow";
-import { alwaysText, consequenceText, reasonMcp, reasonsText, requestSubject } from "./text";
+import { alwaysText, consequenceText, reasonMcp, reasonsText, requestSubject, webReasonLines } from "./text";
 import s from "./PermissionCard.module.css";
 
 export interface PermissionCardProps {
@@ -107,6 +107,7 @@ function RequestRow({ request, onReply, busy }: PermissionCardProps) {
       <Button variant="soft" size="compact" hint={<span className={hidden ? s.hintOff : undefined}>↵</span>} disabled={busy} onClick={() => onReply?.("once")}>
         {t("permission.allow")}
       </Button>
+      <WebWhy lines={webReasonLines(t, request)} />
       {more && expanded && <Details full={multiLine || cut ? subject.full : null} details={details} />}
     </div>
   );
@@ -132,6 +133,7 @@ function DangerCard({ request, onReply, busy }: PermissionCardProps) {
       </div>
       {subject.details.length > 0 && <Details full={null} details={subject.details} boxed />}
       {consequence && <div className={s.body}>{consequence}</div>}
+      <WebWhy lines={webReasonLines(t, request)} danger />
       <div className={s.actions}>
         <Button variant="inverse" size="sm" disabled={busy} onClick={() => onReply?.("deny")}>
           {t("permission.deny")}
@@ -140,6 +142,18 @@ function DangerCard({ request, onReply, busy }: PermissionCardProps) {
           {t("permission.allowOnce")}
         </Button>
       </div>
+    </div>
+  );
+}
+
+/** Why the call asks because of the web (WEB-136): a line per reason under the row, or in the dangerous card's body. */
+function WebWhy({ lines, danger }: { lines: readonly string[]; danger?: boolean }) {
+  if (lines.length === 0) return null;
+  return (
+    <div className={danger ? s.body : s.why} data-permission-why="">
+      {lines.map((l) => (
+        <div key={l}>{l}</div>
+      ))}
     </div>
   );
 }

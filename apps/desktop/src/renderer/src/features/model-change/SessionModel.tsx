@@ -43,6 +43,10 @@ export function useSessionModel(sessionId: string): { button: React.ReactNode; m
     if (!canChange) setOpen(false);
   }, [canChange]);
   useEffect(() => setOpen(false), [sessionId]);
+  // A model server switched on since the last look shows at once (CONN-134).
+  useEffect(() => {
+    if (open) client.recheckServers();
+  }, [client, open]);
 
   // «Сменить модель» of the model server block (GUI-015): a request made while this session is open.
   const request = useModelChange((x) => x.openRequests.get(sessionId) ?? 0);

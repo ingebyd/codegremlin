@@ -1,0 +1,99 @@
+/* The web tools in the transcript (WEB-136, no design): quiet lines in text-3 like the memory's (MEM-130), the
+   results one line each. Tokens only: both themes. */
+
+.web {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.headText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chevronSpace {
+  flex: none;
+  width: 14px;
+}
+
+button.head,
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.head,
+button.link {
+  cursor: pointer;
+}
+button.head:hover,
+button.link:hover {
+  color: var(--text-2);
+}
+button.head:focus-visible,
+.link:focus-visible {
+  outline: var(--focus-ring);
+}
+
+.hits {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0 0 0 40px;
+  list-style: none;
+}
+.hit {
+  min-width: 0;
+}
+.link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.verb {
+  flex: none;
+}
+.domain {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.size {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.cut {
+  flex: none;
+  color: var(--st-waiting);
+}

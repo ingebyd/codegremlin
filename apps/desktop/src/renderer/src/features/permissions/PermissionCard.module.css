@@ -203,3 +203,16 @@
   color: var(--st-error);
   --stroke-c: var(--perm-danger-stroke);
 }
+
+/* Why a call asks because of the web (WEB-136, not in design.pen): under the row, like the opened command. */
+.why {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex-basis: 100%;
+  margin: 0 6px 2px 17px;
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: 1.45;
+}

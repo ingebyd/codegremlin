@@ -14,6 +14,7 @@ import { ConnectedProfiles } from "./profiles/connected";
 import { ConnectedMcp } from "./mcp/connected";
 import { ConnectedCompaction } from "./compaction/connected";
 import { ConnectedMemory } from "./memory/connected";
+import { ConnectedWeb } from "./web/connected";
 import { ConnectedConnectors } from "./connectors/connected";
 import { SettingsCard } from "./SettingsCard";
 import { SettingsSidebar } from "./SettingsSidebar";
@@ -68,6 +69,8 @@ export function ConnectedSettings() {
         <ConnectedCompaction />
       ) : section === "memory" ? (
         <ConnectedMemory />
+      ) : section === "web" ? (
+        <ConnectedWeb />
       ) : (
         <NotificationsSection />
       )}

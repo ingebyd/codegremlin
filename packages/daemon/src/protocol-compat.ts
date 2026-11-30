@@ -262,3 +262,25 @@ export const MEMORY_FILE_PROTOCOL = 28;
 export function supportsMemoryFiles(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= MEMORY_FILE_PROTOCOL;
 }
+
+/** First protocol with the web tools and their settings (`web.settings`, `web.test`, WEB-135). */
+export const WEB_PROTOCOL = 30;
+
+/**
+ * Whether a daemon of this protocol version has the web settings (WEB-135). An older one answers `web.settings` and
+ * `web.test` with `unknown_message_type`: the client does not send them.
+ */
+export function supportsWeb(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= WEB_PROTOCOL;
+}
+
+/** The protocol version from which the daemon re-checks the model servers when the menu opens (`servers.recheck`, CONN-134). */
+export const SERVER_RECHECK_PROTOCOL = 29;
+
+/**
+ * Whether a daemon of this protocol version takes `servers.recheck` (CONN-134). An older one would answer
+ * `unknown_message_type`: the client does not send it.
+ */
+export function supportsServerRecheck(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= SERVER_RECHECK_PROTOCOL;
+}

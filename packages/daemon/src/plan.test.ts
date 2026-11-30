@@ -215,6 +215,13 @@ describe("update_plan", () => {
 describe("restart", () => {
   test("the plan is saved with the session and comes back after a restart, in the session and the transcript", async () => {
     const store = new SessionStore<SessionRecord>(join(root, "sessions"));
+    // The first record with a plan handed to the store, whatever overwrites it on disk later (POLISH-134).
+    let firstWithPlan: SessionRecord | undefined;
+    const save = store.save.bind(store);
+    store.save = (record) => {
+      if (record.plan && !firstWithPlan) firstWithPlan = structuredClone(record);
+      return save(record);
+    };
     const first = setup({ store });
     const gate = deferred();
     first.llm.reply({ toolCalls: [plan(FIRST)] }, { gate: gate.promise, text: ["never"] });
@@ -229,6 +236,9 @@ describe("restart", () => {
       }
     }, "saved with the plan");
     expect(saved.plan?.steps).toEqual(FIRST);
+    // The first save with the plan already has its result (POLISH-134): never a plan without its card.
+    const firstResult = firstWithPlan!.messages.find((m) => m.role === "toolResult" && m.toolCallId === firstWithPlan!.plan!.toolCallId);
+    expect(firstResult).toBeDefined();
 
     const second = setup({ store });
     await second.manager.restore();

@@ -14,6 +14,7 @@ import { ChipProposalItem } from "@/features/chip-proposal/ChipProposalCard";
 import { TurnSummaryBlock } from "@/features/turn-summary/TurnSummaryBlock";
 import { TurnChangesBlock } from "@/features/turn-changes/TurnChangesBlock";
 import { ChatFinds, MemoryNote } from "@/features/memory/MemoryParts";
+import { WebFetchNote, WebSearchFinds } from "@/features/web/WebParts";
 import type { TranscriptItem } from "./model";
 import type { ShownItem, StepGroupItem } from "./steps";
 import { StepGroup } from "./StepGroup";
@@ -293,6 +294,10 @@ const Item = memo(function Item({ item, startedAt, endedAt }: { item: Transcript
       return <MemoryNote memory={item.memory} />;
     case "chatFinds":
       return <ChatFinds {...(item.query ? { query: item.query } : {})} {...(item.hits ? { hits: item.hits } : {})} {...(item.read ? { read: item.read } : {})} />;
+    case "webSearch":
+      return <WebSearchFinds search={item.search} />;
+    case "webFetch":
+      return <WebFetchNote fetch={item.fetch} />;
     case "compaction":
       return <CompactionStrip info={item.info} />;
     case "modelChange":

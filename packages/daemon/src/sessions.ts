@@ -103,6 +103,7 @@ import type {
   FileDiff,
   MessageOrigin,
   MessageSource,
+  WebTaintSource,
   PermissionDecision,
   PermissionMode,
   PermissionOutcome,
@@ -130,6 +131,10 @@ import type {
   TurnChanges,
   ChangedFile,
   UserError,
+  PermissionReason,
+  WebFetchResult,
+  WebSearchResult,
+  WebSettings,
 } from "./protocol.ts";
 import { gremlinHome } from "./store.ts";
 import { isOutput, outputTokensOf, summarizeTurn, turnStatsOf, type RequestTiming } from "./turn-stats.ts";
@@ -152,6 +157,11 @@ import type { MemoryStore } from "./memory/store.ts";
 import type { ChatIndex, IndexedChat } from "./memory/chat-index.ts";
 import { CHAT_READ_TOOL, CHATS_SEARCH_TOOL, createChatReadTool, createChatsSearchTool } from "./tools/chats.ts";
 import { snapshotTree, turnChanges } from "./turn-changes.ts";
+import { type Dialer, type Exception, parseUrl, type Resolver } from "./web/net.ts";
+import { isKnownUrl, knownUrls } from "./web/provenance.ts";
+import { webOn } from "./web/settings.ts";
+import { createWebTools, WEB_FETCH_TOOL, WEB_SEARCH_TOOL, type WebToolsHost } from "./web/tools.ts";
+import { deriveTaint, forwardTaint, mergeTaint, restoreTaint, sameTaint, taintReason } from "./web/taint.ts";
 import { modelChangeMessage, modelRefOf, restoreModelChanges, sameModel, type ModelChangeRecord } from "./model-change.ts";
 import {
   COMMIT_MESSAGE_MAX_TOKENS,
@@ -209,6 +219,8 @@ export interface SessionRecord extends SessionMeta {
    * answering a later question. Absent: none.
    */
   parentOwes?: ParentOwed[];
+  /** A chip's web data when it wrote its latest result (`LiveSession.recapWeb`, WEB-137). Absent: none. */
+  recapWeb?: WebTaintSource[];
 }
 
 /**
@@ -230,6 +242,8 @@ export interface TaskNote {
   title: string;
   text: string;
   at: number;
+  /** The chip's web data when it wrote the note (WEB-137). */
+  web?: WebTaintSource[];
 }
 
 export interface SessionManagerOptions {
@@ -269,7 +283,7 @@ export interface SessionManagerOptions {
    * System prompt of a session, or a builder that gets the session's working folder, whether the
    * session is a chip (chips have no chip tools) and its model's edit mode (`write`: no `edit` tool).
    */
-  systemPrompt?: string | ((ctx: { cwd: string; isChip: boolean; editMode: EditMode; codeMode?: boolean; scratch?: boolean; chat?: boolean; memory?: string; search?: boolean }) => string);
+  systemPrompt?: string | ((ctx: { cwd: string; isChip: boolean; editMode: EditMode; codeMode?: boolean; scratch?: boolean; chat?: boolean; memory?: string; search?: boolean; web?: boolean }) => string);
   /**
    * The agent's memory (MEM-128): every session gets `memory_read` and `memory_write`, its system prompt the memory
    * digest (taken again at the start of each turn), and a project session's folder its line in `projects.md`.
@@ -282,6 +296,12 @@ export interface SessionManagerOptions {
    * Owned by the caller (closed by it). Absent: no search.
    */
   chatIndex?: ChatIndex;
+  /**
+   * The web tools (WEB-135): every session (chats and chips too) gets `web_search` and `web_fetch` while `settings`
+   * says they are on, from the turn after a change. Tests also make up DNS answers and where hosts really are.
+   * Absent: no web tools.
+   */
+  web?: { settings: () => WebSettings; resolve?: Resolver; dial?: Dialer; fetchTimeoutMs?: number; searchTimeoutMs?: number };
   /** Root sessions get `start_task`, `message_task`, `list_tasks` (SPEC 5.2). Default true. */
   taskTools?: boolean;
   /** Root sessions get `ask_user` (CHAT-097). Default true. */
@@ -351,6 +371,8 @@ export interface SessionManagerOptions {
 export interface CreateSessionInput {
   cwd: string;
   prompt: string;
+  /** A chip's brief written earlier (a proposal, WEB-137): the parent's web data then, besides its web data now. */
+  briefWeb?: WebTaintSource[];
   model?: string;
   /** Work right in `cwd` on its current branch instead of a new worktree. */
   inPlace?: boolean;
@@ -420,6 +442,24 @@ interface LiveSession {
   run?: RunSettings;
   /** Every tool of the session; the agent gets them less `edit` in the `write` edit mode. */
   tools: AgentTool<any>[];
+  /** `web_search` and `web_fetch` (WEB-135); the agent has them while `webOn`. */
+  webTools: AgentTool<any>[];
+  /** The web tools are on for the current turn (taken at each new turn's start). */
+  webOn: boolean;
+  /** The web settings as of the current turn's start: its tools search and read by these. */
+  webSettings: WebSettings;
+  /**
+   * `web_fetch` calls of this turn the user let through on a card about their target (layer 5): the call, the origin
+   * on the card and what the card said (a local address, another port). Used up by the call's run.
+   */
+  webApproved: { toolCallId: string; origin: string; local: boolean; port: boolean }[];
+  /**
+   * URLs the user let a `web_fetch` call read on a card, by URL, with that call's id: its host may now be resolved and
+   * the call runs (layer 4). Used up when the call runs; another call of the same URL is asked about again.
+   */
+  webConsented: Map<string, string>;
+  /** URLs this session's `web_search` calls found (layer 4). */
+  webFound: Set<string>;
   /** Edit mode of the agent's tools and system prompt now. */
   editMode: EditMode;
   /** The MCP tools of the current turn (`mcpTools`) and the folder their servers run in. */
@@ -488,7 +528,7 @@ interface LiveSession {
    * Reports of its chips deleted by this session's own delete (the cascade): sent if that delete fails
    * and the session stays, dropped with it otherwise.
    */
-  heldChipReports: TaskReportOrigin[];
+  heldChipReports: { origin: TaskReportOrigin; web?: WebTaintSource[] }[];
   /** Set by `abort` for the current run, cleared when a new run starts. */
   abortRequested: boolean;
   /** Who asked for the stop of the current run and when (with `abortRequested`); cleared when a run starts. */
@@ -532,6 +572,11 @@ interface LiveSession {
    * `why`) makes that message an error instead, and a later question keeps waiting.
    */
   parentOwes?: ParentOwed[];
+  /**
+   * A chip's web data as of its latest report (WEB-137): its `recap` goes to the parent again (the report of its
+   * delete, `list_tasks`) with these, though a compaction of the chip may have cleaned it since.
+   */
+  recapWeb?: WebTaintSource[];
   /** `notify_parent` calls of the chip's current turn (TALK-122): at most `MAX_PARENT_NOTES`. */
   parentNotes?: number;
   /** Its chips' notes it has not read yet (`SessionRecord.taskNotes`, TALK-122), oldest first. */
@@ -645,7 +690,7 @@ const TITLE_MAX_CHARS = 60;
  * A pi user message with the daemon's `origin` mark and, for a message from another session, its `source`
  * (TALK-120); both kept in the transcript, ignored by providers. The model reads the source in the text.
  */
-type MarkedUserMessage = Extract<AgentMessage, { role: "user" }> & { origin?: MessageOrigin; source?: MessageSource };
+type MarkedUserMessage = Extract<AgentMessage, { role: "user" }> & { origin?: MessageOrigin; source?: MessageSource; web?: WebTaintSource[] };
 
 /** A pi reply with the daemon's mark of who stopped it (kept in the transcript, ignored by providers). */
 /**
@@ -725,7 +770,7 @@ const ABORTED_TEXT = "Aborted: the session was stopped";
 /** The message `resume` adds: pi continues only from a user message or a tool result. */
 const RESUME_TEXT = "Continue the task from where you stopped.";
 
-export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHost, ParentNoteHost, ChapterHost, PlanHost, ChipProposalHost {
+export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHost, ParentNoteHost, ChapterHost, PlanHost, ChipProposalHost, WebToolsHost {
   private readonly sessions = new Map<string, LiveSession>();
   /** Chip proposals being started (`<session id>:<proposal id>`, CHAT-099): a second reply meanwhile is refused. */
   private readonly startingProposals = new Set<string>();
@@ -1018,7 +1063,10 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     const s = this.attach(meta, []);
     onCreated?.(id);
     this.emit({ t: "session", session: { ...meta } });
-    if (parent) this.enqueuePrompt(s, prompt, { kind: "parent", parentId: parent.meta.id }, false, parentSource(parent.meta));
+    if (parent) {
+      const source = parentSource(parent.meta);
+      this.enqueuePrompt(s, prompt, { kind: "parent", parentId: parent.meta.id }, false, source, forwardTaint(mergeTaint(input.briefWeb, parent.meta.webTaint ?? []), source));
+    }
     else this.enqueuePrompt(s, prompt);
     return { ...s.meta };
   }
@@ -1194,7 +1242,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     // Checked on what the user gave, before any markup (a quote of non-breaking spaces is nothing to do).
     if (!quote.trim() && !text.trim()) throw new DaemonError("prompt_required");
     const brief = chipBrief(quote, text);
-    return this.launchChip(parent, brief, () => this.chipTitle(parent, brief, quote, text), onCreated);
+    // The parent's web data as the quote is taken (codex round 2): a compaction while the title is made keeps it.
+    return this.launchChip(parent, brief, () => this.chipTitle(parent, brief, quote, text), onCreated, parent.meta.webTaint?.map((x) => ({ ...x })));
   }
 
   /** The root session with a folder that a chip the user starts goes under (POLISH-080); throws the codes of `startChip`. */
@@ -1211,7 +1260,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
    * Starts a chip the user asked for (POLISH-080 by hand, CHAT-099 from a proposal) under `parent`: the worktree
    * check, the 4-chip limit (`chip_limit`), the repository check, then `title()` and `create`.
    */
-  private async launchChip(parent: LiveSession, brief: string, title: () => Promise<string>, onCreated?: (id: string) => void): Promise<SessionMeta> {
+  private async launchChip(parent: LiveSession, brief: string, title: () => Promise<string>, onCreated?: (id: string) => void, briefWeb?: WebTaintSource[]): Promise<SessionMeta> {
     const id = parent.meta.id;
     this.assertWorktree(parent);
     const active = this.activeTasks(id);
@@ -1223,7 +1272,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       // (its tokens may cost). `create` inspects the repository again for the worktree.
       await inspectRepo(parent.meta.cwd);
       const name = await title();
-      return await this.create({ cwd: parent.meta.cwd, prompt: brief, parentId: id, title: name, ...this.chipModelOf(parent, null) }, onCreated);
+      return await this.create({ cwd: parent.meta.cwd, prompt: brief, parentId: id, title: name, ...this.chipModelOf(parent, null), ...(briefWeb ? { briefWeb } : {}) }, onCreated);
     } finally {
       release();
     }
@@ -1235,6 +1284,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   proposeChip(sessionId: string, toolCallId: string, title: string, brief: string): ChipProposal {
     const s = this.require(sessionId);
     const proposal: ChipProposal = { id: randomUUID(), toolCallId, title, brief, status: "pending", at: Date.now() };
+    // The brief was written with the session's web data in its context (WEB-137): the chip gets it at the start.
+    if (s.meta.webTaint) proposal.web = s.meta.webTaint.map((x) => ({ ...x }));
     if (s.deleted) return proposal;
     s.meta.chipProposals = [...(s.meta.chipProposals ?? []), proposal];
     this.touch(s);
@@ -1266,7 +1317,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     this.startingProposals.add(key);
     try {
       const title = proposal.title;
-      const chip = await this.launchChip(parent, proposal.brief, async () => title, onCreated);
+      const chip = await this.launchChip(parent, proposal.brief, async () => title, onCreated, proposal.web);
       await this.decideProposal(parent, proposal.id, { status: "started", chipId: chip.id });
       return { ...(this.proposalOf(parent, proposal.id) ?? { ...proposal, status: "started", chipId: chip.id }) };
     } finally {
@@ -1445,8 +1496,27 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     const steered = this.running.has(chip.meta.id) && !chip.abortRequested;
     const parent = this.sessions.get(parentId);
     const source: MessageSource = parent ? parentSource(parent.meta) : { kind: "parent", sessionId: parentId, title: "" };
-    this.enqueuePrompt(chip, body, { kind: "parent", parentId }, true, source);
+    this.enqueuePrompt(chip, body, { kind: "parent", parentId }, true, source, parent ? this.outgoingTaint(parent, source) : undefined);
     return { task: { ...chip.meta }, steered };
+  }
+
+  /**
+   * `list_tasks` showed session `parentId` the results of chips `ids` (WEB-137): the web data those results were
+   * written with comes into its context. Returns it (for the result's details), none when there is none.
+   */
+  tasksListed(parentId: string, ids: readonly string[]): WebTaintSource[] | undefined {
+    const parent = this.sessions.get(parentId);
+    if (!parent) return undefined;
+    let web: WebTaintSource[] | undefined;
+    for (const id of ids) {
+      const chip = this.sessions.get(id);
+      if (!chip || chip.meta.parentId !== parentId || !chip.meta.recap) continue;
+      // As of its last report, and its context now (a result written since, not reported yet: codex round 2).
+      const more = forwardTaint(mergeTaint(chip.recapWeb, chip.meta.webTaint ?? []), { kind: "chip", sessionId: id, title: chip.meta.title });
+      if (more) web = mergeTaint(web, more);
+    }
+    this.addTaint(parent, web);
+    return web;
   }
 
   /** `list_tasks`: the chips of session `parentId`, oldest first. */
@@ -1618,7 +1688,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     } catch (err) {
       s.deleting = false;
       // Chips the cascade deleted before it failed: their last results stay in this session's history.
-      for (const report of s.heldChipReports.splice(0)) this.reportToParentOf(s, report);
+      for (const report of s.heldChipReports.splice(0)) this.reportToParentOf(s, report.origin, report.web);
       // The chip stays: its parent hears how the run this delete stopped ended.
       const held = s.heldReport;
       s.heldReport = undefined;
@@ -1679,7 +1749,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         console.warn(`[sessions] skipping saved session ${record.id}: not a session record`);
         continue;
       }
-      const { messages, compactions, discardedUsage, truncations, modelChanges, taskNotes, parentOwes, ...saved } = record;
+      const { messages, compactions, discardedUsage, truncations, modelChanges, taskNotes, parentOwes, recapWeb, ...saved } = record;
       const meta: SessionMeta = { ...saved };
       // A change that waited for the turn the daemon died with (POLISH-085): applied below, if it is one.
       const pendingModel = modelRefOf(meta.pendingModel);
@@ -1783,6 +1853,13 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         );
         // Its chips' notes it has not read yet (TALK-122) wait for its next turn again.
         s.taskNotes = restoreTaskNotes(taskNotes);
+        // The web data of its context (WEB-137): as saved, and what its transcript holds (a read whose save the daemon
+        // died before); the saved order last, so the latest read still names the card.
+        const taint = mergeTaint(deriveTaint(modelView(s.agent.state.messages, latestView(s.compactions))), restoreTaint(meta.webTaint) ?? []);
+        if (taint) s.meta.webTaint = taint;
+        else delete s.meta.webTaint;
+        const recapTaint = restoreTaint(recapWeb);
+        if (recapTaint) s.recapWeb = recapTaint;
         // Its questions the parent still owes an answer to (TALK-121) are closed: the wait died with the daemon,
         // and the parent's late answer is not delivered (TALK-123).
         const owes = restoreParentOwes(parentOwes);
@@ -2194,7 +2271,10 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         if (!now || now.scope !== ref.scope || (ref.revision !== undefined && now.revision !== ref.revision)) {
           throw new DaemonError("mcp_server_changed", { name: ref.server, tool: ref.tool });
         }
-        if (s.permission !== pending) throw new DaemonError("permission_request_gone", { id, requestId: String(requestId) });
+        // A card replaced meanwhile (web data came in, WEB-137): this answer was to the old one.
+        if (s.permission !== pending || pending.request.id !== requestId || !pending.request.alwaysRules) {
+          throw new DaemonError("permission_request_gone", { id, requestId: String(requestId) });
+        }
       }
       // Settled before the rule exists: the recheck the new rule starts must not answer it as `rule`.
       pending.settle("always");
@@ -2294,7 +2374,12 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
 
   // ---- plan (CHAT-098, DESIGN-SPEC 5.5 element 01) ----
 
-  /** `update_plan` of session `sessionId`: the plan is replaced whole, saved with the session and broadcast. */
+  /**
+   * `update_plan` of session `sessionId`: the plan is replaced whole and broadcast. It is saved with
+   * its tool result (the checkpoint after each tool result, POLISH-134), not here: a save here would
+   * put on disk a plan whose result is not yet in the transcript, and a restart at that moment
+   * brings the plan back without its card.
+   */
   setPlan(sessionId: string, toolCallId: string, steps: PlanStep[]): void {
     const s = this.require(sessionId);
     if (s.deleted) return;
@@ -2302,7 +2387,6 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     s.meta.plan = plan;
     this.emit({ t: "plan", id: s.meta.id, plan });
     this.touch(s);
-    void this.persist(s);
   }
 
   /** A new turn starts with a new message: the last turn's plan stays only in its transcript (CHAT-098). */
@@ -2350,7 +2434,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     }
     s.parentNotes = sent + 1;
     const at = Date.now();
-    parent.taskNotes.push({ taskId: s.meta.id, title: s.meta.title, text: note, at });
+    const web = this.outgoingTaint(s, { kind: "chip", sessionId: s.meta.id, title: s.meta.title });
+    parent.taskNotes.push({ taskId: s.meta.id, title: s.meta.title, text: note, at, ...(web ? { web } : {}) });
     s.meta.parentNote = { text: note, at };
     this.touch(s, s.meta.updatedAt);
     void this.persist(parent);
@@ -2365,7 +2450,13 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     return notes.map((n) => {
       const origin: MessageOrigin = { kind: "taskNote", taskId: n.taskId, title: n.title, text: n.text };
       const source: MessageSource = { kind: "chip", sessionId: n.taskId, title: n.title };
-      return { role: "user", content: withSourceMarker(source, taskNoteText(n.text)), timestamp: n.at, origin, source };
+      const msg: MarkedUserMessage = { role: "user", content: withSourceMarker(source, taskNoteText(n.text)), timestamp: n.at, origin, source };
+      // A note of a chip with web data in its context (WEB-137) brings it along.
+      if (n.web) {
+        msg.web = n.web;
+        this.addTaint(s, n.web);
+      }
+      return msg;
     });
   }
 
@@ -2407,7 +2498,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       question: request.question,
       options: [...request.options],
     };
-    this.enqueuePrompt(parent, taskQuestionText(origin, s.meta.id), origin, false, { kind: "chip", sessionId: s.meta.id, title: s.meta.title });
+    const from: MessageSource = { kind: "chip", sessionId: s.meta.id, title: s.meta.title };
+    this.enqueuePrompt(parent, taskQuestionText(origin, s.meta.id), origin, false, from, this.outgoingTaint(s, from));
     return waiting.then(
       (r) => r,
       (err: unknown) => {
@@ -2777,7 +2869,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     }
     if (s.meta.permissionMode === "bypass") return undefined;
     const tool = ctx.toolCall.name;
-    const call = await this.callContext(s, tool, ctx.args);
+    const call = await this.callContext(s, tool, ctx.args, ctx.toolCall.id, signal);
     const decision = await this.decideCurrent(s, call);
     if (decision === null || decision.allow) return undefined;
     if (signal?.aborted || s.abortRequested || s.deleted || this.closed) return { block: true, reason: ABORTED_TEXT };
@@ -2812,6 +2904,9 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
             resolve(result);
             return;
           }
+          // A `web_fetch` the user let through (WEB-135): its URL may be resolved now, and with a card about its target
+          // (layer 5) that target may be reached by this call.
+          if ((outcome === "once" || outcome === "always") && tool === WEB_FETCH_TOOL && !s.mcp?.calls.has(tool)) this.recordWebApproval(s, pending.request);
           // The turn goes on with the model: it waits for a run slot of its connection again.
           const approved = pending.request;
           void this.reacquireSlot(s, signal, parentToolCallId !== undefined)
@@ -2829,7 +2924,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
               // The wait for the slot can be long: the rules, the mode or the call's target (a symlink
               // swapped meanwhile) may have changed. A call that now needs another card than the one the
               // user answered (or, let through by a rule or mode, any card at all) is asked again.
-              const again = await this.decideCurrent(s, await this.callContext(s, tool, ctx.args));
+              const again = await this.decideCurrent(s, await this.callContext(s, tool, ctx.args, ctx.toolCall.id, signal));
               if (again === null || again.allow) return result;
               if (outcome === "once" || outcome === "always") {
                 const next = makeRequest(approved.toolCallId, tool, ctx.args, approved.project, again, approved.mcp, parentToolCallId);
@@ -2907,8 +3002,12 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       const mode = s.meta.permissionMode;
       if (mode === "bypass") return null;
       const revision = this.permissions.revision;
+      // The web data in the context as of now (WEB-137, codex round 2): a chip's report may come in meanwhile.
+      const taint = s.meta.webTaint;
+      if (taint?.length) call.taint = taintReason(taint);
+      else delete call.taint;
       const decision = await decide({ ...call, mode }, this.permissions);
-      if (mode === s.meta.permissionMode && revision === this.permissions.revision) {
+      if (mode === s.meta.permissionMode && revision === this.permissions.revision && taint === s.meta.webTaint) {
         call.mode = mode;
         return decision;
       }
@@ -2939,11 +3038,23 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     }
   }
 
-  private async callContext(s: LiveSession, tool: string, args: unknown): Promise<CallContext> {
+  private async callContext(s: LiveSession, tool: string, args: unknown, toolCallId?: string, signal?: AbortSignal): Promise<CallContext> {
     const { cwd, worktree, permissionMode } = s.meta;
     const call: CallContext = { mode: permissionMode, tool, args, cwd, scope: worktree ?? cwd, project: await this.projectOf(s) };
     const m = s.mcp?.calls.get(tool);
     if (m) call.mcp = { server: m.server, scope: m.scope, tool: m.tool, readOnly: m.readOnly };
+    // Web data in the context (WEB-135 layer 3, WEB-137): its risky calls ask, naming the latest read.
+    if (s.meta.webTaint?.length) call.taint = taintReason(s.meta.webTaint);
+    if (tool === WEB_FETCH_TOOL && !m) {
+      // The URLs of the user's messages and of this session's searches (WEB-135, layer 4), as the transcript has them now.
+      const known = () => [...s.webFound, ...knownUrls(s.agent.state.messages)];
+      call.web = {
+        known: (url) => isKnownUrl(url, known()),
+        consented: (url) => toolCallId !== undefined && s.webConsented.get(url.href) === toolCallId,
+        ...(this.opts.web?.resolve ? { resolve: this.opts.web.resolve } : {}),
+        ...(signal ? { signal } : {}),
+      };
+    }
     return call;
   }
 
@@ -3166,6 +3277,12 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   }
 
   /** Where the threshold of the automatic compaction comes from from now on (`compactionThreshold`). */
+  /** Where the web settings come from from now on (WEB-135); the network parts the manager got stay. */
+  setWebSettings(settings: () => WebSettings): void {
+    this.opts.web = { ...this.opts.web, settings };
+    this.webSettingsChanged();
+  }
+
   setCompactionThreshold(threshold: () => number): void {
     this.opts.compactionThreshold = threshold;
   }
@@ -3617,6 +3734,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       // Only the latest view is used: older records stay as history.
       for (const r of s.compactions) delete r.view;
       s.compactions.push(record);
+      // A compaction that removed the web results (and the marked messages) of the context cleans it (WEB-137).
+      this.retaint(s);
       if (result.usage) s.meta.usage = addUsage(s.meta.usage ?? zeroUsage(), usageOfCounts(result.usage));
       delete s.meta.compacting;
       this.measureContext(s);
@@ -3844,6 +3963,9 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       const host = { chatIndex, chatOf: (id: string) => this.chatOf(id) };
       tools.push(createChatsSearchTool(host, meta.id), createChatReadTool(host, meta.id));
     }
+    // Web (WEB-135): in every session, chats and chips included, while the settings say so.
+    const webTools = this.opts.web ? createWebTools(this, meta.id) : [];
+    const webOn = this.webToolsOn();
     const model = this.modelFactory(meta.model.modelId, meta.model.connectionId);
     // While records come back the other chats are not all there: `restore` takes a chat's digest at its end.
     const memory = this.restoring && meta.chat ? undefined : this.memoryDigest(meta, model.contextWindow);
@@ -3852,10 +3974,10 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       initialState: {
         systemPrompt:
           typeof prompt === "function"
-            ? prompt({ cwd: meta.cwd, isChip, editMode: "edit", ...placeOf(meta), ...(memory !== undefined ? { memory } : {}), ...(meta.chat && chatIndex ? { search: true } : {}) })
+            ? prompt({ cwd: meta.cwd, isChip, editMode: "edit", ...placeOf(meta), ...(memory !== undefined ? { memory } : {}), ...(meta.chat && chatIndex ? { search: true } : {}), ...(webOn ? { web: true } : {}) })
             : (prompt ?? ""),
         model,
-        tools,
+        tools: webOn ? [...tools, ...webTools] : tools,
         messages,
       },
       // The model profile's temperature, reply length and prompt cache as of the run's start (`prepareRun`).
@@ -3933,6 +4055,12 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       meta,
       agent,
       tools,
+      webTools,
+      webOn,
+      webSettings: this.webSettingsNow(),
+      webApproved: [],
+      webConsented: new Map(),
+      webFound: new Set(),
       scripts: new Map(),
       described: [],
       editMode: "edit",
@@ -4159,12 +4287,19 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
    * Queues a user message: a follow-up of a running session (or steering with `steer`: read after the
    * current tool calls), else a new run. `origin` marks a message the daemon wrote for someone else.
    */
-  private enqueuePrompt(s: LiveSession, text: string, origin?: MessageOrigin, steer = false, source?: MessageSource): void {
+  private enqueuePrompt(s: LiveSession, text: string, origin?: MessageOrigin, steer = false, source?: MessageSource, web?: WebTaintSource[]): void {
     const msg: MarkedUserMessage = { role: "user", content: source ? withSourceMarker(source, text) : text, timestamp: Date.now() };
     if (origin) msg.origin = origin;
     if (source) msg.source = source;
+    // From a session with web data in its context (WEB-137): this one has it too from now. Added after the chips'
+    // notes that go before it (codex round 2), so the latest read names the card.
+    if (source && web) msg.web = web;
+    const taintNow = () => {
+      if (source && web) this.addTaint(s, web);
+    };
     const running = this.running.has(s.meta.id);
     if (running && !s.abortRequested) {
+      taintNow();
       // Drained by the run loop below if the agent already stopped polling. Its chips' notes (TALK-122) stay for
       // its next turn: the agent reads queued messages one request each, so a note here would cost a request.
       if (steer) {
@@ -4189,6 +4324,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     // Its chips' notes (TALK-122) come with the message that starts its next turn, before it; not with «Продолжить»,
     // nor with a message a turn waiting for its server goes on with (`turnCarry`, TALK-123).
     s.pending.push(...(origin?.kind === "resume" || s.turnCarry ? [] : this.takeNotes(s)), msg);
+    taintNow();
     // A turn waiting for its server goes on with it: shown as waiting (POLISH-121).
     this.syncWaiting(s);
     // A new turn (not a «continue» of the stopped one) starts without a plan (CHAT-098).
@@ -4315,6 +4451,11 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     if (!carry) this.clearDescribed(s);
     s.loop.reset();
     s.loopStop = undefined;
+    // The web data in the context stays (WEB-137): only the user's card answers of the last turn go.
+    if (!carry) {
+      s.webApproved = [];
+      s.webConsented.clear();
+    }
     // A new turn of a chip asks its parent anew (TALK-121); a turn its server cut keeps its count.
     if (!carry) {
       s.parentQuestions = 0;
@@ -4371,6 +4512,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       if (prepared) {
         // A turn that goes on after an outage keeps the prompt it had (`carry`): only a new turn takes memory again.
         if (carry === undefined) this.refreshMemory(s);
+        // The web settings as of this turn (WEB-135): the tools come or go with a new turn only.
+        if (carry === undefined) this.refreshWeb(s);
         await s.agent.prompt(batch);
       }
       for (;;) {
@@ -4543,18 +4686,29 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   private reportToParent(chip: LiveSession, origin: TaskReportOrigin): void {
     const parentId = chip.meta.parentId;
     const parent = parentId ? this.sessions.get(parentId) : undefined;
-    if (parent) this.reportToParentOf(parent, origin);
+    // The chip's web data goes with its report (WEB-137): what it has now and what it had when it wrote the result
+    // (a deleted chip's last result is an older one).
+    const sources = origin.status === "deleted" ? mergeTaint(chip.recapWeb, chip.meta.webTaint ?? []) : chip.meta.webTaint;
+    if (origin.status !== "deleted") {
+      if (sources) chip.recapWeb = [...sources];
+      else delete chip.recapWeb;
+      void this.persist(chip);
+    }
+    if (parent) this.reportToParentOf(parent, origin, forwardTaint(sources, chipSource(origin)));
   }
 
-  private reportToParentOf(parent: LiveSession, origin: TaskReportOrigin): void {
+  private reportToParentOf(parent: LiveSession, origin: TaskReportOrigin, web?: WebTaintSource[]): void {
     if (parent.deleted) return;
     if (parent.deleting) {
       // Only a deleted chip reports here (other reports of a chip being deleted are held with the chip).
-      if (origin.status === "deleted") parent.heldChipReports.push(origin);
+      if (origin.status === "deleted") parent.heldChipReports.push({ origin, ...(web ? { web } : {}) });
       return;
     }
     const source = chipSource(origin);
     const msg: MarkedUserMessage = { role: "user", content: withSourceMarker(source, taskReportText(origin)), timestamp: Date.now(), origin, source };
+    if (web) msg.web = web;
+    // Every way below puts the report in the parent's context, or saves it for there (WEB-137).
+    if (web && !(parent.meta.isolation === "worktree" && !existsSync(parent.meta.cwd) && origin.status !== "deleted")) this.addTaint(parent, web);
     const queued = this.queue.includes(parent.meta.id);
     if (origin.status === "deleted" && !queued && this.running.has(parent.meta.id) && parent.abortRequested) {
       // A turn being stopped: the report joins its history when the run settles, without a new turn
@@ -4576,7 +4730,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     if (parent.meta.isolation === "worktree" && !existsSync(parent.meta.cwd)) {
       console.warn(`[sessions] chip ${origin.taskId} ended, but its parent's worktree ${parent.meta.cwd} is gone`);
       // The parent cannot run, but a deleted chip's last result still goes with the turn under way.
-      if (origin.status === "deleted") this.enqueuePrompt(parent, taskReportText(origin), origin, false, source);
+      if (origin.status === "deleted") this.enqueuePrompt(parent, taskReportText(origin), origin, false, source, web);
       return;
     }
     if (this.closed) {
@@ -4586,7 +4740,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       void this.persist(parent);
       return;
     }
-    this.enqueuePrompt(parent, taskReportText(origin), origin, false, source);
+    this.enqueuePrompt(parent, taskReportText(origin), origin, false, source, web);
   }
 
 
@@ -4835,7 +4989,9 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
    * session gets `script` to call them, and the system prompt its Code Mode section.
    */
   private applyTools(s: LiveSession): void {
-    const own = s.editMode === "write" ? s.tools.filter((t) => t.name !== "edit") : s.tools;
+    const base = s.editMode === "write" ? s.tools.filter((t) => t.name !== "edit") : s.tools;
+    // The web tools (WEB-135) are the session's own while on (the Code Mode sandbox exposes only the file tools).
+    const own = s.webOn ? [...base, ...s.webTools] : base;
     const code = s.mcp?.code;
     if (code) {
       const script = createScriptTool({
@@ -4860,6 +5016,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         ...placeOf(s.meta),
         ...(s.memory !== undefined ? { memory: s.memory } : {}),
         ...(s.meta.chat && this.opts.chatIndex ? { search: true } : {}),
+        ...(s.webOn ? { web: true } : {}),
       });
     }
     this.measureContext(s);
@@ -4927,6 +5084,122 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   /** The memory files, when the daemon has them (MEM-128; the settings read and edit them, MEM-130). */
   get memoryStore(): MemoryStore | undefined {
     return this.opts.memory;
+  }
+
+  /** Whether the web tools are on now (WEB-135). */
+  private webToolsOn(): boolean {
+    return webOn(this.webSettingsNow());
+  }
+
+  /** The web settings as they are now; off without web tools. */
+  private webSettingsNow(): WebSettings {
+    return this.opts.web?.settings() ?? { enabled: false, searxngUrl: null };
+  }
+
+  /** The web tools and the prompt's web part as the settings are now (WEB-135); a turn under way keeps its own. */
+  private refreshWeb(s: LiveSession): void {
+    if (s.deleted) return;
+    s.webSettings = this.webSettingsNow();
+    const on = webOn(s.webSettings);
+    if (on === s.webOn) return;
+    s.webOn = on;
+    this.applyTools(s);
+  }
+
+  /** The web settings changed (WEB-135): sessions between turns get the tools now, the others at their next turn. */
+  webSettingsChanged(): void {
+    for (const s of this.sessions.values()) if (!this.turnUnderWay(s)) this.refreshWeb(s);
+  }
+
+  // ---- WebToolsHost (WEB-135) ----
+
+  webSettings(sessionId: string): WebSettings {
+    return this.sessions.get(sessionId)?.webSettings ?? { enabled: false, searxngUrl: null };
+  }
+
+  get webNet(): WebToolsHost["webNet"] {
+    const w = this.opts.web;
+    if (!w) return undefined;
+    return {
+      ...(w.resolve ? { resolve: w.resolve } : {}),
+      ...(w.dial ? { dial: w.dial } : {}),
+      ...(w.fetchTimeoutMs !== undefined ? { fetchTimeoutMs: w.fetchTimeoutMs } : {}),
+      ...(w.searchTimeoutMs !== undefined ? { searchTimeoutMs: w.searchTimeoutMs } : {}),
+    };
+  }
+
+  /** A `web_fetch` card the user answered with yes (WEB-135). */
+  private recordWebApproval(s: LiveSession, request: PermissionRequest): void {
+    const url = parseUrl((request.args as { url?: unknown } | null | undefined)?.url);
+    if (!url) return;
+    url.hash = "";
+    s.webConsented.set(url.href, request.toolCallId);
+    if (!request.dangerous) return;
+    const codes = new Set(request.reasons.map((r) => r.code));
+    s.webApproved.push({ toolCallId: request.toolCallId, origin: url.origin, local: codes.has("web_local_address"), port: codes.has("web_port") });
+  }
+
+  webAllow(sessionId: string, toolCallId: string, url: URL): "all" | ((url: URL, what: Exception) => boolean) | undefined {
+    const s = this.sessions.get(sessionId);
+    if (!s) return undefined;
+    // The call runs now: its consent is used up (a later call of the URL is asked about again).
+    for (const [href, id] of s.webConsented) if (id === toolCallId) s.webConsented.delete(href);
+    if (s.meta.permissionMode === "bypass") return "all";
+    // The user saw this call's target on the card and let it through: that origin (not one a redirect picks), and only
+    // what the card named. Used up here: a later call with the same id (some servers repeat them) gets nothing.
+    const origin = url.origin;
+    const mine = s.webApproved.filter((a) => a.toolCallId === toolCallId && a.origin === origin);
+    if (mine.length === 0) return undefined;
+    s.webApproved = s.webApproved.filter((a) => !mine.includes(a));
+    const local = mine.some((a) => a.local);
+    const port = mine.some((a) => a.port);
+    return (u, what) => u.origin === origin && (what === "local" ? local : port);
+  }
+
+  webTaint(sessionId: string, source: WebTaintSource): void {
+    const s = this.sessions.get(sessionId);
+    if (s) this.addTaint(s, [source]);
+  }
+
+  /**
+   * Web data came into `s`'s context (WEB-137): its own read, or a message of another session that had some. Clients
+   * get the new list at once; it is saved with the session's next save (and found again in the transcript on restore).
+   */
+  private addTaint(s: LiveSession, sources: readonly WebTaintSource[] | undefined): void {
+    if (!sources || sources.length === 0 || s.deleted) return;
+    const next = mergeTaint(s.meta.webTaint, sources);
+    if (sameTaint(next, s.meta.webTaint)) return;
+    if (next) s.meta.webTaint = next;
+    else delete s.meta.webTaint;
+    this.emit({ t: "session", session: { ...s.meta } });
+    // A card already open was made without it (codex round 1): its call is checked with the taint from now, so its
+    // «Всегда» goes (an answer to the old card is `permission_request_gone`).
+    const pending = s.permission;
+    if (pending && next) {
+      pending.call.taint = taintReason(next);
+      void this.recheckPermissions((x) => x === s, "rule");
+    }
+  }
+
+  /**
+   * The web data of `s`'s context found anew (WEB-137), after a compaction: what its view and its waiting messages
+   * still hold. Nothing left: the session is clean again.
+   */
+  private retaint(s: LiveSession): void {
+    const view = modelView(s.agent.state.messages, latestView(s.compactions));
+    const next = deriveTaint([...view, ...s.pending, ...s.inAgentQueue, ...s.carried, ...(s.preparing ?? [])]);
+    if (next) s.meta.webTaint = next;
+    else delete s.meta.webTaint;
+  }
+
+  /** What a message from `s` to another session carries of its web data (WEB-137). */
+  private outgoingTaint(s: LiveSession, via: MessageSource): WebTaintSource[] | undefined {
+    return forwardTaint(s.meta.webTaint, via);
+  }
+
+  webSearched(sessionId: string, urls: string[]): void {
+    const s = this.sessions.get(sessionId);
+    if (s) for (const u of urls) s.webFound.add(u);
   }
 
   private refreshMemory(s: LiveSession): void {
@@ -5022,6 +5295,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     if (s.truncations.length > 0) record.truncations = s.truncations.map((r) => ({ ...r }));
     if (s.modelChanges.length > 0) record.modelChanges = s.modelChanges.map((r) => ({ ...r, from: { ...r.from }, to: { ...r.to } }));
     if (s.taskNotes.length > 0) record.taskNotes = s.taskNotes.map((n) => ({ ...n }));
+    if (s.recapWeb?.length) record.recapWeb = s.recapWeb.map((x) => ({ ...x }));
     if (s.parentOwes?.length) record.parentOwes = s.parentOwes.map(({ requestId, question, why }) => ({ requestId, question, ...(why ? { why } : {}) }));
     delete record.compacting;
     delete record.context;
@@ -5348,7 +5622,8 @@ export function taskNoteText(text: string): string {
 /** The waiting note a message of `takeNotes` was made of (TALK-122); none for another message. */
 function noteOf(m: AgentMessage): TaskNote[] {
   const o = (m as MarkedUserMessage).origin;
-  return o?.kind === "taskNote" ? [{ taskId: o.taskId, title: o.title, text: o.text, at: m.timestamp }] : [];
+  const web = (m as MarkedUserMessage).web;
+  return o?.kind === "taskNote" ? [{ taskId: o.taskId, title: o.title, text: o.text, at: m.timestamp, ...(web ? { web } : {}) }] : [];
 }
 
 /** A saved `SessionMeta.parentNote` the client can read (TALK-122). */
@@ -5379,7 +5654,8 @@ function restoreTaskNotes(v: unknown): TaskNote[] {
     if (typeof n !== "object" || n === null) return [];
     const x = n as Partial<TaskNote>;
     if (typeof x.taskId !== "string" || typeof x.title !== "string" || typeof x.text !== "string" || typeof x.at !== "number" || !Number.isFinite(x.at)) return [];
-    return [{ taskId: x.taskId, title: x.title, text: x.text, at: x.at }];
+    const web = restoreTaint(x.web);
+    return [{ taskId: x.taskId, title: x.title, text: x.text, at: x.at, ...(web ? { web } : {}) }];
   });
 }
 
@@ -5742,6 +6018,8 @@ export function toChatMessage(m: AgentMessage, llmUrl = ""): ChatMessage | null 
         // The client shows the source from the field: the text comes without the model's mark.
         const mark = `${sourceMarker(source)}\n`;
         if (msg.text.startsWith(mark)) msg.text = msg.text.slice(mark.length);
+        const web = restoreTaint((m as MarkedUserMessage).web);
+        if (web) msg.web = web;
       }
       return msg;
     }
@@ -5807,6 +6085,11 @@ export function toChatMessage(m: AgentMessage, llmUrl = ""): ChatMessage | null 
       if (hits) msg.chatHits = hits;
       const read = m.toolName === CHAT_READ_TOOL && !m.isError ? chatReadOf(m.details) : undefined;
       if (read) msg.chatRead = read;
+      // Web (WEB-135): the search's results and the page read, for the GUI's compact lines.
+      const webSearch = m.toolName === WEB_SEARCH_TOOL && !m.isError ? webSearchOf(m.details) : undefined;
+      if (webSearch) msg.webSearch = webSearch;
+      const webFetch = m.toolName === WEB_FETCH_TOOL && !m.isError ? webFetchOf(m.details) : undefined;
+      if (webFetch) msg.webFetch = webFetch;
       // An MCP tool's details name its server and tool (`McpToolDetails`).
       const ref = m.toolName.startsWith("mcp__") ? mcpRefOf(m.details) : undefined;
       if (ref) msg.mcp = ref;
@@ -5960,6 +6243,28 @@ export function chatHitsOf(details: unknown): ChatHit[] | undefined {
   return out;
 }
 
+/** The results of a `web_search` (WEB-135), when its details have them. */
+export function webSearchOf(details: unknown): WebSearchResult | undefined {
+  const x = (details as { webSearch?: unknown } | null | undefined)?.webSearch as Record<string, unknown> | undefined;
+  if (!x || typeof x !== "object" || typeof x.query !== "string" || !Array.isArray(x.results)) return undefined;
+  const results: WebSearchResult["results"] = [];
+  for (const r of x.results as Record<string, unknown>[]) {
+    if (!r || typeof r !== "object" || typeof r.title !== "string" || typeof r.url !== "string" || typeof r.domain !== "string" || typeof r.snippet !== "string") continue;
+    results.push({ title: r.title, url: r.url, domain: r.domain, snippet: r.snippet });
+  }
+  return { query: x.query, results };
+}
+
+/** What a `web_fetch` read (WEB-135), when its details say. */
+export function webFetchOf(details: unknown): WebFetchResult | undefined {
+  const x = (details as { webFetch?: unknown } | null | undefined)?.webFetch as Record<string, unknown> | undefined;
+  if (!x || typeof x !== "object") return undefined;
+  const { url, finalUrl, domain, title, contentType, bytes, chars, truncated } = x;
+  if (typeof url !== "string" || typeof finalUrl !== "string" || typeof domain !== "string" || typeof title !== "string" || typeof contentType !== "string") return undefined;
+  if (typeof bytes !== "number" || typeof chars !== "number" || typeof truncated !== "boolean") return undefined;
+  return { url, finalUrl, domain, title, contentType, bytes, chars, truncated };
+}
+
 /** The chat a `chat_read` result read (MEM-129), when its details name it. */
 export function chatReadOf(details: unknown): { chatId: string; title: string } | undefined {
   const x = (details as { chatRead?: unknown } | null | undefined)?.chatRead as Record<string, unknown> | undefined;
@@ -6017,6 +6322,8 @@ function restoredProposals(saved: unknown): ChipProposal[] {
     const p: ChipProposal = { id: x.id, toolCallId: x.toolCallId, title: x.title, brief: x.brief, status: x.status, at: x.at as number };
     if (x.status !== "pending" && isDateValue(x.decidedAt)) p.decidedAt = x.decidedAt as number;
     if (x.status === "started" && typeof x.chipId === "string") p.chipId = x.chipId;
+    const web = restoreTaint(x.web);
+    if (web) p.web = web;
     out.push(p);
   }
   return out;

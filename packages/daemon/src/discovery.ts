@@ -127,6 +127,32 @@ export async function discoverServers(opts: DiscoverOptions = {}): Promise<Disco
   return { servers, hints };
 }
 
+/** The HTTP status `url` answers with now (one `GET`, short timeout, body not read); null: nothing answers. */
+export async function httpStatus(url: string, timeoutMs = 800): Promise<number | null> {
+  const res = await get(url, timeoutMs);
+  await res?.body?.cancel().catch(() => {});
+  return res?.status ?? null;
+}
+
+/** A known port that answers, with the status of its `GET /v1/models`. */
+export interface PortAnswer {
+  port: number;
+  status: number;
+}
+
+/**
+ * The known ports that answer now (CONN-134), in port order, with their status: one `GET /v1/models` per
+ * port. The cheap look the daemon repeats in the background; a full `discoverServers` runs only when this
+ * changes (a server came up or went away, or one that was starting with 503 is ready now).
+ */
+export async function answeringPorts(opts: DiscoverOptions = {}): Promise<PortAnswer[]> {
+  const host = opts.host ?? "127.0.0.1";
+  const root = (port: number) => `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
+  const ports = opts.ports ?? DISCOVERY_PORTS;
+  const found = await Promise.all(ports.map(async (port) => ({ port, status: await httpStatus(`${root(port)}/v1/models`, opts.timeoutMs ?? 800) })));
+  return found.filter((p): p is PortAnswer => p.status !== null).sort((a, b) => a.port - b.port);
+}
+
 /**
  * Same server for a client: scheme, port and base path equal (a proxy may serve other providers under
  * other paths), and both hosts loopback (or the same host).

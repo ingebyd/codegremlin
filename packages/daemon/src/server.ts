@@ -3,6 +3,8 @@ import { OpenRouter } from "./compaction/openrouter.ts";
 import { CompactionSettingsStore } from "./compaction/settings.ts";
 import { canEmbed, settingsEmbedder } from "./memory/embeddings.ts";
 import { MemorySettingsStore } from "./memory/settings.ts";
+import { normalizeSearxngUrl, WebSettingsStore } from "./web/settings.ts";
+import { searxngSearch } from "./web/search.ts";
 import { resolve } from "node:path";
 import { MEMORY_FILES, MEMORY_LIMITS, normalizeMemory, type MemoryFile, type MemoryStore } from "./memory/store.ts";
 import type { ServerWebSocket } from "bun";
@@ -12,7 +14,7 @@ import { testConnection, type TestOptions } from "./connection-test.ts";
 import { kindOf, typeOf, urlOf, type ConnectionConfig } from "./connections.ts";
 import { tokenMatches } from "./daemon-info.ts";
 import { DaemonError, toUserError } from "./errors.ts";
-import { withConnections, type DiscoveryResult } from "./discovery.ts";
+import { httpStatus, withConnections, type DiscoveryResult, type PortAnswer } from "./discovery.ts";
 import { ModelAutoloader, type AutoloadOptions } from "./model-autoload.ts";
 import { sameModel } from "./model-change.ts";
 import { ModelMonitor } from "./model-monitor.ts";
@@ -44,6 +46,14 @@ export interface DaemonServerOptions {
    * Absent: no search (tests), `discovery.scan` answers an empty result.
    */
   discover?: () => Promise<DiscoveryResult>;
+  /**
+   * The known ports that answer now (`answeringPorts`, CONN-134): the cheap look repeated while a client is
+   * connected and on `servers.recheck`; `discover` runs again only when the set changes. Absent: no
+   * re-check of the search (tests of other things).
+   */
+  discoverPing?: () => Promise<PortAnswer[]>;
+  /** How often `discoverPing` runs while a client is connected (CONN-134). Default 12 s. */
+  serverRecheckMs?: number;
   /** For `models.load` / `models.unload` (tests shorten the timeout). */
   loadOptions?: LoadOptions;
   /** Loads on a pick (CONN-120; tests shorten the timeout and the poll of a llama.app load). Default: `loadOptions`. */
@@ -83,6 +93,13 @@ export interface DaemonServerOptions {
    * the server then wires the index's embedder to it and to `connections`.
    */
   memorySettings?: MemorySettingsStore;
+  /**
+   * Web settings (WEB-135). Default: in memory only, off until an address is set. Without them, the server wires the
+   * manager's web tools to its own store.
+   */
+  webSettings?: WebSettingsStore;
+  /** How long `web.test` waits for SearXNG; default 15 s. For tests. */
+  webTestTimeoutMs?: number;
   /** For `connections.test` (tests shorten the timeout). */
   testOptions?: TestOptions;
   /** How often the model server is polled while a client is connected. Default 5 s. */
@@ -195,6 +212,9 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       return c !== undefined && canEmbed(c);
     });
   if (!opts.memorySettings) manager.chatIndex?.setEmbedder(settingsEmbedder(() => memorySettings.settings(), registry));
+  const webSettings = opts.webSettings ?? new WebSettingsStore();
+  if (!opts.webSettings) manager.setWebSettings(() => webSettings.settings());
+  const webMessage = (reqId?: string): ServerMessage => ({ t: "webSettings", ...(reqId !== undefined ? { reqId } : {}), settings: webSettings.settings() });
   const memoryMessage = (reqId?: string): ServerMessage => {
     const index = manager.chatIndex?.stats();
     return { t: "memorySettings", ...(reqId !== undefined ? { reqId } : {}), settings: memorySettings.settings(), ...(index ? { index } : {}) };
@@ -408,6 +428,73 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
   /** `stop()` was called: a search ending later tells nobody. */
   let closing = false;
 
+  // ---- re-check of servers that come up or go away (CONN-134) ----
+  /** The answering ports the last search was made for; null before one. */
+  let answeringKey: string | null = null;
+  let rechecking: Promise<void> | null = null;
+  let recheckTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * One cheap look at the known ports; a full search only when the ports that answer changed since the
+   * last one (a server came up or went away). Quiet: a failure waits for the next look.
+   */
+  function recheckDiscovery(): Promise<void> {
+    if (!opts.discover || !opts.discoverPing) return Promise.resolve();
+    if (rechecking) return rechecking;
+    const run = (async () => {
+      const ports = await opts.discoverPing!();
+      const key = JSON.stringify(ports);
+      if (key === answeringKey || closing) return;
+      // A search in flight may have asked before the change.
+      if (discovering) await discovering.catch(() => {});
+      const result = await discover();
+      // The search must have seen what the look saw: a found server on a port that did not answer, an "off"
+      // hint on one that did, or other ports now mean a server changed meanwhile, and the next look searches again.
+      const answering = new Set(ports.map((p) => p.port));
+      const agrees =
+        result.servers.every((x) => answering.has(x.port)) &&
+        result.hints.every((h) => !answering.has(Number(h.params?.port))) &&
+        JSON.stringify(await opts.discoverPing!()) === key;
+      answeringKey = agrees ? key : null;
+    })();
+    rechecking = run;
+    void run
+      .catch(() => {})
+      .finally(() => {
+        if (rechecking === run) rechecking = null;
+        scheduleRecheck();
+      });
+    return run;
+  }
+  /**
+   * Local connections whose server's answer changed since the last scan (CONN-134): one cheap look each; the
+   * full scan only when a server that was not ready (off, or 503 while starting) lists its models now, or one
+   * that did no longer does.
+   */
+  function recheckConnections(): void {
+    for (const [id, w] of monitors) {
+      if (!w.local) continue;
+      const c = registry.get(id);
+      if (!c) continue;
+      const last = w.monitor.state;
+      const wasUp = !!last && last.online;
+      void httpStatus(`${urlOf(c).replace(/\/+$/, "")}/models`).then((status) => {
+        const up = status !== null && status >= 200 && status < 300;
+        // A scan in flight may have asked before the change: a new one after it.
+        if (up !== wasUp && !closing && monitors.get(id) === w) void w.monitor.refreshAfter();
+      });
+    }
+  }
+  /** The background look runs while a client is connected (CONN-134). */
+  function scheduleRecheck(): void {
+    if (recheckTimer !== null) clearTimeout(recheckTimer);
+    recheckTimer = null;
+    if (closing || readyCount === 0 || !opts.discover || !opts.discoverPing || rechecking) return;
+    recheckTimer = setTimeout(() => {
+      recheckTimer = null;
+      recheckDiscovery().catch(() => {});
+    }, opts.serverRecheckMs ?? 12_000);
+  }
+
   const connectionsMessage = (reqId?: string): ServerMessage => ({
     t: "connections",
     ...(reqId === undefined ? {} : { reqId }),
@@ -447,6 +534,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
   function updatePolling(): void {
     const def = registry.defaultId();
     for (const [id, w] of monitors) w.monitor.setActive(((id === def || w.local) && readyCount > 0) || (w.local && manager.waitsForConnection(id)));
+    if (readyCount === 0 || recheckTimer === null) scheduleRecheck();
   }
   function setReady(ws: ServerWebSocket<WsData>, ready: boolean): void {
     ws.data.ready = ready;
@@ -496,7 +584,10 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
   mcp.setOAuthRedirectUrl(`http://${callbackHost(server.hostname)}:${server.port}${OAUTH_CALLBACK_PATH}`);
 
   syncMonitors();
-  if (opts.discover) void discover().catch((err) => console.warn("server discovery failed:", err));
+  if (opts.discover) {
+    const first = opts.discoverPing ? recheckDiscovery() : discover();
+    void first.catch((err) => console.warn("server discovery failed:", err));
+  }
 
   // MCP (MCP-047): every state change, and the global list when a global server changes.
   const unsubscribeMcp = mcp.subscribe((e) => {
@@ -532,6 +623,11 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     // Another model: its vectors are made from now on, a waiting retry goes at once.
     manager.chatIndex?.wake();
     if (!closing) server.publish(TOPIC, JSON.stringify(memoryMessage()));
+  });
+  const unsubscribeWeb = webSettings.subscribe(() => {
+    // Sessions between turns get (or lose) the web tools now, the others at their next turn.
+    manager.webSettingsChanged();
+    if (!closing) server.publish(TOPIC, JSON.stringify(webMessage()));
   });
   const unsubscribeOpenRouter = openRouter.subscribe((hasKey) => {
     if (!closing) server.publish(TOPIC, JSON.stringify({ t: "openRouterKey", hasKey } satisfies ServerMessage));
@@ -640,6 +736,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         openRouterKey: hasOpenRouterKey,
         ...(manager.chatIndex ? { memorySettings: memorySettings.settings() } : {}),
         modelLoads: autoloader.states(),
+        webSettings: webSettings.settings(),
       });
       ws.subscribe(TOPIC);
       if (discovered) send(ws, discoveryMessage(discovered));
@@ -989,10 +1086,18 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         });
         return;
       }
+      case "servers.recheck": {
+        // The model menu or the new session form opened (CONN-134): servers that came up show at once.
+        recheckDiscovery().catch(() => {});
+        recheckConnections();
+        return;
+      }
       case "discovery.scan": {
         const r = requireReqId(msg.reqId);
         detach(ws, r, async () => {
           const result = await discover();
+          // The ports the background look last saw say nothing about this search: the next look searches again.
+          answeringKey = null;
           send(ws, discoveryMessage(result, r));
         });
         return;
@@ -1174,6 +1279,46 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         detach(ws, r, async () => {
           await memorySettings.set(changes);
           send(ws, memoryMessage(r));
+        });
+        return;
+      }
+      case "web.settings": {
+        const r = requireReqId(msg.reqId);
+        const changes = msg.changes;
+        if (changes === undefined || changes === null) {
+          send(ws, webMessage(r));
+          return;
+        }
+        if (typeof changes !== "object" || Array.isArray(changes)) throw new DaemonError("web_settings_invalid", { field: "changes" });
+        detach(ws, r, async () => {
+          await webSettings.set(changes);
+          send(ws, webMessage(r));
+        });
+        return;
+      }
+      case "web.test": {
+        const r = requireReqId(msg.reqId);
+        let base: string | null;
+        if (msg.url === undefined || msg.url === null || (typeof msg.url === "string" && msg.url.trim() === "")) base = webSettings.settings().searxngUrl;
+        else {
+          base = normalizeSearxngUrl(msg.url) ?? null;
+          if (base === null) {
+            send(ws, { t: "webTest", reqId: r, ok: false, error: { code: "web_settings_invalid", params: { field: "url" } } });
+            return;
+          }
+        }
+        if (base === null) {
+          send(ws, { t: "webTest", reqId: r, ok: false, error: { code: "web_search_not_configured" } });
+          return;
+        }
+        const url = base;
+        detach(ws, r, async () => {
+          try {
+            const hits = await searxngSearch(url, "test", { count: 8, ...(opts.webTestTimeoutMs !== undefined ? { timeoutMs: opts.webTestTimeoutMs } : {}) });
+            send(ws, { t: "webTest", reqId: r, ok: true, results: hits.length });
+          } catch (err) {
+            send(ws, { t: "webTest", reqId: r, ok: false, error: toUserError(err) });
+          }
         });
         return;
       }
@@ -1391,6 +1536,8 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     url: `ws://${server.hostname}:${server.port}`,
     async stop() {
       closing = true;
+      if (recheckTimer !== null) clearTimeout(recheckTimer);
+      recheckTimer = null;
       autoloader.stop();
       manager.setModelWait(null);
       unsubscribe();
@@ -1403,6 +1550,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       unsubscribeCompaction();
       unsubscribeOpenRouter();
       unsubscribeMemory();
+      unsubscribeWeb();
       mcp.setOAuthRedirectUrl(null);
       if (ownProfiles) profiles.close();
       if (ownMcp) await mcp.close();

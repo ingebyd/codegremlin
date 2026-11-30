@@ -301,3 +301,16 @@ describe("protocol version", () => {
     }
   });
 });
+
+describe("web data in the context (protocol 31, WEB-137)", () => {
+  test("a session's webTaint arrives with init and with session events, and goes when the daemon drops it", () => {
+    const via = { kind: "chip" as const, sessionId: "c2", title: "Reader" };
+    const tainted: SessionMeta = { ...SESSION, webTaint: [{ kind: "fetch", domain: "site.test", via }] };
+    const { client, sockets } = connectWith({ ...BASE, protocolVersion: 31, sessions: [tainted] }, 31);
+    expect(client.getState().sessions[0]!.webTaint).toEqual([{ kind: "fetch", domain: "site.test", via }]);
+    sockets[0]!.serve({ t: "session", session: { ...SESSION, webTaint: [{ kind: "search", query: "q" }] } });
+    expect(client.getState().sessions[0]!.webTaint).toEqual([{ kind: "search", query: "q" }]);
+    sockets[0]!.serve({ t: "session", session: SESSION });
+    expect(client.getState().sessions[0]!.webTaint).toBeUndefined();
+  });
+});

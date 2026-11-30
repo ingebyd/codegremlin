@@ -16,6 +16,7 @@ import { sessionDraftOf, setSessionDraft, useSessionDraft, useSessionDrafts } fr
 import { enterAction } from "./keys";
 import { ComposerBar, ComposerColumn, ComposerWrap } from "./layout";
 import { ModelLoadLine } from "./ModelLoadLine";
+import { WebTaintLine } from "@/features/web/WebTaintLine";
 import { useQueue, useQueueStore } from "./queue";
 import { sendPrompt } from "./send";
 
@@ -107,6 +108,7 @@ export function SessionComposer({ sessionId, showAttach = false }: SessionCompos
     <ComposerWrap>
       {first && <QueueBar count={queue.length} first={first.text} onSendNow={sendNow} onEdit={edit} onRemove={remove} />}
       <ModelLoadLine model={session ? (session.pendingModel ?? session.model) : null} />
+      <WebTaintLine sessionId={sessionId} />
       <ComposerColumn
         overlay={
           <>

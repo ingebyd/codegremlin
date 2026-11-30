@@ -27,7 +27,7 @@ export function reasonsText(t: TFunction, reasons: readonly PermissionReason[]):
   const seen = new Set<string>();
   const parts: string[] = [];
   for (const r of reasons) {
-    const text = t(`permission.reason.${r.code}`, { pattern: param(r, "pattern") });
+    const text = r.code === "web_tainted" ? taintedReason(t, r) : t(`permission.reason.${r.code}`, { pattern: param(r, "pattern") });
     if (seen.has(text)) continue;
     seen.add(text);
     parts.push(text);
@@ -35,18 +35,72 @@ export function reasonsText(t: TFunction, reasons: readonly PermissionReason[]):
   return parts.join(" · ");
 }
 
+/** The short `web_tainted` reason of a dangerous card's title: what was read, and by a chip or the parent (WEB-137). */
+function taintedReason(t: TFunction, r: PermissionReason): string {
+  const domain = param(r, "domain");
+  if (r.params?.kind === "fetch" && domain) {
+    const via = param(r, "via");
+    if (via === "chip") return t("permissionWeb137.reasonChipFetch", { domain });
+    if (via === "parent") return t("permissionWeb137.reasonParentFetch", { domain });
+    return t("permissionWeb.reasonTaintedFetch", { domain });
+  }
+  if (r.params?.kind === "search") return t("permissionWeb.reasonTaintedSearch");
+  return t("permission.reason.web_tainted");
+}
+
+/**
+ * The sentence under a card about web data in the context (WEB-136, WEB-137): what was read, and whether the session
+ * read it or a chip or the parent did (`via`, protocol 31).
+ */
+function taintedLine(t: TFunction, r: PermissionReason): string {
+  const search = r.params?.kind === "search";
+  const values = { domain: param(r, "domain") || "?", query: param(r, "query"), title: param(r, "viaTitle") || "?" };
+  const via = param(r, "via");
+  if (via === "chip") return t(search ? "permissionWeb137.chipSearch" : "permissionWeb137.chipFetch", values);
+  if (via === "parent") return t(search ? "permissionWeb137.parentSearch" : "permissionWeb137.parentFetch", values);
+  return t(search ? "permissionWeb137.taintedSearch" : "permissionWeb137.taintedFetch", values);
+}
+
 /**
  * What allowing a dangerous call does: the sentence of its most serious dangerous reason (the daemon
  * sends them most serious first; the other reasons are in the title's mono note).
  */
 export function consequenceText(t: TFunction, request: Pick<PermissionRequest, "tool" | "reasons">): string {
+  // A dangerous `web_fetch` may need several exceptions at once (a local address on another port, WEB-136): allowing
+  // it grants them all, so the card says each.
+  const web: string[] = [];
   for (const r of request.reasons) {
     if (r.code === "denylist") return t("permission.consequence.denylist");
     if (r.code === "outside_worktree")
       return t(request.tool === "read" ? "permission.consequence.outside_worktree_read" : "permission.consequence.outside_worktree", { path: param(r, "path") });
     if (r.code === "git_metadata") return t("permission.consequence.git_metadata", { path: param(r, "path") || ".git" });
+    if (r.code === "web_local_address") {
+      const host = param(r, "host");
+      const address = param(r, "address");
+      const target = address && address !== host ? `${host} (${address})` : host || address || param(r, "url");
+      web.push(t("permissionWeb.local", { target }));
+    }
+    if (r.code === "web_scheme") web.push(t("permissionWeb.scheme", { scheme: param(r, "scheme") || param(r, "url") }));
+    if (r.code === "web_port") web.push(t("permissionWeb.port", { port: param(r, "port") }));
   }
-  return "";
+  return web.join(". ");
+}
+
+/**
+ * Why a call asks because of the web (WEB-136), one sentence per reason, for the line under the card: a `web_fetch`
+ * of a URL not from search or the user, a `web_fetch` in Запрос, and any risky action while web content is in the
+ * context («в контексте есть текст страницы <домен>», «чип «X» прочитал страницу <домен>»). Other reasons say nothing here (the card shows them as before).
+ */
+export function webReasonLines(t: TFunction, request: Pick<PermissionRequest, "tool" | "reasons">): string[] {
+  const lines: string[] = [];
+  for (const r of request.reasons) {
+    let line = "";
+    if (r.code === "web_url_unknown") line = t("permissionWeb.urlUnknown");
+    else if (r.code === "ask_mode" && request.tool === "web_fetch") line = t("permissionWeb.askMode");
+    else if (r.code === "web_tainted") line = taintedLine(t, r);
+    if (line && !lines.includes(line)) lines.push(line);
+  }
+  return lines;
 }
 
 /** What «Всегда» lets through in the project from now on (the button's hint): «pnpm add …», all edits. */

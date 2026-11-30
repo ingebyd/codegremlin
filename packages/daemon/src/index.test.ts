@@ -100,6 +100,7 @@ const INIT = {
   openRouterKey: false,
   memorySettings: { embeddings: null },
   modelLoads: [],
+  webSettings: { enabled: true, searxngUrl: null },
 };
 
 test("the daemon writes an owner-only daemon.json, checks the token and removes the file on stop", async () => {

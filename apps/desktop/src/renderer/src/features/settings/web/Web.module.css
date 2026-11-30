@@ -1,0 +1,56 @@
+/* «Web» of the settings (WEB-136, not in design.pen): screen 5's rows (SettingsRows) plus what they lack, in the
+   measures of «Сжатие контекста» (Compaction.module.css). Tokens only: both themes. */
+
+.note {
+  margin: 0;
+  padding: 10px 0 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
+}
+
+/* The address and its buttons in one line, as the key of «Сжатие контекста». */
+.urlForm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: -5px 0;
+}
+.urlForm > span {
+  margin: 0;
+}
+
+.ok {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.failed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.example {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
+}
+.code {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--sunken);
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre;
+  overflow-x: auto;
+  user-select: text;
+}

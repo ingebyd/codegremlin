@@ -28,6 +28,8 @@ import {
   type TurnChanges,
   type ChatHit,
   type MemoryWrite,
+  type WebFetchResult,
+  type WebSearchResult,
 } from "@code-gremlin/client";
 
 export type ToolStatus = "running" | "done" | "error";
@@ -218,6 +220,13 @@ export type TranscriptItem =
    * (MEM-130): the pieces found with their dates and chats' titles, compact; a click opens that chat.
    */
   | { kind: "chatFinds"; key: string; callId: string; query?: string; hits?: readonly ChatHit[]; read?: { chatId: string; title: string } }
+  /**
+   * A `web_search` call with its results (WEB-136): the compact line «Искал «…»: N результатов» that opens the list
+   * with domains; a click on a result opens it in the browser. A running or failed call stays a tool row.
+   */
+  | { kind: "webSearch"; key: string; callId: string; search: WebSearchResult }
+  /** A `web_fetch` call that read a page (WEB-136): domain, title, size, «обрезано»; a click opens the URL in the browser. */
+  | { kind: "webFetch"; key: string; callId: string; fetch: WebFetchResult }
   /** The context was compacted here (M6, COMPACT-059): the strip «Контекст сжат: было N, стало M, способ». */
   | { kind: "compaction"; key: string; info: CompactionInfo }
   /** The session's model changed here (POLISH-085): the thin bar «Модель: A → B». */
@@ -431,11 +440,25 @@ function memoryItem(key: string, state: ToolCallState): TranscriptItem | null {
   return null;
 }
 
+/** Tool names of the web tools (packages/daemon/src/web/tools.ts; WEB-135). */
+export const WEB_SEARCH = "web_search";
+export const WEB_FETCH = "web_fetch";
+
+/** The item of a web call that has its result (WEB-136); null: a tool row (running, failed, cut, an older daemon). */
+function webItem(key: string, state: ToolCallState): TranscriptItem | null {
+  if (state.status !== "done" || state.truncated) return null;
+  if (state.name === WEB_SEARCH && state.webSearch) return { kind: "webSearch", key, callId: state.id, search: state.webSearch };
+  if (state.name === WEB_FETCH && state.webFetch) return { kind: "webFetch", key, callId: state.id, fetch: state.webFetch };
+  return null;
+}
+
 /** The item of a tool call: a script's block, a question card, a plan update, a chip proposal, a summary, or a tool row. */
 function callItem(key: string, state: ToolCallState): TranscriptItem {
   if (state.name === SCRIPT) return scriptItem(key, state);
   const memory = memoryItem(key, state);
   if (memory) return memory;
+  const web = webItem(key, state);
+  if (web) return web;
   // A failed `turn_summary` (bad arguments, a stop) stays a row: it says why no summary is shown.
   if (state.name === TURN_SUMMARY && state.status !== "error") return { kind: "summaryCall", key, callId: state.id, ...(state.summary ? { summary: state.summary } : {}) };
   // A failed `update_plan` (bad arguments, a stop) stays a row: it says why the plan did not change.
@@ -543,7 +566,7 @@ const TURN_START: readonly TranscriptItem["kind"][] = ["user", "brief", "taskRep
 const RUN_END: readonly TranscriptItem["kind"][] = ["turnStats", "turnError", "stopped", "chipStopped"];
 
 /** What the agent did in a turn. */
-const AGENT_WORK: readonly TranscriptItem["kind"][] = ["text", "thinking", "tool", "script", "planUpdate", "summaryCall", "question", "chipProposal", "chips", "memoryNote", "chatFinds"];
+const AGENT_WORK: readonly TranscriptItem["kind"][] = ["text", "thinking", "tool", "script", "planUpdate", "summaryCall", "question", "chipProposal", "chips", "memoryNote", "chatFinds", "webSearch", "webFetch"];
 
 /** Items that close a turn after its last reply: the plan and the summary go before them (the plan before the summary). */
 const TURN_TAIL: readonly TranscriptItem["kind"][] = ["turnSummary", "turnChanges", "turnStats", "turnError", "stopped", "chipStopped", "openError", "taskReport", "taskQuestion", "taskNote", "compaction", "compacting", "compactionFailed", "modelChange"];
@@ -863,6 +886,11 @@ function sameItem(a: TranscriptItem, b: TranscriptItem): boolean {
     case "chipProposal":
     case "memoryNote":
     case "chatFinds":
+    case "webSearch":
+      // The client keeps a finished result's object: the same one needs no deep look (this runs on every delta).
+      return a.kind === "webSearch" && b.kind === "webSearch" && a.callId === b.callId && (a.search === b.search || JSON.stringify(a.search) === JSON.stringify(b.search));
+    case "webFetch":
+      return a.kind === "webFetch" && b.kind === "webFetch" && a.callId === b.callId && (a.fetch === b.fetch || JSON.stringify(a.fetch) === JSON.stringify(b.fetch));
     case "summaryCall":
     case "turnSummary":
       return b.kind === a.kind && JSON.stringify(a) === JSON.stringify(b);
@@ -988,6 +1016,17 @@ function describeArgs(name: string, args: Record<string, unknown>, raw: unknown,
     case MCP_DESCRIBE: {
       const tools = Array.isArray(args.tools) ? args.tools.filter((x): x is string => typeof x === "string") : [];
       return { subject: tools.length ? tools.join(", ") : compactJson(raw), details: [], subjectArg: { name: "args", text: prettyJson(raw) } };
+    }
+    case WEB_SEARCH: {
+      // A row (running, failed) and a permission card show the query, not the JSON of the arguments (WEB-136).
+      const query = str("query") ?? "";
+      const details: ToolDetail[] = typeof args.count === "number" ? [{ name: "count", text: String(args.count) }] : [];
+      return { subject: query.trim() ? `«${query.trim()}»` : compactJson(raw), details, subjectArg: { name: "query", text: query } };
+    }
+    case WEB_FETCH: {
+      const url = str("url") ?? "";
+      const details: ToolDetail[] = typeof args.maxChars === "number" ? [{ name: "maxChars", text: String(args.maxChars) }] : [];
+      return { subject: url || compactJson(raw), details, subjectArg: { name: "url", text: url } };
     }
     default:
       if (mcp) return { subject: compactJson(raw), details: [], subjectArg: { name: "args", text: prettyJson(raw) } };

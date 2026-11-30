@@ -122,6 +122,8 @@ export class TextLoopDetector {
    */
   private runFrom: Int32Array;
   private runTo: Int32Array;
+  /** Earlier units the tail rule compared, in all (the work it did; tests bound it per unit, POLISH-134). */
+  comparisons = 0;
 
   constructor(
     private readonly repeats = TEXT_LOOP_REPEATS,
@@ -229,6 +231,7 @@ export class TextLoopDetector {
     for (let j = prev; j >= 0; j = this.prevSame[j & this.mask]!) {
       const p = i - j;
       if (p > this.maxChunk) break;
+      this.comparisons++;
       if (this.runTo[p] !== i - 1) this.runFrom[p] = i;
       this.runTo[p] = i;
       if (hit || p < this.minChunk) continue;

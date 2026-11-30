@@ -39,6 +39,11 @@ export const permissionsRu = {
       unknown_tool: "неизвестный инструмент",
       mcp_tool: "инструмент MCP",
       mcp_not_read_only: "не только чтение",
+      web_url_unknown: "адрес не из поиска",
+      web_local_address: "локальный адрес",
+      web_scheme: "не http(s)",
+      web_port: "нестандартный порт",
+      web_tainted: "в контексте веб-данные",
     },
     /** What happens if it is allowed, under the command of the dangerous card. */
     consequence: {
@@ -99,6 +104,11 @@ export const permissionsEn = {
       unknown_tool: "unknown tool",
       mcp_tool: "MCP tool",
       mcp_not_read_only: "not read-only",
+      web_url_unknown: "URL not from search",
+      web_local_address: "local address",
+      web_scheme: "not http(s)",
+      web_port: "unusual port",
+      web_tainted: "web data in the context",
     },
     consequence: {
       denylist: "A command from the dangerous list: its effect may not be undoable",

@@ -38,6 +38,7 @@ const api: AgentApi = {
   onSystemLanguages: (listener) => systemFeed.subscribe(listener),
   reveal: (path: string) => ipcRenderer.send(IPC.reveal, path),
   openFile: (path: string) => ipcRenderer.send(IPC.openFile, path),
+  openUrl: (url: string) => ipcRenderer.send(IPC.openUrl, url),
   prefs: {
     load: () => ipcRenderer.invoke(IPC.prefsLoad) as Promise<UiPrefs>,
     save: (patch: UiPrefs) => ipcRenderer.send(IPC.prefsSave, patch),

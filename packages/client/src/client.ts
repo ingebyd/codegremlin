@@ -9,6 +9,7 @@ import type {
   ContextUsage,
   CompactionSettings,
   MemorySettings,
+  WebSettings,
   MemoryFileName,
   MemoryFileState,
   ConnectionInfo,
@@ -41,7 +42,7 @@ import type {
   ChipProposal,
 } from "@code-gremlin/daemon/src/protocol.ts";
 import { PROTOCOL_VERSION } from "@code-gremlin/daemon/src/protocol.ts";
-import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
+import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
 import type {
   BackoffOptions,
   DeleteOptions,
@@ -61,6 +62,7 @@ import type {
   CompactionFailure,
   DaemonClientOptions,
   OpenRouterKeyTest,
+  WebTest,
   ErrorEntry,
   ProfileView,
   SocketLike,
@@ -237,6 +239,8 @@ type Pending =
   | { kind: "compaction.settings"; seq: number; resolve: (r: CompactionSettings) => void; reject: (e: CommandError) => void }
   | { kind: "memory.settings" | "memory.reindex"; seq: number; resolve: (r: MemoryState) => void; reject: (e: CommandError) => void }
   | { kind: "memory.file"; seq: number; resolve: (r: MemoryFileState) => void; reject: (e: CommandError) => void }
+  | { kind: "web.settings"; seq: number; resolve: (r: WebSettings) => void; reject: (e: CommandError) => void }
+  | { kind: "web.test"; seq: number; resolve: (r: WebTest) => void; reject: (e: CommandError) => void }
   | { kind: "openrouter.key" | "openrouter.key.set" | "openrouter.key.delete"; seq: number; resolve: (hasKey: boolean) => void; reject: (e: CommandError) => void }
   | { kind: "openrouter.key.test"; seq: number; resolve: (r: OpenRouterKeyTest) => void; reject: (e: CommandError) => void }
   /** The changes view (PANEL-093): `changes` and `changes.revert` are answered by `changes`. */
@@ -264,9 +268,10 @@ const EMPTY_STATE: ClientState = {
   connectors: { loaded: false, list: [] },
   compaction: { settings: null, failed: {}, openRouterKey: null },
   memory: { settings: null, index: null },
+  web: { settings: null },
 };
 
-export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles };
+export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb };
 
 /** Key of a model of a connection in `ClientState.modelLoads` (CONN-120). */
 export function modelLoadKey(connectionId: string, modelId: string): string {
@@ -849,6 +854,18 @@ export class DaemonClient {
         if (p?.kind === "openrouter.key" || p?.kind === "openrouter.key.set" || p?.kind === "openrouter.key.delete") p.resolve(msg.hasKey);
         return;
       }
+      case "webSettings": {
+        this.update({ web: { settings: msg.settings } });
+        if (msg.reqId === undefined) return;
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "web.settings") p.resolve(msg.settings);
+        return;
+      }
+      case "webTest": {
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "web.test") p.resolve({ ok: msg.ok, ...(msg.results !== undefined ? { results: msg.results } : {}), ...(msg.error ? { error: msg.error } : {}) });
+        return;
+      }
       case "openRouterKeyTest": {
         const p = this.takePending(msg.reqId);
         if (p?.kind === "openrouter.key.test") p.resolve({ ok: msg.ok, ...(msg.error ? { error: msg.error } : {}) });
@@ -950,6 +967,8 @@ export class DaemonClient {
       // A daemon before protocol 27 (or one without the chat index) sends no memory settings; the index's state comes
       // with `memorySettings()`.
       memory: { settings: msg.memorySettings ?? null, index: null },
+      // A daemon before protocol 30 has no web tools.
+      web: { settings: msg.webSettings ?? null },
     });
     // The global MCP servers (a daemon from before M5 refuses: the list stays not loaded).
     this.listMcpServers().catch(() => {});
@@ -1291,6 +1310,8 @@ export class DaemonClient {
       case "memory.settings":
       case "memory.reindex":
       case "memory.file":
+      case "web.settings":
+      case "web.test":
       case "openrouter.key":
       case "openrouter.key.set":
       case "openrouter.key.delete":
@@ -1958,6 +1979,35 @@ export class DaemonClient {
     return this.openRouterCommand({ t: "openrouter.key.delete", reqId: "" }, "openrouter.key.delete");
   }
 
+  /**
+   * Reads the web settings, or with `changes` changes them (WEB-135). Also kept in `state.web`. Fails with
+   * `web_settings_invalid` (params.field) or `config_write_failed`; a daemon before protocol 30 with `unsupported_by_daemon`.
+   */
+  webSettings(changes?: Partial<WebSettings>): Promise<WebSettings> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsWeb(this.state.protocol)) {
+        reject(new CommandError("web.settings", { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const msg: ClientMessage = { t: "web.settings", reqId: "", ...(changes !== undefined ? { changes } : {}) };
+      const sent = this.sendCommand(msg, (seq) => ({ kind: "web.settings", seq, resolve, reject }));
+      if (sent === null) reject(new CommandError("web.settings", { code: "not_connected" }));
+    });
+  }
+
+  /** Checks a SearXNG address (`url`, before saving it) or the saved one with one search (WEB-135). */
+  testWeb(url?: string): Promise<WebTest> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsWeb(this.state.protocol)) {
+        reject(new CommandError("web.test", { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const msg: ClientMessage = { t: "web.test", reqId: "", ...(url !== undefined ? { url } : {}) };
+      const sent = this.sendCommand(msg, (seq) => ({ kind: "web.test", seq, resolve, reject }));
+      if (sent === null) reject(new CommandError("web.test", { code: "not_connected" }));
+    });
+  }
+
   /** Checks `key` (before storing it), or the stored key, with one small request to OpenRouter. */
   testOpenRouterKey(key?: string): Promise<OpenRouterKeyTest> {
     return new Promise((resolve, reject) => {
@@ -2183,6 +2233,16 @@ export class DaemonClient {
     });
   }
 
+  /**
+   * The model menu or the new session form opened (CONN-134): the daemon looks at once whether a model server
+   * that was off answers now (or one that answered went away); `discovery` and `connectionModels` follow when
+   * something changed. Nothing without a link or with a daemon before protocol 29.
+   */
+  recheckServers(): void {
+    if (!this.isReady() || !supportsServerRecheck(this.state.protocol)) return;
+    this.sendRaw({ t: "servers.recheck" });
+  }
+
   /** Looks for model servers on `127.0.0.1` again ("Найти серверы снова"). `discovery` in the state is updated too. */
   findServers(): Promise<{ servers: DiscoveredServer[]; hints: ServerHint[] }> {
     return new Promise((resolve, reject) => {
@@ -2317,6 +2377,8 @@ function foldToolMessage(
     if (m.memory) next.memory = m.memory;
     if (m.chatHits) next.chatHits = m.chatHits;
     if (m.chatRead) next.chatRead = m.chatRead;
+    if (m.webSearch) next.webSearch = m.webSearch;
+    if (m.webFetch) next.webFetch = m.webFetch;
     const nested = resultCalls(m.calls, live?.get(m.toolCallId) ?? prev.calls);
     if (nested) next.calls = nested;
     else delete next.calls;

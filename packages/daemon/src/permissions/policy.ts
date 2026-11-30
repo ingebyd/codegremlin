@@ -10,9 +10,15 @@
 //
 // MCP tools (MCP-048): ask asks every call; auto lets through the tools their server marks read-only
 // (`readOnlyHint: true`) and asks the rest; «Всегда» is a project rule on that one tool (`mcpTool`).
+//
+// Web (WEB-135): `web_search` always runs. `web_fetch` asks in ask; in auto it runs for a URL of this session's
+// `web_search` results or the user's messages and asks for any other (layer 4). A target that is not a public http(s)
+// one on its own port is dangerous in both (layer 5). A turn that read web content (`CallContext.taint`, layer 3) asks
+// before commands, file changes, MCP tools that are not read-only, tasks and memory writes, in ask and auto.
 import { homedir } from "node:os";
 import { resolvePath } from "../tools/common.ts";
 import type { McpScope, PermissionMode, PermissionReason, PermissionRule } from "../protocol.ts";
+import { inspectTarget, parseUrl, type Resolver, systemResolver } from "../web/net.ts";
 import { analyzeBash } from "./analyze.ts";
 import { gitMetadataPath, outsidePath, physicalPath } from "./paths.ts";
 import { commandRule, hasUnsafeArgs, isValidPattern, patternWords, sameRule, startsWith } from "./rules.ts";
@@ -31,6 +37,13 @@ export interface CallContext {
   project: string;
   /** The call is of an MCP tool of the session (`tool` is its pi name `mcp__<server>__<tool>`). */
   mcp?: { server: string; scope: McpScope; tool: string; readOnly: boolean };
+  /**
+   * For `web_fetch` (WEB-135): whether a URL came from this session's search results or the user's messages
+   * (`known`), and whether the user let this URL through on a card in this turn (`consented`).
+   */
+  web?: { known: (url: URL) => boolean; consented?: (url: URL) => boolean; resolve?: Resolver; signal?: AbortSignal };
+  /** The turn read web content (WEB-135, layer 3): the `web_tainted` reason its risky calls are asked with. */
+  taint?: PermissionReason;
 }
 
 export type Decision =
@@ -53,12 +66,50 @@ export type Decision =
  * only the daemon's own memory files, which the user sees and edits; `chats_search` / `chat_read` (MEM-129) only read
  * the user's own chats.
  */
-const ALWAYS_ALLOWED = new Set(["start_task", "message_task", "list_tasks", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read"]);
+const ALWAYS_ALLOWED = new Set(["start_task", "message_task", "list_tasks", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read", "web_search"]);
 const FILE_EDIT_TOOLS = new Set(["write", "edit"]);
+
+/** Calls a turn that read web content asks about (WEB-135, layer 3): they act, or reach other sessions or memory. */
+export function taintedCall(call: Pick<CallContext, "tool" | "mcp">): boolean {
+  if (call.mcp) return !call.mcp.readOnly;
+  return ["bash", "write", "edit", "start_task", "message_task", "memory_write"].includes(call.tool);
+}
 
 export async function decide(call: CallContext, rules: PermissionRules, home: string = homedir()): Promise<Decision> {
   if (call.mode === "bypass") return { allow: true };
+  const decision = await decideMode(call, rules, home);
+  if (!call.taint || !taintedCall(call)) return decision;
+  // No «Всегда» on a card of a turn that read web content: the page may have steered the call, and a rule would outlive
+  // the turn.
+  if (decision.allow) return { allow: false, dangerous: false, reasons: [call.taint] };
+  return { allow: false, dangerous: decision.dangerous, reasons: [...decision.reasons, call.taint] };
+}
+
+/**
+ * `web_fetch` (WEB-135): the target first (layer 5), then the mode and the URL's origin (layer 4). A host name is
+ * resolved only for a URL the user gave, a search found, or the user let through on a card: a made-up name could carry
+ * data out through DNS. Once the user agrees to such a URL, the call is decided again (`checkPermission`) and a name
+ * that resolves to a local address then gets its own dangerous card.
+ */
+async function decideWebFetch(call: CallContext): Promise<Decision> {
+  const url = parseUrl((call.args as { url?: unknown } | null | undefined)?.url);
+  // Not an URL: the tool refuses it without going anywhere.
+  if (!url) return { allow: true };
+  url.hash = "";
+  const known = call.web?.known(url) ?? false;
+  const consented = call.web?.consented?.(url) ?? false;
+  const resolve = consented || (call.mode === "auto" && known) ? (call.web?.resolve ?? systemResolver) : undefined;
+  const danger = await inspectTarget(url, resolve, call.web?.signal);
+  if (danger.length > 0) return { allow: false, dangerous: true, reasons: danger };
+  if (consented) return { allow: true };
+  if (call.mode === "ask") return { allow: false, dangerous: false, reasons: [{ code: "ask_mode", params: { tool: call.tool } }] };
+  if (known) return { allow: true };
+  return { allow: false, dangerous: false, reasons: [{ code: "web_url_unknown", params: { url: url.href } }] };
+}
+
+async function decideMode(call: CallContext, rules: PermissionRules, home: string): Promise<Decision> {
   if (ALWAYS_ALLOWED.has(call.tool)) return { allow: true };
+  if (call.tool === "web_fetch" && !call.mcp) return await decideWebFetch(call);
   const root = await physicalPath(call.scope);
   const projectRules = rules.projectRules(call.project);
   const args = (call.args ?? {}) as Record<string, unknown>;

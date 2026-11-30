@@ -60,6 +60,7 @@ describe("daemon WebSocket server", () => {
       compactionSettings: { threshold: 80, method: "summary" },
       openRouterKey: false,
       modelLoads: [],
+      webSettings: { enabled: true, searxngUrl: null },
     });
   });
 
@@ -362,6 +363,7 @@ describe("model server state", () => {
       compactionSettings: { threshold: 80, method: "summary" },
       openRouterKey: false,
       modelLoads: [],
+      webSettings: { enabled: true, searxngUrl: null },
     });
   });
 

@@ -145,13 +145,15 @@ describe("script tool: permissions and locks", () => {
 
   test("Ask: the script waits for the answer, then the call runs", async () => {
     const answer = Promise.withResolvers<undefined>();
-    let asked = false;
+    const asked = Promise.withResolvers<void>();
     const pending = runScript(`await write("a.txt", "yes"); return "written";`, async () => {
-      asked = true;
+      asked.resolve();
       return answer.promise;
     });
-    await Bun.sleep(50);
-    expect(asked).toBe(true);
+    // Waits for the question itself, not a fixed time (POLISH-134): a slow start is not a failure.
+    await Promise.race([asked.promise, pending.then(() => Promise.reject(new Error("the script ended without asking")))]);
+    // A little more time with the answer pending: still nothing runs.
+    await Bun.sleep(20);
     // Nothing is written while the answer is pending.
     expect(await readFile(join(cwd, "a.txt"), "utf8").catch(() => null)).toBeNull();
     answer.resolve(undefined);

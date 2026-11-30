@@ -2,7 +2,7 @@
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { Type } from "typebox";
 import { DaemonError } from "../errors.ts";
-import type { SessionMeta } from "../protocol.ts";
+import type { SessionMeta, WebTaintSource } from "../protocol.ts";
 import { textResult, throwIfAborted } from "./common.ts";
 
 /** Active chips (queued, running, waiting) a session may have at once (SPEC 5.2). */
@@ -18,6 +18,8 @@ export interface TaskHost {
    */
   messageTask(parentId: string, id: string, text: string): { task: SessionMeta; steered: boolean; answered?: boolean };
   listTasks(parentId: string): SessionMeta[];
+  /** `list_tasks` showed these chips' results (WEB-137): the web data they carry, now in the caller's context. */
+  tasksListed?(parentId: string, ids: readonly string[]): WebTaintSource[] | undefined;
 }
 
 const startParams = Type.Object({
@@ -72,7 +74,7 @@ export function createTaskTools(host: TaskHost, sessionId: string): AgentTool<an
       return textResult(`Sent to task "${task.title}". ${what} You will get a message when its turn ends.`, { id: task.id });
     },
   };
-  const list: AgentTool<typeof listParams, { count: number }> = {
+  const list: AgentTool<typeof listParams, { count: number; web?: WebTaintSource[] }> = {
     name: "list_tasks",
     label: "List tasks",
     description: "List your tasks with their status, branch and latest result.",
@@ -87,7 +89,9 @@ export function createTaskTools(host: TaskHost, sessionId: string): AgentTool<an
         const recap = t.recap ? `\n  result: ${t.recap.replace(/\n/g, "\n    ")}` : "";
         return head + error + recap;
       });
-      return textResult(lines.join("\n"), { count: tasks.length });
+      // Results of chips with web data bring it along (WEB-137): kept in the details, found again after a compaction.
+      const web = host.tasksListed?.(sessionId, tasks.filter((t) => t.recap).map((t) => t.id));
+      return textResult(lines.join("\n"), { count: tasks.length, ...(web ? { web } : {}) });
     },
   };
   return [start, message, list];

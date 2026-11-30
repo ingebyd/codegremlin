@@ -36,6 +36,11 @@ import type {
   MemoryFileName,
   MemoryFileState,
   MemorySettings,
+  WebSettings,
+  WebSearchHit,
+  WebSearchResult,
+  WebFetchResult,
+  WebTaintSource,
   ModelInfo,
   ModelLoadState,
   ModelProfile,
@@ -134,6 +139,11 @@ export type {
   MemoryFileName,
   MemoryFileState,
   MemorySettings,
+  WebSettings,
+  WebSearchHit,
+  WebSearchResult,
+  WebFetchResult,
+  WebTaintSource,
   QuestionOutcome,
   QuestionRequest,
   QueueReason,
@@ -400,6 +410,10 @@ export interface ToolCallState {
   chatHits?: ChatHit[];
   /** A `chat_read` call (MEM-129, protocol 27): the chat it read, from its result (`ChatMessage.chatRead`). */
   chatRead?: { chatId: string; title: string };
+  /** A `web_search` call (WEB-136, protocol 30): the query and results, from its result (`ChatMessage.webSearch`). */
+  webSearch?: WebSearchResult;
+  /** A `web_fetch` call (WEB-136, protocol 30): what it read, from its result (`ChatMessage.webFetch`). */
+  webFetch?: WebFetchResult;
   /**
    * A `script` call (Code Mode, MCP-050): the calls it made, in order. Live from `toolStart`/`toolEnd` while
    * it runs, then from its result (`ChatMessage.calls`), also after a reload. Absent when it made none.
@@ -511,6 +525,8 @@ export type CommandName =
   | "memory.settings"
   | "memory.reindex"
   | "memory.file"
+  | "web.settings"
+  | "web.test"
   | "openrouter.key"
   | "openrouter.key.set"
   | "openrouter.key.delete"
@@ -642,6 +658,8 @@ export interface ClientState {
   compaction: CompactionState;
   /** Memory settings and the chat index (MEM-129). */
   memory: MemoryState;
+  /** Web settings (WEB-135): from `init`, `webSettings()` and every change; null until then, or with a daemon before protocol 30. */
+  web: { settings: WebSettings | null };
   errors: readonly ErrorEntry[];
 }
 
@@ -670,6 +688,14 @@ export interface CompactionState {
 }
 
 /** Answer of `testOpenRouterKey`. */
+/** The answer of `web.test` (WEB-135): `ok` with the number of results, else why not. */
+export interface WebTest {
+  ok: boolean;
+  results?: number;
+  /** `web_search_not_configured`, `web_settings_invalid`, `web_search_unreachable`, `web_search_no_json`, `web_search_error`. */
+  error?: ClientError;
+}
+
 export interface OpenRouterKeyTest {
   ok: boolean;
   /** Why not: `openrouter_no_key`, `openrouter_key_invalid`, `openrouter_unauthorized`, `openrouter_error`, `openrouter_unreachable`, `openrouter_invalid_answer`. */

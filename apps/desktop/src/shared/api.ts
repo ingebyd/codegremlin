@@ -126,6 +126,8 @@ export interface AgentApi {
    * whatever its kind. Only an absolute path to an existing regular file; anything else is ignored.
    */
   openFile(path: string): void;
+  /** Opens a web result's link in the system's browser (WEB-136): only an http(s) URL (`webUrl`); anything else is ignored. */
+  openUrl(url: string): void;
   /** Remembered window state. */
   prefs: {
     load(): Promise<UiPrefs>;
@@ -253,6 +255,7 @@ export const IPC = {
   daemonRediscover: "daemon:rediscover",
   reveal: "shell:reveal",
   openFile: "shell:openFile",
+  openUrl: "shell:openUrl",
   prefsLoad: "prefs:load",
   prefsSave: "prefs:save",
   pickFolder: "folders:pick",
