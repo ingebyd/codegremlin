@@ -4,8 +4,8 @@ import s from "./Composer.module.css";
 import e from "./EmptyChat.module.css";
 
 /**
- * Composer wrap under the transcript: padding [0, 12, 16, 12], the column centered (760: the transcript's
- * 720 and 20 on each side, POLISH-082). Children in order, gap 6: the queue bar, the composer column,
+ * Composer wrap under the transcript: padding [0, 12, 16, 12], the column centered (the transcript's
+ * width and 20 on each side, POLISH-082; 760 at the 720 column). Children in order, gap 6: the queue bar, the composer column,
  * an error line.
  */
 export function ComposerWrap({ children }: { children: ReactNode }) {

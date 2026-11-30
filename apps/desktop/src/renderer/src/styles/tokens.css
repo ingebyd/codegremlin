@@ -188,6 +188,13 @@
   --sidebar-w: 264px;
   --right-panel-w: 320px;
   --transcript-w: 720px;
+  /*
+   * Transcript column in the chat card (POLISH-133): 720 up to the default window, then half the
+   * card's width, up to 960 (the user's choice, 2026-11-29). The card's slots set `--transcript-w`
+   * to this and are the size containers `cqi` is measured against; outside the card (the stand's
+   * boards) the column stays 720.
+   */
+  --transcript-w-chat: clamp(720px, 50cqi, 960px);
   --chat-header-h: 52px;
   /* Chat header with the sidebar collapsed: the traffic lights' line (GUI-017, Decisions), centered
      on y 30 of the window since the lights moved 2 down (GUI-015, Decisions 2026-11-20). */

@@ -298,7 +298,7 @@
   line-height: normal;
 }
 
-/* Queue bar (7.3): 720 x 36, raised, radius 12, stroke line, gap 10, padding [0, 10, 0, 14]. */
+/* Queue bar (7.3): the composer column's width x 36, raised, radius 12, stroke line, gap 10, padding [0, 10, 0, 14]. */
 .queue {
   display: flex;
   align-items: center;

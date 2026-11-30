@@ -27,7 +27,7 @@
   /* The selection menu (POLISH-079) is placed in this box and scrolls with the text. */
   position: relative;
 }
-/* Column 720, gap 18; reasoning sits 12 above what follows it (element 06). */
+/* Column `--transcript-w` (720, wider in a wide chat card: POLISH-133), gap 18; reasoning sits 12 above what follows it (element 06). */
 .column {
   display: flex;
   flex-direction: column;

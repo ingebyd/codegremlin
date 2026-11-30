@@ -1,4 +1,4 @@
-// The transcript column (DESIGN-SPEC 5): 720 wide in the middle of the chat card, content at the
+// The transcript column (DESIGN-SPEC 5): 720 to 960 wide (POLISH-133) in the middle of the chat card, content at the
 // bottom while it is short, scrolls when it is long, and follows the bottom while the reply grows
 // unless the user scrolled up.
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from "react";
@@ -197,7 +197,7 @@ export function TranscriptView({ items, runningSince, endedAt, scrollKey, chip, 
   );
 }
 
-/** The 720 column with its items, without the scroll area (the stand places it on a board). */
+/** The column with its items, without the scroll area (the stand places it on a board). */
 export function TranscriptColumn({
   items,
   runningSince,

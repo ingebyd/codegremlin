@@ -8,6 +8,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/*
+ * The transcript slot and the composer slot are both as wide as the card and are the containers the
+ * column's width is measured against (POLISH-133), so the transcript column and the composer column
+ * (POLISH-082: 20 wider on each side) grow together and keep the text on one line.
+ */
+.transcript,
+.composer {
+  container-type: inline-size;
+  --transcript-w: var(--transcript-w-chat);
+}
 /* Transcript slot: takes the space between the header and the composer. */
 .transcript {
   display: flex;
