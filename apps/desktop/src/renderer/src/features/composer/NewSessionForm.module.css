@@ -118,16 +118,6 @@
   outline: var(--focus-ring);
 }
 
-.dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--st-running);
-}
-.dotOff {
-  background: var(--st-error);
-}
 /* Dropdown: gap 6; model and connection mono 13; chevron 13 text-3. */
 .dropdown {
   display: inline-flex;

@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 32;
+export const PROTOCOL_VERSION = 33;
 
 // Versions: 1 POLISH-065 (`protocolVersion` in `init`); 2 POLISH-066 (`kind` of `ConnectionInput`,
 // `ownKind` of `ConnectionInfo`); 3 POLISH-078 (`create` with `scratch`); 4 POLISH-080 (`startChip`);
@@ -42,7 +42,8 @@ export const PROTOCOL_VERSION = 32;
 // `webTest` answers, `init.webSettings`; permission reasons `web_url_unknown`, `web_local_address`, `web_scheme`,
 // `web_port`, `web_tainted`; errors `web_settings_invalid`, `web_search_*`); 31 WEB-137 (`SessionMeta.webTaint`,
 // `ChatMessage.web` of a message from a session with web data in its context, `via` params of `web_tainted`); 32 CONN-140
-// (`ModelLoadState.since` and `ModelLoadState.untilReply`: a turn found its model unloaded by the server).
+// (`ModelLoadState.since` and `ModelLoadState.untilReply`: a turn found its model unloaded by the server); 33 CONN-141
+// (`ModelInfo.loading`: the server is loading the model now).
 
 /** Values substituted into a localized string. */
 export type Params = Record<string, string | number>;
@@ -1162,6 +1163,11 @@ export interface ModelInfo {
    * (llama.app `status.value`, LM Studio `loaded_instances`); absent means unknown.
    */
   loaded?: boolean;
+  /**
+   * The server is loading the model into memory now (llama.app `status.value: loading`; `loaded` is then
+   * `false`). Absent: not loading, or the server does not say (protocol 33, CONN-141).
+   */
+  loading?: boolean;
   /** Name to show (LM Studio `display_name`); absent: show the id. */
   name?: string;
   /** Model type as the server names it (LM Studio: `llm`, `vlm`, `embedding`). Embedding models cannot chat. */

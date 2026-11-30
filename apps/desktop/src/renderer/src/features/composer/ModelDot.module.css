@@ -1,0 +1,34 @@
+/* The status dot of a model (CONN-141): green loaded (or a server that does not say), yellow not loaded, yellow
+   pulsing loading, red when the server does not answer. Theme colors from tokens. */
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st-running);
+}
+.notLoaded,
+.loading {
+  background: var(--st-waiting);
+}
+.offline {
+  background: var(--st-error);
+}
+.loading {
+  animation: model-dot-pulse 1.2s ease-in-out infinite;
+}
+@keyframes model-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+/* «Reduce motion»: a steady yellow dot. */
+@media (prefers-reduced-motion: reduce) {
+  .loading {
+    animation: none;
+  }
+}

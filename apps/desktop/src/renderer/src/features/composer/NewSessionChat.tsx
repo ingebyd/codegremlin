@@ -18,6 +18,7 @@ import cs from "./Composer.module.css";
 import { ComposerFrame, Spacer, type ComposerFrameHandle } from "./ComposerFrame";
 import { lastUsedModel, useModelCatalog, type ModelCatalog, type ModelRef } from "./catalog";
 import { AttachButton, FolderButton, KeyHint, ModelButton, PickModelButton, SendButton } from "./controls";
+import { catalogDotState } from "./ModelDot";
 import { enterAction } from "./keys";
 import { ComposerBar, ComposerColumn, ComposerWrap, EmptyChat } from "./layout";
 import { ModelLoadLine } from "./ModelLoadLine";
@@ -400,6 +401,7 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
                         model={model.modelId}
                         connection={connectionOf(model).name}
                         online={connectionOf(model).online}
+                        state={catalogDotState(catalog, model)}
                         onClick={() => setMenuOpen((o) => !o)}
                         ref={toggleRef}
                       />
@@ -523,6 +525,7 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
                     model={model.modelId}
                     connection={connectionOf(model).name}
                     online={connectionOf(model).online}
+                    dot={catalogDotState(catalog, model)}
                     open={menuOpen}
                     onClick={() => setMenuOpen((o) => !o)}
                   />

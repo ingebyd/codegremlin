@@ -800,6 +800,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   private readonly probes = new Map<string, () => Promise<boolean>>();
   /** What a turn waits for before its model is asked (`setModelWait`, CONN-120, CONN-140). */
   private modelWait: ModelWait | undefined;
+  /** Told before a turn's model wait and after the turn ends (`setModelLook`, CONN-141). */
+  private modelLook: ((ref: SessionModelRef) => void) | undefined;
   private readonly toolsFactory: ToolsFactory;
   private readonly modelFactory: (modelId: string, connectionId: string) => Model<any>;
   /** Tail of the store operations per session id; kept until the last one settles. */
@@ -3215,6 +3217,23 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     this.modelWait = wait ?? undefined;
   }
 
+  /**
+   * Told the model of a session whose turn starts (before its model wait) and of one whose turn ended (CONN-141):
+   * the server's loaded state of it is looked at again. Must not throw; `null` removes it.
+   */
+  setModelLook(look: ((ref: SessionModelRef) => void) | null): void {
+    this.modelLook = look ?? undefined;
+  }
+
+  /** Tells `modelLook` about `ref`; a failure of it never reaches the turn. */
+  private lookAtModel(ref: SessionModelRef): void {
+    try {
+      this.modelLook?.(ref);
+    } catch (err) {
+      console.error("model look failed:", err);
+    }
+  }
+
   /** Some session waits for a connection's server (`connectionId`'s, or any) to come back: keep polling it. */
   waitsForConnection(connectionId?: string): boolean {
     for (const id of this.queue) {
@@ -4573,6 +4592,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       this.running.delete(id);
       s.parked = false;
       this.settleModel(s);
+      // The server may have loaded the model for this turn (or unloaded it meanwhile): looked at again (CONN-141).
+      if (!s.deleted) this.lookAtModel(s.meta.model);
     }
     // The turn is over (MCP-110): the tools it described are not direct tools any more. A turn that waits for
     // its model server goes on later and keeps them.
@@ -4965,6 +4986,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       // waits for it; a stop ends the wait.
       // A stop also tells the check: no load starts for a turn that is gone.
       const stop = new AbortController();
+      this.lookAtModel(s.meta.model);
       const load = this.modelWait?.(s.meta.model, stop.signal);
       if (load) {
         const wake = await new Promise<ModelWake | void>((resolve) => {

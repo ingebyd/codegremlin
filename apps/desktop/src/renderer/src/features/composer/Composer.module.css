@@ -216,16 +216,6 @@
   line-height: normal;
   white-space: nowrap;
 }
-.dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--st-running);
-}
-.dotOff {
-  background: var(--st-error);
-}
 .modelId {
   min-width: 0;
   color: var(--text-1);

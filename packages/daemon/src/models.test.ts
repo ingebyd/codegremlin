@@ -32,7 +32,7 @@ describe("probeModels", () => {
     });
   });
 
-  test("reports loaded and unloaded models when the server says so (llama.app status.value)", async () => {
+  test("reports loaded, unloaded and loading models when the server says so (llama.app status.value)", async () => {
     const url = serveModels({
       data: [
         { id: "a", status: { value: "loaded", args: [] } },
@@ -46,7 +46,7 @@ describe("probeModels", () => {
     expect((await probeModels(url)).models).toEqual([
       { id: "a", contextWindow: 32768, contextKnown: false, loaded: true },
       { id: "b", contextWindow: 32768, contextKnown: false, loaded: false },
-      { id: "c", contextWindow: 32768, contextKnown: false, loaded: false },
+      { id: "c", contextWindow: 32768, contextKnown: false, loaded: false, loading: true },
       { id: "d", contextWindow: 32768, contextKnown: false },
       { id: "e", contextWindow: 32768, contextKnown: false },
       { id: "f", contextWindow: 32768, contextKnown: false },

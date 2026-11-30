@@ -9,6 +9,7 @@ import { useConnection, useDaemonClient, useDaemonState, useSession } from "@cod
 import cs from "@/features/composer/Composer.module.css";
 import { useModelCatalog } from "@/features/composer/catalog";
 import { ModelButton } from "@/features/composer/controls";
+import { catalogDotState } from "@/features/composer/ModelDot";
 import { ModelMenu } from "@/features/composer/ModelMenu";
 import { useDismiss } from "@/features/composer/models";
 import { rediscover } from "@/features/composer/NewSessionChat";
@@ -89,6 +90,7 @@ export function useSessionModel(sessionId: string): { button: React.ReactNode; m
       model={shown.modelId}
       connection={conn.name}
       online={conn.online}
+      dot={catalogDotState(catalog, shown)}
       open={open}
       title={session.pendingModel ? t("modelChange.pending", { model: session.pendingModel.modelId }) : undefined}
       onClick={

@@ -35,6 +35,11 @@ export interface CatalogEntry {
   models: readonly CatalogModel[];
   /** Its scan has not come yet: whether it lists a model is not known. */
   checking?: boolean;
+  /**
+   * Every model of its scan, those a session cannot run on now included (LM Studio with just-in-time loading off
+   * lists an unloaded model as not servable): what a model's status dot reads (CONN-141).
+   */
+  inventory?: readonly CatalogModel[];
 }
 
 export interface ModelCatalog {
@@ -49,6 +54,11 @@ export interface ModelCatalog {
   pending(ref: ModelRef | null | undefined): boolean;
   /** The connection of a reference (its name and whether it answers), known or not. */
   connection(connectionId: string): { name: string; online: boolean };
+  /**
+   * The model of a reference in its connection's whole scan (one it cannot run on now included), when the
+   * connection is online: its loaded state for the status dot (CONN-141).
+   */
+  status(ref: ModelRef): CatalogModel | undefined;
 }
 
 export interface CatalogInput {
@@ -130,13 +140,14 @@ function connectionGroup(
       },
     };
   }
-  const models = chatModels(scan.models).map((m): CatalogModel => {
+  const shown = (m: ModelInfo): CatalogModel => {
     const context = profileContext(profiles, c.id, m.id);
     const withContext: CatalogModel = context === undefined ? m : { ...m, contextWindow: context, contextKnown: true, contextFromProfile: true };
     return loads?.[modelLoadKey(c.id, m.id)]?.status === "loading" ? { ...withContext, loading: true } : withContext;
-  });
+  };
+  const models = chatModels(scan.models).map(shown);
   return {
-    entry: { ...base, online: true, models },
+    entry: { ...base, online: true, models, inventory: scan.models.map(shown) },
     group: { ...base, state: "online", address, models, hint: models.length === 0 ? t("modelMenu.noModels") : undefined },
   };
 }
@@ -196,8 +207,12 @@ export function buildCatalog(t: TFunction, input: CatalogInput): ModelCatalog {
     const entry = legacy ? entries[0] : entries.find((e) => e.id === id);
     return entry ? { name: entry.name, online: entry.online } : { name: id, online: false };
   };
+  const status = (ref: ModelRef) => {
+    const entry = legacy ? entries[0] : entries.find((e) => e.id === ref.connectionId);
+    return entry?.online ? (entry.inventory ?? entry.models).find((m) => m.id === ref.modelId) : undefined;
+  };
   const pending = (ref: ModelRef | null | undefined) => !legacy && !!ref && !!entries.find((e) => e.id === ref.connectionId)?.checking;
-  return { legacy, entries, groups, find, pending, connection };
+  return { legacy, entries, groups, find, pending, connection, status };
 }
 
 export function useModelCatalog(): ModelCatalog {

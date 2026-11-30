@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import type { PermissionMode } from "@code-gremlin/client";
 import { Icon } from "@/ui";
 import s from "./Composer.module.css";
+import { ModelDot, type ModelDotState } from "./ModelDot";
 
 const cx = (...c: (string | false | undefined)[]) => c.filter(Boolean).join(" ");
 
@@ -56,8 +57,10 @@ export interface ModelButtonProps {
   model: string;
   /** Connection name («llama.app»). */
   connection: string;
-  /** The model server answers: green dot; otherwise red dot and «· нет связи» (7.5, 9.2). */
+  /** The model server answers; otherwise red dot and «· нет связи» (7.5, 9.2). */
   online: boolean;
+  /** The dot's state (CONN-141: loaded, not loaded, loading); absent: by `online` alone. */
+  dot?: ModelDotState;
   open?: boolean;
   onClick?(): void;
   /** Tooltip (POLISH-085: the model a turn under way hands over to). */
@@ -65,7 +68,7 @@ export interface ModelButtonProps {
 }
 
 /** «● model connection ⌄» (7.5). Without `onClick` it only shows the session's model. */
-export const ModelButton = forwardRef<HTMLButtonElement, ModelButtonProps>(function ModelButton({ model, connection, online, open, onClick, title }, ref) {
+export const ModelButton = forwardRef<HTMLButtonElement, ModelButtonProps>(function ModelButton({ model, connection, online, dot, open, onClick, title }, ref) {
   const { t } = useTranslation();
   return (
     <button
@@ -78,7 +81,7 @@ export const ModelButton = forwardRef<HTMLButtonElement, ModelButtonProps>(funct
       title={title}
       onClick={onClick}
     >
-      <span className={cx(s.dot, !online && s.dotOff)} />
+      <ModelDot state={online ? (dot ?? "online") : "offline"} />
       <span className={s.modelId}>{model}</span>
       <span className={cx(s.conn, !online && s.connOff)}>{online ? connection : t("composer.connectionOffline", { connection })}</span>
       <Icon icon={ChevronDown} size={14} className={s.chevron} />

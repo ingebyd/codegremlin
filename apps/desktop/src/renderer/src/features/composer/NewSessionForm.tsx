@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import type { PermissionMode } from "@code-gremlin/client";
 import { Icon } from "@/ui";
 import s from "./NewSessionForm.module.css";
+import { ModelDot, type ModelDotState } from "./ModelDot";
 
 export interface NewSessionFormProps {
   title: string;
@@ -61,13 +62,17 @@ export function ProjectValue({ name, path, onPickFolder }: { name: string; path:
 }
 
 /** Model value: dot, then «model connection ⌄» (13, mono). Without the dot for the chip model. */
-export const ModelValue = forwardRef<HTMLButtonElement, { model: string; connection: string; online?: boolean; dot?: boolean; onClick?(): void }>(function ModelValue(
-  { model, connection, online, dot = true, onClick },
+export const ModelValue = forwardRef<
+  HTMLButtonElement,
+  /** `state`: the dot's state (CONN-141); absent: red when `online` is false, else green. */
+  { model: string; connection: string; online?: boolean; state?: ModelDotState; dot?: boolean; onClick?(): void }
+>(function ModelValue(
+  { model, connection, online, state, dot = true, onClick },
   ref,
 ) {
   return (
     <>
-      {dot && <span className={[s.dot, online === false && s.dotOff].filter(Boolean).join(" ")} />}
+      {dot && <ModelDot state={online === false ? "offline" : (state ?? "online")} />}
       <button
         ref={ref}
         type="button"

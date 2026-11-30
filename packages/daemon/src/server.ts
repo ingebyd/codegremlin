@@ -373,6 +373,12 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     options: opts.autoloadOptions ?? opts.loadOptions,
   });
   manager.setModelWait((ref, signal) => autoloader.beforeTurn(ref, signal));
+  // The status dot of a session's model (CONN-141): its server is looked at again (one scan, which never loads or
+  // unloads a model) before a turn and after it, so a model the server unloaded or loaded meanwhile shows at once.
+  manager.setModelLook((ref) => {
+    const w = monitors.get(ref.connectionId);
+    if (w?.local && !closing) void w.monitor.refreshAfter().catch(() => {});
+  });
 
   /** Whether two model references name the same model of the same server (CONN-120). */
   function sameServerModel(a: { connectionId: string; modelId: string }, b: { connectionId: string; modelId: string }): boolean {
@@ -466,9 +472,9 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     return run;
   }
   /**
-   * Local connections whose server's answer changed since the last scan (CONN-134): one cheap look each; the
-   * full scan only when a server that was not ready (off, or 503 while starting) lists its models now, or one
-   * that did no longer does.
+   * Local connections whose server's answer changed since the last scan (CONN-134): one cheap look each; a
+   * full scan when a server that was not ready (off, or 503 while starting) lists its models now, or one that did
+   * no longer does, and for every server that answers, since its loaded models may have changed (CONN-141).
    */
   function recheckConnections(): void {
     for (const [id, w] of monitors) {
@@ -479,8 +485,9 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       const wasUp = !!last && last.online;
       void httpStatus(`${urlOf(c).replace(/\/+$/, "")}/models`).then((status) => {
         const up = status !== null && status >= 200 && status < 300;
-        // A scan in flight may have asked before the change: a new one after it.
-        if (up !== wasUp && !closing && monitors.get(id) === w) void w.monitor.refreshAfter();
+        // A scan in flight may have asked before the change: a new one after it. A server that is up gets one
+        // too: which of its models are in memory may have changed (CONN-141; a scan never loads a model).
+        if ((up || up !== wasUp) && !closing && monitors.get(id) === w) void w.monitor.refreshAfter().catch(() => {});
       });
     }
   }

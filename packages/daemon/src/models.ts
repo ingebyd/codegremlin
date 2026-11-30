@@ -104,7 +104,11 @@ export function openAIModelInfo(entry: unknown): ModelInfo | null {
   const info: ModelInfo = { id: m.id, contextWindow: ctx ?? DEFAULT_CONTEXT_WINDOW, contextKnown: ctx !== undefined };
   const state = record(m.status)?.value;
   if (state === "loaded") info.loaded = true;
-  else if (state === "unloaded" || state === "loading") info.loaded = false;
+  else if (state === "unloaded") info.loaded = false;
+  else if (state === "loading") {
+    info.loaded = false;
+    info.loading = true;
+  }
   // llama-server: `meta.size` (bytes); llama-server and OpenRouter: `architecture.input_modalities`.
   const size = positiveInt(record(m.meta)?.size);
   if (size !== undefined) info.sizeBytes = size;
@@ -123,7 +127,7 @@ export function bearer(apiKey: string | undefined): Record<string, string> {
  * (`GET /models`). Only a 2xx answer with a `data` array counts as online; a dead server, an HTTP
  * error or a garbage body is offline, a 401/403 also carries the `auth_required` hint. Listing never
  * loads a model. `loaded` is set only when the server reports a known state (llama.app `status.value`:
- * `loaded`; `unloaded` or `loading`). Context sizes: `contextOf`.
+ * `loaded`; `unloaded` or `loading`, the latter also sets `loading`). Context sizes: `contextOf`.
  */
 export async function probeModels(baseUrl: string = LLM_URL, timeoutMs = 3000, apiKey?: string): Promise<ModelsProbe> {
   const offline: ModelsProbe = { online: false, models: [] };
