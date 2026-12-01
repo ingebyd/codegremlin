@@ -105,7 +105,7 @@ test("«Среда» of a chat (POLISH-113), and of a session without a folder (
     const panel = await mount(new FakeDaemon({ sessions: [s] }));
     expect(envRows()).toEqual(["qwen3.8-27bllama.app"]);
     expect(panel.queryByText("worktree")).toBeNull();
-    expect(screen.getAllByRole("tab").map((x) => x.textContent)).toEqual(["Среда"]);
+    expect(screen.getAllByRole("tab").map((x) => x.getAttribute("aria-label"))).toEqual(["Среда"]);
     cleanup();
   }
 });

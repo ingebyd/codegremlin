@@ -290,6 +290,16 @@ ul.list > .li::before {
   cursor: default;
   user-select: text;
 }
+/* A row with a button after its head (BRW-158: a dev server's «Браузер»). */
+.toolLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.toolLine > .toolHead {
+  flex: 1;
+  min-width: 0;
+}
 .toolHead:focus-visible {
   outline: var(--focus-ring);
 }

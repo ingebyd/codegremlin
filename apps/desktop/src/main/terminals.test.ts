@@ -28,7 +28,7 @@ class Owner implements TerminalOwner {
   async until(check: () => boolean): Promise<void> {
     const end = Date.now() + 5000;
     while (!check()) {
-      if (Date.now() > end) throw new Error("timed out");
+      if (Date.now() > end) throw new Error(`timed out; output: ${JSON.stringify([...this.out.values()])}`);
       await new Promise<void>((r) => {
         this.waiters.push(r);
         setTimeout(r, 50);
@@ -59,7 +59,11 @@ beforeEach(() => {
     },
     folderOf: (id) => sessions.get(id) ?? null,
     shell: () => "/bin/sh",
-    env: () => ({ ...terminalEnv(), PS1: "$ " }),
+    // A known prompt: no inherited prompt hook or startup file may change it (the size test waits for it).
+    env: () => {
+      const { PROMPT_COMMAND: _hook, ENV: _startup, ...env } = terminalEnv();
+      return { ...env, PS1: "$ " };
+    },
     killAfterMs: 500,
   });
 });
@@ -110,8 +114,13 @@ describe("start", () => {
 test("size: open with one size, resize to another; `stty size` sees it", async () => {
   const owner = new Owner(1);
   const id = opened(manager.open(owner, "s1", 100, 30));
-  manager.write(owner, id, "stty size\r");
-  await owner.until(() => (owner.out.get(id) ?? "").includes("30 100"));
+  // Resize only once the shell is back at its prompt: `size-42` (the typed text echoes `$((40+2))`, not 42),
+  // then a prompt after it. Under load a resize sent earlier, while `stty` or the shell between commands
+  // still ran, was sometimes lost for good: every later `stty size` said 30 100. Sent after the prompt it
+  // never was (POLISH-154).
+  manager.write(owner, id, "stty size; echo size-$((40+2))\r");
+  await owner.until(() => /size-42\r\n[^]*\$ /.test(owner.out.get(id) ?? ""));
+  expect(owner.out.get(id)).toContain("30 100");
   manager.resize(owner, id, 132, 40);
   manager.write(owner, id, "stty size\r");
   await owner.until(() => (owner.out.get(id) ?? "").includes("40 132"));

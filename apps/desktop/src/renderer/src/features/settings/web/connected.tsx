@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CommandError, supportsWeb, type ClientError, type WebSettings } from "@code-gremlin/client";
 import { useDaemonClient, useDaemonState } from "@code-gremlin/client/react";
+import { BrowserDataBlock } from "@/features/browser/BrowserData";
 import { WebView, type WebBusy, type WebCheck } from "./WebView";
 
 const asError = (e: unknown): ClientError => (e instanceof CommandError ? e.error : { code: "internal", detail: String(e) });
@@ -78,6 +79,7 @@ export function ConnectedWeb() {
           .finally(() => setBusy((b) => (b === "test" ? null : b)));
       }}
       onDraft={drop}
+      extra={<BrowserDataBlock />}
     />
   );
 }

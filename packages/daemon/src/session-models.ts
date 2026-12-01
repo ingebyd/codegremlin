@@ -35,13 +35,25 @@ export function sessionModelHooks(
 ): SessionModelHooks {
   /** Context sizes the servers reported, per connection and model, so sessions get the right window. */
   const windows = new Map<string, number>();
+  /**
+   * Models their server says take images (BRW-157): a model the daemon builds is text-only otherwise, so a local
+   * vision model gets pictures (a browser screenshot, an MCP tool's image) only once its server said so.
+   */
+  const visions = new Map<string, string>();
+  /** The server a scan saw: a vision entry holds only while the connection still points there. */
+  const target = (c: ConnectionConfig) => `${typeOf(c)}\u0000${c.url ?? ""}`;
   const key = (connectionId: string, modelId: string) => `${connectionId}\u0000${modelId}`;
+  const seeing = (model: Model<any>, connectionId: string, modelId: string): Model<any> => {
+    const c = registry.get(connectionId);
+    const seen = c !== undefined && visions.get(key(connectionId, modelId)) === target(c);
+    return seen && !model.input.includes("image") ? { ...model, input: [...model.input, "image"] } : model;
+  };
   const probe = opts.probe ?? ((c, apiKey) => scanModels(c, apiKey));
 
   function modelOf(connectionId: string, modelId: string): Model<any> {
     const c = registry.get(connectionId);
     if (!c) throw new DaemonError("unknown_connection", { id: connectionId });
-    return profiledModel(c, modelId, opts.profiles?.get(connectionId, modelId), windows.get(key(connectionId, modelId))).model;
+    return seeing(profiledModel(c, modelId, opts.profiles?.get(connectionId, modelId), windows.get(key(connectionId, modelId))).model, connectionId, modelId);
   }
 
   return {
@@ -61,7 +73,7 @@ export function sessionModelHooks(
       const apiKey = await registry.keyOf(c);
       const type = typeOf(c);
       if (!apiKey && (type === "anthropic" || type === "openai")) throw new DaemonError("api_key_required", { id: connectionId });
-      return { model, apiKey, run };
+      return { model: seeing(model, connectionId, modelId), apiKey, run };
     },
     profileDefaults: (connectionId, modelId) => {
       const c = registry.get(connectionId);
@@ -74,7 +86,12 @@ export function sessionModelHooks(
       // A scan of settings that changed meanwhile (another URL or type) says nothing about the server now.
       const now = registry.get(c.id);
       if (now && now.url === c.url && typeOf(now) === typeOf(c)) {
-        for (const m of state.models) windows.set(key(c.id, m.id), m.contextWindow);
+        // What this scan says replaces what an earlier one said: only a model it confirms sees images.
+        if (state.online) for (const k of [...visions.keys()]) if (k.startsWith(`${c.id}\u0000`)) visions.delete(k);
+        for (const m of state.models) {
+          windows.set(key(c.id, m.id), m.contextWindow);
+          if (m.capabilities?.vision === true) visions.set(key(c.id, m.id), target(now));
+        }
       }
       return state;
     },

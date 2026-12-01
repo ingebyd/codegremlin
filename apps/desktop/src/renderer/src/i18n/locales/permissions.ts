@@ -44,6 +44,8 @@ export const permissionsRu = {
       web_scheme: "не http(s)",
       web_port: "нестандартный порт",
       web_tainted: "в контексте веб-данные",
+      browser_input: "ввод на странице",
+      web_unresolved: "адрес не проверен",
     },
     /** What happens if it is allowed, under the command of the dangerous card. */
     consequence: {
@@ -109,6 +111,8 @@ export const permissionsEn = {
       web_scheme: "not http(s)",
       web_port: "unusual port",
       web_tainted: "web data in the context",
+      browser_input: "input on a page",
+      web_unresolved: "address not checked",
     },
     consequence: {
       denylist: "A command from the dangerous list: its effect may not be undoable",

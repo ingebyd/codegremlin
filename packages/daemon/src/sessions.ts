@@ -81,7 +81,7 @@ import {
 import type { McpToolSet } from "./mcp/tools.ts";
 import { callLines, createMcpDescribeTool, findTool, MAX_DESCRIBED_DIRECT, MCP_DESCRIBE_TOOL, promoteDescribed, type DescribePlan, type McpCodeTool } from "./mcp/codemode.ts";
 import { DEFAULT_CONTEXT_WINDOW, LOCAL_CONNECTION_ID, localModel } from "./models.ts";
-import { decide, type CallContext, type Decision } from "./permissions/policy.ts";
+import { browserNavigateTarget, decide, type CallContext, type Decision } from "./permissions/policy.ts";
 import { isPermissionMode, PermissionRules } from "./permissions/store.ts";
 import { REASONING_LEVEL, type RunSettings } from "./profiles.ts";
 import { MAX_RESULT_IMAGE_BASE64, MAX_RESULT_IMAGES, MAX_RESULT_IMAGES_BASE64, MAX_SNAPSHOT_IMAGES_BASE64 } from "./protocol.ts";
@@ -133,6 +133,9 @@ import type {
   UserError,
   PermissionReason,
   WebFetchResult,
+  BrowserActionRequest,
+  BrowserActionResult,
+  BrowserCallInfo,
   HtmlLintSummary,
   WebSearchResult,
   WebSettings,
@@ -149,6 +152,8 @@ import { ASK_PARENT_TOOL, createAskParentTool, MAX_PARENT_QUESTIONS, type Parent
 import { checkNote, createNotifyParentTool, MAX_PARENT_NOTES, type ParentNoteHost } from "./tools/notify-parent.ts";
 import { CHAPTER_TOOL, createChapterTool, type ChapterHost } from "./tools/chapter.ts";
 import { createDesignShowTool, type DesignShowHost } from "./tools/design-show.ts";
+import { createDevServerTool } from "./tools/dev-server.ts";
+import { DevServerManager, type DevServerManagerOptions } from "./dev-servers.ts";
 import { designRoot, designsDir, resolveDesignPath, strictDesignRoot, type DesignPathError } from "./design-path.ts";
 import { CHAPTER_CHECK_MAX_TOKENS, CHAPTER_CHECK_TIMEOUT_MS, chapterCheckContext, parseChapterCheck } from "./chapter-check.ts";
 import { createPlanTool, UPDATE_PLAN_TOOL, type PlanHost } from "./tools/plan.ts";
@@ -167,6 +172,8 @@ import { type Dialer, type Exception, parseUrl, type Resolver } from "./web/net.
 import { isKnownUrl, knownUrls } from "./web/provenance.ts";
 import { webOn } from "./web/settings.ts";
 import { createWebTools, WEB_FETCH_TOOL, WEB_SEARCH_TOOL, type WebToolsHost } from "./web/tools.ts";
+import { BROWSER_ACTION_TIMEOUT_MS, BrowserBridge } from "./browser/bridge.ts";
+import { BROWSER_NAVIGATE_TOOL, BROWSER_PINNED_TOOLS, createBrowserTools, isBrowserTool, NO_BROWSER_TEXT, type BrowserPin, type BrowserToolsHost } from "./browser/tools.ts";
 import { deriveTaint, forwardTaint, mergeTaint, restoreTaint, sameTaint, taintReason } from "./web/taint.ts";
 import { modelChangeMessage, modelRefOf, restoreModelChanges, sameModel, type ModelChangeRecord } from "./model-change.ts";
 import {
@@ -300,7 +307,7 @@ export interface SessionManagerOptions {
    * System prompt of a session, or a builder that gets the session's working folder, whether the
    * session is a chip (chips have no chip tools) and its model's edit mode (`write`: no `edit` tool).
    */
-  systemPrompt?: string | ((ctx: { cwd: string; isChip: boolean; editMode: EditMode; codeMode?: boolean; scratch?: boolean; chat?: boolean; memory?: string; search?: boolean; web?: boolean }) => string);
+  systemPrompt?: string | ((ctx: { cwd: string; isChip: boolean; editMode: EditMode; codeMode?: boolean; scratch?: boolean; chat?: boolean; memory?: string; search?: boolean; web?: boolean; browser?: boolean }) => string);
   /**
    * The agent's memory (MEM-128): every session gets `memory_read` and `memory_write`, its system prompt the memory
    * digest (taken again at the start of each turn), and a project session's folder its line in `projects.md`.
@@ -344,6 +351,19 @@ export interface SessionManagerOptions {
    * Default true.
    */
   drawingTools?: boolean;
+  /** Every session with a folder gets `dev_server` (BRW-155); a chat does not. Default true. */
+  devServerTool?: boolean;
+  /**
+   * Every session gets the `browser_*` tools (BRW-157): they run in an app window that said `browser.host` (`browser`).
+   * Default false: the daemon (`index.ts`) turns it on; tests of other things keep their small windows free of them.
+   */
+  browserTools?: boolean;
+  /** The windows' browsers (BRW-157). Default: a bridge of its own, which the server feeds with its clients. */
+  browser?: BrowserBridge;
+  /** How long a browser tool waits for the window (tests make it short). Default `BROWSER_ACTION_TIMEOUT_MS`. */
+  browserTimeoutMs?: number;
+  /** Timings and limits of the dev servers (tests make them short). */
+  devServers?: Omit<DevServerManagerOptions, "onChange">;
   /** Folder of the chats' drawings (`design_write`), one folder per chat. Default: `<GREMLIN_HOME>/designs`. */
   designsDir?: string;
   /** Runs after `design_write` wrote an `.html` file; its result is added to the tool's. Default: the HTML linter (DES-143). */
@@ -484,6 +504,11 @@ interface LiveSession {
    * the call runs (layer 4). Used up when the call runs; another call of the same URL is asked about again.
    */
   webConsented: Map<string, string>;
+  /**
+   * The tab and document a browser action the user was asked about acts on, by its call id (BRW-164): taken before
+   * the card, so a tab switched or a page changed while the user thinks gets nothing. Used up when the call runs.
+   */
+  browserPins: Map<string, BrowserPin>;
   /** URLs this session's `web_search` calls found (layer 4). */
   webFound: Set<string>;
   /** Edit mode of the agent's tools and system prompt now. */
@@ -798,7 +823,7 @@ const ABORTED_TEXT = "Aborted: the session was stopped";
 /** The message `resume` adds: pi continues only from a user message or a tool result. */
 const RESUME_TEXT = "Continue the task from where you stopped.";
 
-export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHost, ParentNoteHost, ChapterHost, PlanHost, ChipProposalHost, WebToolsHost, DesignShowHost {
+export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHost, ParentNoteHost, ChapterHost, PlanHost, ChipProposalHost, WebToolsHost, DesignShowHost, BrowserToolsHost {
   private readonly sessions = new Map<string, LiveSession>();
   /** Chip proposals being started (`<session id>:<proposal id>`, CHAT-099): a second reply meanwhile is refused. */
   private readonly startingProposals = new Set<string>();
@@ -844,8 +869,14 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   /** Sessions whose model change is being checked (`holdForModelChange`): a queued one does not start meanwhile. */
   private readonly held = new Map<string, number>();
   private readonly defaultMethod = createSummaryMethod();
+  /** The sessions' dev servers (BRW-155): stopped with their session and with the daemon. */
+  readonly devServers: DevServerManager;
+  /** The app windows' browsers the `browser_*` tools act in (BRW-157); the server says which clients run one. */
+  readonly browser: BrowserBridge;
 
   constructor(private readonly opts: SessionManagerOptions = {}) {
+    this.browser = opts.browser ?? new BrowserBridge();
+    this.devServers = new DevServerManager({ ...opts.devServers, onChange: (id, servers) => this.emit({ t: "devServers", id, servers }) });
     this.permissions = opts.permissions ?? new PermissionRules();
     this.permissions.subscribe((rules) => {
       this.emit({ t: "permissionRules", rules });
@@ -1644,6 +1675,9 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       if (s.runPromise) await s.runPromise;
       s.compactAbort?.abort();
       if (s.idleCompaction) await s.idleCompaction;
+      // Its dev servers (BRW-155) stop before its folder goes: they hold files in it. A delete that fails below
+      // leaves the session without them; the model starts them again when needed.
+      await this.devServers.stopSession(id, false);
       // Commits on a detached HEAD are not lost with the worktree (CHIP-112).
       if (removeTree) {
         await this.withGit(() => this.keepDetachedWork(s)).catch((err) =>
@@ -1737,6 +1771,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     if (s.deleted) return;
     s.deleted = true;
     s.chapterCheck?.abort();
+    // No dev server for it from now on (one started meanwhile stops too).
+    void this.devServers.stopSession(id);
     // The «Всегда» rules of a session without a folder were for its folder alone: they go with it, saved
     // before the delete is reported. A failed save is only logged: the session is gone either way, and the
     // next start removes them again (`pruneScratchRules`).
@@ -2916,13 +2952,28 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         return { block: true, reason: scratchReplacedText(s.meta.cwd) };
       }
     }
-    if (s.meta.permissionMode === "bypass") return undefined;
     const tool = ctx.toolCall.name;
+    // A browser action without a window (BRW-157): it fails now, and no card asks for something that cannot happen.
+    if (this.opts.browserTools === true && isBrowserTool(tool) && !s.mcp?.calls.has(tool) && !this.browser.hasHost()) {
+      return { block: true, reason: NO_BROWSER_TEXT };
+    }
+    if (s.meta.permissionMode === "bypass") return undefined;
     const call = await this.callContext(s, tool, ctx.args, ctx.toolCall.id, signal);
     const decision = await this.decideCurrent(s, call);
     if (decision === null || decision.allow) return undefined;
     if (signal?.aborted || s.abortRequested || s.deleted || this.closed) return { block: true, reason: ABORTED_TEXT };
+    // A page action the user is asked about acts on the tab and document there now, not on what is there after the
+    // answer (BRW-164); the card names that page.
+    let browserPage: string | undefined;
+    if (BROWSER_PINNED_TOOLS.has(tool) && !s.mcp?.calls.has(tool)) {
+      const pin = await this.browserPin(s, ctx.args, signal);
+      if (typeof pin === "string") return { block: true, reason: pin };
+      s.browserPins.set(ctx.toolCall.id, pin);
+      browserPage = pin.url;
+      if (signal?.aborted || s.abortRequested || s.deleted || this.closed) return { block: true, reason: ABORTED_TEXT };
+    }
     const request = makeRequest(ctx.toolCall.id, tool, ctx.args, call.project, decision, this.mcpRef(s, tool), parentToolCallId);
+    if (browserPage !== undefined) request.browserPage = browserPage;
     return await new Promise<BeforeToolCallResult | undefined>((resolve) => {
       const onAbort = () => pending.settle("aborted");
       const pending: PendingPermission = {
@@ -2936,6 +2987,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
           // Back to `running` also when stopped: the run settles and reports `stopped` by itself.
           if (s.meta.status === "waiting") this.setStatus(s, "running");
           this.emit({ t: "permissionResolved", id: s.meta.id, requestId: pending.request.id, outcome });
+          if (outcome === "deny" || outcome === "aborted") s.browserPins.delete(ctx.toolCall.id);
           const result: BeforeToolCallResult | undefined =
             outcome === "deny"
               ? { block: true, reason: deniedText(tool) }
@@ -2955,7 +3007,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
           }
           // A `web_fetch` the user let through (WEB-135): its URL may be resolved now, and with a card about its target
           // (layer 5) that target may be reached by this call.
-          if ((outcome === "once" || outcome === "always") && tool === WEB_FETCH_TOOL && !s.mcp?.calls.has(tool)) this.recordWebApproval(s, pending.request);
+          if ((outcome === "once" || outcome === "always") && (tool === WEB_FETCH_TOOL || tool === BROWSER_NAVIGATE_TOOL) && !s.mcp?.calls.has(tool)) this.recordWebApproval(s, pending.request);
           // The turn goes on with the model: it waits for a run slot of its connection again.
           const approved = pending.request;
           void this.reacquireSlot(s, signal, parentToolCallId !== undefined)
@@ -3094,11 +3146,26 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     if (m) call.mcp = { server: m.server, scope: m.scope, tool: m.tool, readOnly: m.readOnly };
     // Web data in the context (WEB-135 layer 3, WEB-137): its risky calls ask, naming the latest read.
     if (s.meta.webTaint?.length) call.taint = taintReason(s.meta.webTaint);
-    if (tool === WEB_FETCH_TOOL && !m) {
+    if ((tool === WEB_FETCH_TOOL || tool === BROWSER_NAVIGATE_TOOL) && !m) {
       // The URLs of the user's messages and of this session's searches (WEB-135, layer 4), as the transcript has them now.
       const known = () => [...s.webFound, ...knownUrls(s.agent.state.messages)];
+      const browser = tool === BROWSER_NAVIGATE_TOOL;
+      // The browser's page reads a URL's fragment: a known URL with a fragment of the model's own is not known (BRW-157).
+      const sameHref = (url: URL) => known().some((k) => parseUrl(k)?.href === url.href);
       call.web = {
-        known: (url) => isKnownUrl(url, known()),
+        known: (url) => isKnownUrl(url, known()) && (!browser || url.hash === "" || sameHref(url)),
+        ...(browser
+          ? {
+              local: async (url: URL) => {
+                if (knownUrls(s.agent.state.messages, true).some((o) => parseUrl(o)?.origin === url.origin)) return true;
+                // Only a server that answered (`running`, BRW-155), and only while its own processes still listen on
+                // that port (BRW-164): its worker may have exited since, and another program taken the port.
+                const servers = this.devServers.list(s.meta.id).filter((d) => d.status === "running" && d.url !== undefined && parseUrl(d.url)?.origin === url.origin);
+                for (const d of servers) if (await this.devServers.ownsPort(s.meta.id, d.id)) return true;
+                return false;
+              },
+            }
+          : {}),
         consented: (url) => toolCallId !== undefined && s.webConsented.get(url.href) === toolCallId,
         ...(this.opts.web?.resolve ? { resolve: this.opts.web.resolve } : {}),
         ...(signal ? { signal } : {}),
@@ -3281,6 +3348,9 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   /** Takes no new work, aborts every run and waits until agents and store writes settle. */
   async shutdown(): Promise<void> {
     this.closed = true;
+    // The dev servers (BRW-155) stop at once, not after the runs drained: a launcher that kills a slow daemon
+    // (the desktop app after 5 s) must not leave them running.
+    const devServersStopped = this.devServers.shutdown();
     const stop = stopInfo("restart");
     // Sessions waiting for a slot stop now: saved with the shutdown's time and their unread prompts.
     for (const id of this.queue) {
@@ -3307,6 +3377,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       if (tail === this.gitTail && this.runs.size === 0) break;
     }
     while (this.storeOps.size > 0) await Promise.allSettled([...this.storeOps.values()]);
+    await devServersStopped;
   }
 
   // ---- context compaction (M6) ----
@@ -4033,6 +4104,10 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       // Every session shows its drawings in the clients' preview (DES-144); a chat's root is the folder above.
       tools.push(createDesignShowTool(this, meta.id));
     }
+    // The project's dev server in the background (BRW-155): a chat has no folder to run it in.
+    if (!meta.chat && this.opts.devServerTool !== false) tools.push(createDevServerTool(this.devServers, meta.id, meta.cwd, { browser: this.opts.browserTools === true }));
+    // The window's built-in browser (BRW-157): in every session, chats and chips included.
+    if (this.opts.browserTools === true) tools.push(...createBrowserTools(this, meta.id));
     // Past chats (MEM-129): only a chat searches them, never the current one.
     const chatIndex = this.opts.chatIndex;
     if (meta.chat && chatIndex) {
@@ -4050,7 +4125,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       initialState: {
         systemPrompt:
           typeof prompt === "function"
-            ? prompt({ cwd: meta.cwd, isChip, editMode: "edit", ...placeOf(meta), ...(memory !== undefined ? { memory } : {}), ...(meta.chat && chatIndex ? { search: true } : {}), ...(webOn ? { web: true } : {}) })
+            ? prompt({ cwd: meta.cwd, isChip, editMode: "edit", ...placeOf(meta), ...(memory !== undefined ? { memory } : {}), ...(meta.chat && chatIndex ? { search: true } : {}), ...(webOn ? { web: true } : {}), ...(this.opts.browserTools === true ? { browser: true } : {}) })
             : (prompt ?? ""),
         model,
         tools: webOn ? [...tools, ...webTools] : tools,
@@ -4136,6 +4211,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       webSettings: this.webSettingsNow(),
       webApproved: [],
       webConsented: new Map(),
+      browserPins: new Map(),
       webFound: new Set(),
       scripts: new Map(),
       described: [],
@@ -5114,6 +5190,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         ...(s.memory !== undefined ? { memory: s.memory } : {}),
         ...(s.meta.chat && this.opts.chatIndex ? { search: true } : {}),
         ...(s.webOn ? { web: true } : {}),
+        ...(this.opts.browserTools === true ? { browser: true } : {}),
       });
     }
     this.measureContext(s);
@@ -5227,9 +5304,11 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
 
   /** A `web_fetch` card the user answered with yes (WEB-135). */
   private recordWebApproval(s: LiveSession, request: PermissionRequest): void {
-    const url = parseUrl((request.args as { url?: unknown } | null | undefined)?.url);
+    const raw = (request.args as { url?: unknown } | null | undefined)?.url;
+    // `browser_navigate` (BRW-157): the URL as the window takes it, fragment included (its page reads it).
+    const url = request.tool === BROWSER_NAVIGATE_TOOL ? browserNavigateTarget(raw).url : parseUrl(raw);
     if (!url) return;
-    url.hash = "";
+    if (request.tool !== BROWSER_NAVIGATE_TOOL) url.hash = "";
     s.webConsented.set(url.href, request.toolCallId);
     if (!request.dangerous) return;
     const codes = new Set(request.reasons.map((r) => r.code));
@@ -5251,6 +5330,47 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     const local = mine.some((a) => a.local);
     const port = mine.some((a) => a.port);
     return (u, what) => u.origin === origin && (what === "local" ? local : port);
+  }
+
+  browserAct(sessionId: string, request: BrowserActionRequest, signal?: AbortSignal): Promise<BrowserActionResult> {
+    return this.browser.act(sessionId, request, { timeoutMs: this.opts.browserTimeoutMs ?? BROWSER_ACTION_TIMEOUT_MS, ...(signal ? { signal } : {}) });
+  }
+
+  /**
+   * The tab (the one the call names, else the active one) and the document it shows now, from the window's `tabs`
+   * (BRW-164); text for the model when there is none.
+   */
+  private async browserPin(s: LiveSession, args: unknown, signal?: AbortSignal): Promise<BrowserPin | string> {
+    const answer = await this.browserAct(s.meta.id, { action: "tabs" }, signal);
+    if (!answer.ok) return `The browser could not be reached (${answer.error.code}): nothing was done. ${answer.error.message}`;
+    const named = (args as { tabId?: unknown } | null | undefined)?.tabId;
+    const want = named !== undefined ? String(named) : answer.result.activeId;
+    if (typeof want !== "string" || want === "") return "No tab is open: open a page with browser_navigate first.";
+    const tabs = Array.isArray(answer.result.tabs) ? (answer.result.tabs as { id?: unknown; doc?: unknown; url?: unknown }[]) : [];
+    const tab = tabs.find((t) => t && t.id === want);
+    if (!tab) return `There is no tab ${want}: pick one from browser_tabs.`;
+    // A window that cannot name the document (an app before BRW-164) could not keep the approval to it (codex round 1).
+    if (typeof tab.doc !== "string" || tab.doc === "") return "The app window is too old to bind this action to the page the user approves: nothing was done. Ask the user to update the Code Gremlin app.";
+    return { tabId: want, doc: tab.doc, ...(typeof tab.url === "string" && tab.url ? { url: tab.url.slice(0, 2048) } : {}) };
+  }
+
+  browserPinned(sessionId: string, toolCallId: string): BrowserPin | undefined {
+    const s = this.sessions.get(sessionId);
+    const pin = s?.browserPins.get(toolCallId);
+    if (pin) s!.browserPins.delete(toolCallId);
+    return pin;
+  }
+
+  browserVision(sessionId: string): boolean {
+    const s = this.sessions.get(sessionId);
+    return !!s && s.agent.state.model.input.includes("image");
+  }
+
+  browserConsumed(sessionId: string, toolCallId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    for (const [href, id] of s.webConsented) if (id === toolCallId) s.webConsented.delete(href);
+    s.webApproved = s.webApproved.filter((a) => a.toolCallId !== toolCallId);
   }
 
   webTaint(sessionId: string, source: WebTaintSource): void {
@@ -6188,6 +6308,9 @@ export function toChatMessage(m: AgentMessage, llmUrl = ""): ChatMessage | null 
       if (webSearch) msg.webSearch = webSearch;
       const webFetch = m.toolName === WEB_FETCH_TOOL && !m.isError ? webFetchOf(m.details) : undefined;
       if (webFetch) msg.webFetch = webFetch;
+      // The built-in browser (BRW-157): what the call did and on which page, for the GUI's line.
+      const browser = isBrowserTool(m.toolName) && !m.isError ? browserInfoOf(m.details) : undefined;
+      if (browser) msg.browser = browser;
       // Design findings of a drawn `.html` file (DES-143), for the GUI's file card.
       const htmlLint = (m.toolName === "write" || m.toolName === "edit" || m.toolName === DESIGN_WRITE_TOOL) && !m.isError ? htmlLintOf(m.details) : undefined;
       if (htmlLint) msg.htmlLint = htmlLint;
@@ -6357,6 +6480,17 @@ export function webSearchOf(details: unknown): WebSearchResult | undefined {
 }
 
 /** What a `web_fetch` read (WEB-135), when its details say. */
+/** The `BrowserCallInfo` of a `browser_*` result's details, checked (BRW-157). */
+export function browserInfoOf(details: unknown): BrowserCallInfo | undefined {
+  const b = (details as { browser?: unknown } | null | undefined)?.browser;
+  if (!b || typeof b !== "object") return undefined;
+  const x = b as Record<string, unknown>;
+  if (typeof x.action !== "string") return undefined;
+  const out: BrowserCallInfo = { action: x.action };
+  for (const k of ["tabId", "url", "domain", "title"] as const) if (typeof x[k] === "string") out[k] = x[k] as string;
+  return out;
+}
+
 export function webFetchOf(details: unknown): WebFetchResult | undefined {
   const x = (details as { webFetch?: unknown } | null | undefined)?.webFetch as Record<string, unknown> | undefined;
   if (!x || typeof x !== "object") return undefined;

@@ -13,7 +13,10 @@ export function reasonMcp(request: Pick<PermissionRequest, "tool" | "mcp">): Mcp
 export function requestSubject(request: Pick<PermissionRequest, "tool" | "args" | "mcp">): { line: string; full: string; details: readonly { name: string; text: string }[] } {
   const view = toolCallView({ name: request.tool, args: request.args, status: "running", ...(request.mcp ? { mcp: request.mcp } : {}) });
   // write / edit: the text they would write (the command of bash is `full` already).
-  const details = request.tool === "bash" ? [] : view.details.filter((d) => d.name === "content" || d.name === "old" || d.name === "new");
+  // dev_server start (BRW-155): the folder it runs in, so two packages' `pnpm dev` cards differ.
+  // browser_type (BRW-157): the text the agent would type into the page.
+  const shown = request.tool === "dev_server" ? ["cwd", "port"] : request.tool === "browser_type" ? ["text"] : ["content", "old", "new"];
+  const details = request.tool === "bash" ? [] : view.details.filter((d) => shown.includes(d.name));
   return { line: view.subject, full: view.subjectArg.text, details };
 }
 
@@ -91,15 +94,21 @@ export function consequenceText(t: TFunction, request: Pick<PermissionRequest, "
  * of a URL not from search or the user, a `web_fetch` in Запрос, and any risky action while web content is in the
  * context («в контексте есть текст страницы <домен>», «чип «X» прочитал страницу <домен>»). Other reasons say nothing here (the card shows them as before).
  */
-export function webReasonLines(t: TFunction, request: Pick<PermissionRequest, "tool" | "reasons">): string[] {
+export function webReasonLines(t: TFunction, request: Pick<PermissionRequest, "tool" | "reasons" | "browserPage">): string[] {
   const lines: string[] = [];
   for (const r of request.reasons) {
     let line = "";
     if (r.code === "web_url_unknown") line = t("permissionWeb.urlUnknown");
     else if (r.code === "ask_mode" && request.tool === "web_fetch") line = t("permissionWeb.askMode");
+    // The built-in browser (BRW-157): typing and form keys always ask; in Запрос every action does.
+    else if (r.code === "browser_input") line = t("permissionBrowser.input");
+    else if (r.code === "web_unresolved") line = t("permissionBrowser.unresolved", { host: param(r, "host") || param(r, "url") });
+    else if (r.code === "ask_mode" && request.tool.startsWith("browser_")) line = t("permissionBrowser.askMode");
     else if (r.code === "web_tainted") line = taintedLine(t, r);
     if (line && !lines.includes(line)) lines.push(line);
   }
+  // The page a browser action is bound to (BRW-164): the tab the agent acts on, whatever tab is open now.
+  if (request.browserPage) lines.push(t("permissionBrowser.page", { url: request.browserPage, interpolation: { escapeValue: false } }));
   return lines;
 }
 

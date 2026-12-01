@@ -5,7 +5,7 @@
 // too). Left out of the check: the composer, the chat navigation beads, the tabs «Изменения» /
 // «Терминал» and the chip's changes (later tasks).
 import { useState, type ReactNode } from "react";
-import { Archive } from "lucide-react";
+import { Archive, Split } from "lucide-react";
 import { toolCallKey, type ChatMessage, type SessionMeta, type ToolCallState } from "@code-gremlin/client";
 import { ChatCard } from "@/features/chat/ChatCard";
 import { ChatHeader } from "@/features/chat-header/ChatHeader";
@@ -149,7 +149,8 @@ const TAB_18: ChipTabViewProps = {
 
 function ChipPanel({ tab }: { tab: ChipTabViewProps }) {
   return (
-    <RightPanel tabs={<PanelTab active>Чип</PanelTab>}>
+    // No heading (BRW-160, not in design.pen), so the tab's content still compares with the design.
+    <RightPanel tabs={<PanelTab icon={Split} label="Чип" active />}>
       <PanelBody>
         <ChipTabView {...tab} />
       </PanelBody>
@@ -207,8 +208,8 @@ const CHIP_ONLY: Rect[] = [previewRect([280, 60, 824, 731]), previewRect([1112, 
 const CHIP_IGNORE: Rect[] = [
   // Chat navigation beads (M3 chat navigation).
   previewRect([294, 390, 16, 42], 2),
-  // Tabs «Изменения» and «Терминал», and the chip's changes (the «Изменения» tab comes later).
-  previewRect([1176, 20, 176, 28]),
+  // The tabs (text on design.pen, a row of icons since BRW-160), and the chip's changes.
+  previewRect([1128, 20, 292, 28]),
   previewRect([1128, 297, 288, 66], 2),
 ];
 

@@ -30,6 +30,9 @@ import { rel129Ru } from "./rel129";
 import { mem130Ru } from "./mem130";
 import { web136Ru } from "./web136";
 import { web137Ru } from "./web137";
+import { brw154Ru } from "./brw154";
+import { brw157Ru } from "./brw157";
+import { brw158Ru } from "./brw158";
 import { des144Ru } from "./des144";
 import { des145Ru } from "./des145";
 import { des146Ru } from "./des146";
@@ -91,6 +94,9 @@ export const ru = {
   ...mem130Ru,
   ...web136Ru,
   ...web137Ru,
+  ...brw154Ru,
+  ...brw157Ru,
+  ...brw158Ru,
   ...des144Ru,
   ...des145Ru,
   ...des146Ru,

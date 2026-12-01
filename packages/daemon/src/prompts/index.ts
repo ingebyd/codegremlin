@@ -38,6 +38,8 @@ export interface PromptVars {
   search?: boolean;
   /** The web tools are on (WEB-135): keeps `{{#web}}` sections. Default false. */
   web?: boolean;
+  /** The browser tools are there (BRW-157): keeps `{{#browser}}` sections. Default false. */
+  browser?: boolean;
 }
 
 const EMBEDDED: Record<string, string> = {
@@ -72,10 +74,11 @@ export function renderPrompt(template: string, vars: PromptVars): string {
     ...(vars.memory !== undefined ? ["memory"] : []),
     ...(vars.search ? ["search"] : []),
     ...(vars.web ? ["web"] : []),
+    ...(vars.browser ? ["browser"] : []),
   ]);
   const section = (kinds: string) => new RegExp(`\\{\\{#(${kinds})\\}\\}\\n?([\\s\\S]*?)\\{\\{\\/\\1\\}\\}\\n?`, "g");
   const pick = (_m: string, kind: string, body: string) => (keep.has(kind) ? body : "");
-  const sections = template.replace(section("root|chip|scratch"), pick).replace(section("edit|write"), pick).replace(section("files"), pick).replace(section("memory"), pick).replace(section("search"), pick).replace(section("web"), pick);
+  const sections = template.replace(section("root|chip|scratch"), pick).replace(section("edit|write"), pick).replace(section("files"), pick).replace(section("memory"), pick).replace(section("search"), pick).replace(section("web"), pick).replace(section("browser"), pick);
   const values: Record<string, string> = { cwd: vars.cwd, platform: vars.platform ?? process.platform, memory: vars.memory?.trim() ?? "" };
   return sections.replace(/\{\{(\w+)\}\}/g, (match, key: string) =>
     Object.hasOwn(values, key) ? values[key]! : match,
@@ -93,6 +96,7 @@ export interface PromptContext {
   memory?: string;
   search?: boolean;
   web?: boolean;
+  browser?: boolean;
 }
 
 /**
@@ -110,10 +114,10 @@ export function systemPromptBuilder(
   // A chat session (POLISH-113) has a prompt of its own: nothing about files, folders or a repository.
   const chat = loadPromptTemplate(chatPath);
   const chatWithCode = insertSection(chat, code);
-  return ({ cwd, isChip, editMode, codeMode, scratch, chat: isChat, memory, search, web }) =>
+  return ({ cwd, isChip, editMode, codeMode, scratch, chat: isChat, memory, search, web, browser }) =>
     isChat
-      ? renderPrompt(codeMode ? chatWithCode : chat, { cwd: "", editMode, chat: true, memory, search: !!search, web: !!web })
-      : renderPrompt(codeMode ? withCode : template, { cwd, isChip, editMode, scratch, memory, web: !!web });
+      ? renderPrompt(codeMode ? chatWithCode : chat, { cwd: "", editMode, chat: true, memory, search: !!search, web: !!web, browser: !!browser })
+      : renderPrompt(codeMode ? withCode : template, { cwd, isChip, editMode, scratch, memory, web: !!web, browser: !!browser });
 }
 
 /** Puts `section` before the `# Rules` heading, or at the end when there is none (from the Code Mode spike). */

@@ -58,6 +58,13 @@ export interface UiPrefs {
   theme?: ThemeChoice;
   /** «Проверять автоматически» of «Обновления» (REL-129): absent is on; only `false` is written. */
   autoUpdate?: boolean;
+  /** The built-in browser (BRW-154): main writes it, the page never needs to. */
+  browser?: BrowserPrefs;
+}
+
+/** What the built-in browser remembers (BRW-154): the last address of the open tab, restored at the next start. */
+export interface BrowserPrefs {
+  lastUrl?: string;
 }
 
 /** What the sidebar lists (POLISH-113): chat sessions, or projects with their sessions. */
@@ -148,7 +155,146 @@ export interface AgentApi {
   updates: UpdatesApi;
   /** The HTML preview of the right panel (DES-144): see `HtmlPreviewApi`. */
   htmlPreview: HtmlPreviewApi;
+  /** The built-in browser of the right panel (BRW-154): see `BrowserApi`. */
+  browser: BrowserApi;
 }
+
+/** A tab of the built-in browser as main reports it (BRW-154). */
+export interface BrowserTabState {
+  id: string;
+  /** The address the tab shows ("" for a new tab that has loaded nothing yet). */
+  url: string;
+  title: string;
+  /** The site's icon as a `data:` URL (main fetches it: the app page loads no remote images), or null. */
+  favicon: string | null;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  /** Why the last load of the page failed (Chromium's error name, `ERR_NAME_NOT_RESOLVED`), or null. */
+  error: string | null;
+}
+
+export interface BrowserState {
+  tabs: BrowserTabState[];
+  activeId: string | null;
+}
+
+/** Where the page's area of the «Браузер» tab is in the app page, CSS px from the top-left of the window's content. */
+export interface BrowserBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * The built-in browser (BRW-154): real Chromium pages in `WebContentsView`s main lays over the «Браузер» tab of the
+ * right panel, one browser per app window, in a profile of its own (`persist:gremlin-browser`). The page only steers
+ * it: addresses go through `webUrl` again in main, the page never reaches a browser tab's contents.
+ */
+export interface BrowserApi {
+  /** The tabs (the first call opens one, on the last address remembered). */
+  state(): Promise<BrowserState>;
+  /** Every change of the tabs. Returns the unsubscribe. */
+  onState(listener: (state: BrowserState) => void): () => void;
+  /** «+»: a new tab, on `url` (http(s)) or empty, made the open one. */
+  newTab(url?: string): void;
+  /**
+   * An http(s) address from the app's UI (BRW-158, a dev server's line): the web tab already on it is selected and loads
+   * it again, else a new tab opens on it. Never opens the remembered address of the last run.
+   */
+  open?(url: string): void;
+  closeTab(id: string): void;
+  selectTab(id: string): void;
+  /** Loads an http(s) address in the tab (the page turns a search into its SearXNG address first). */
+  navigate(id: string, url: string): void;
+  back(id: string): void;
+  forward(id: string): void;
+  reload(id: string): void;
+  stop(id: string): void;
+  /** «Открыть в системном браузере»: the tab's address, only http(s). */
+  openExternal(id: string): void;
+  /** Where the open tab's page goes, or null to hide it (another tab of the panel, a dialog over the window). */
+  setBounds(bounds: BrowserBounds | null): void;
+  /** «Очистить данные браузера»: cookies, storage, cache of the browser's profile. Resolves false when it failed. */
+  clearData(): Promise<boolean>;
+  /**
+   * Runs an action of the agent on a tab of this window's browser (BRW-156) and resolves its result; never rejects
+   * for a bad request or a failed action (`ok: false`). The window calls it when the daemon asks (BRW-157).
+   */
+  act(request: BrowserActionRequest): Promise<BrowserActionResult>;
+  /**
+   * The agent's session stopped (BRW-157): the action `id` (`BrowserActionRequest.id`) does not run if it still waits
+   * in its tab's queue (`cancelled`). One already running goes on to its end.
+   */
+  cancel(id: string): void;
+}
+
+// --- Automation of the built-in browser (BRW-156, SPEC «Встроенный браузер») ---------------------------------------
+
+/** Actions of `BrowserApi.act`. */
+export const BROWSER_ACTIONS = [
+  "tabs",
+  "navigate",
+  "read_page",
+  "get_text",
+  "find",
+  "click",
+  "type",
+  "key",
+  "scroll",
+  "wait",
+  "screenshot",
+  "console",
+  "network",
+] as const;
+export type BrowserActionName = (typeof BROWSER_ACTIONS)[number];
+
+/** One action: its name, the tab (the open one when absent), its arguments (see SPEC for each action's). */
+export interface BrowserActionRequest {
+  /** The daemon's id of the request (BRW-157): `cancel` names it. */
+  id?: string;
+  action: BrowserActionName;
+  tabId?: string;
+  /** The tab's document the action must act on (BRW-164: a `doc` from `tabs`); another one there: `page_changed`. */
+  doc?: string;
+  args?: Record<string, unknown>;
+}
+
+/** Why an action failed: a code the tools map to their text, and a short English message for the model. */
+export type BrowserActionErrorCode =
+  /** The request is malformed: an unknown action, a missing or wrong argument. */
+  | "bad_request"
+  /** Not an http(s) address (BRW-154 rules). */
+  | "bad_url"
+  /** No such tab, or no tab open. */
+  | "no_tab"
+  /** A `ref_N` from a page before the last navigation: read the page again. */
+  | "stale_ref"
+  /** A `ref_N` this page never gave, or its element is gone from the page. */
+  | "unknown_ref"
+  /** The element has no box on the page (hidden, zero size) or the point is outside the viewport. */
+  | "not_visible"
+  /** `type` on an element that takes no text (a button, a disabled or read-only field). */
+  | "not_editable"
+  /** A password, one-time code or payment card field: the agent never types there. */
+  | "sensitive_field"
+  /** `click` without `submit: true` on a form's submit button (BRW-157): nothing was clicked, or the form was not sent. */
+  | "needs_submit"
+  /** The agent's session stopped while the action waited in its tab's queue (BRW-157): it did not run. */
+  | "cancelled"
+  /** The page failed to load (`message` has Chromium's error name). */
+  | "navigation_failed"
+  /** `wait` ran out of time, or the action took too long. */
+  | "timeout"
+  /** The tab closed or its page crashed while the action ran. */
+  | "tab_closed"
+  /** The request named a document (`doc`, BRW-164) and the tab shows another one now: nothing was done. */
+  | "page_changed"
+  /** Anything else from the DevTools protocol or Electron. */
+  | "failed";
+
+export type BrowserActionResult = { ok: true; result: Record<string, unknown> } | { ok: false; error: { code: BrowserActionErrorCode; message: string } };
 
 /** Largest HTML file the preview reads (DES-144): a self-contained page with its styles and scripts fits easily. */
 export const HTML_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
@@ -189,6 +335,12 @@ export interface HtmlPreviewApi {
    * HTML (never the workspace path, which could change after the check). Resolves false when it was refused.
    */
   openInBrowser(sessionId: string, path: string): Promise<boolean>;
+  /**
+   * «Открыть во встроенном браузере» (BRW-158): the checked file in a tab of this window's built-in browser, with the
+   * preview's isolation (no network, only the file itself), read again on every reload. Resolves false when it was
+   * refused or the browser could not open it.
+   */
+  openInAppBrowser?(sessionId: string, path: string): Promise<boolean>;
   /** «Показать в Finder». Resolves false when it was refused. */
   reveal(sessionId: string, path: string): Promise<boolean>;
   /**
@@ -349,10 +501,27 @@ export const IPC = {
   htmlStat: "html:stat",
   htmlRead: "html:read",
   htmlOpen: "html:open",
+  /** «Открыть во встроенном браузере» (BRW-158). */
+  htmlOpenInApp: "html:openInApp",
   htmlReveal: "html:reveal",
   /** «PNG» / «PDF» of the preview (DES-145): `(sessionId, path, format, width)`. */
   htmlExport: "html:export",
+  /** The built-in browser (BRW-154): the state (invoke), its changes (main to the window), a command, the page's area. */
+  browserState: "browser:state",
+  browserChanged: "browser:changed",
+  /** `(command, ...args)`: one of `BROWSER_COMMANDS`. */
+  browserCommand: "browser:command",
+  browserBounds: "browser:bounds",
+  browserClear: "browser:clear",
+  /** An action of the agent on a browser tab (BRW-156): `(request: BrowserActionRequest)` to `BrowserActionResult`. */
+  browserAction: "browser:action",
+  /** `(id: string)`: an action of the agent that must not run any more (BRW-157). */
+  browserCancel: "browser:cancel",
 } as const;
+
+/** Commands of `IPC.browserCommand`: `(command, tabId | url?, url?)`. */
+export const BROWSER_COMMANDS = ["new", "close", "select", "navigate", "back", "forward", "reload", "stop", "external", "open"] as const;
+export type BrowserCommand = (typeof BROWSER_COMMANDS)[number];
 
 /** Command-line switch that hands the home folder to the sandboxed preload. */
 export const HOME_DIR_ARG = "--agent-home-dir=";

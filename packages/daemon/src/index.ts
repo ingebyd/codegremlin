@@ -108,6 +108,8 @@ const manager = new SessionManager({
   turnChanges: true,
   // A chat turn without a `chapter` call: the daemon asks the model whether a new chapter starts (POLISH-124).
   chapterCheck: true,
+  // The window's built-in browser (BRW-157): the `browser_*` tools in every session.
+  browserTools: true,
   connections: registry.all(),
   // At create and restore: the model as far as it can be known; every run builds it again (`prepareRun`).
   modelFactory: hooks.modelFactory,
@@ -177,6 +179,8 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
 }
 // Before the file is published, so a launcher that stops the daemon right away still gets it removed.
 process.on("SIGINT", () => void shutdown("SIGINT"));
+// Dev servers (BRW-155) never outlive the daemon, also when it exits without `shutdown` (a crash, `process.exit`).
+process.on("exit", () => manager.devServers.killAllSync());
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
 try {

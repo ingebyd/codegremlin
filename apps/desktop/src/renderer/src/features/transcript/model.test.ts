@@ -113,6 +113,17 @@ describe("toolCallView", () => {
   });
 
   it("shows the path of file tools, the range of a partial read, the texts of write and edit", () => {
+    // BRW-155: the action and its command or server id.
+    expect(toolCallView({ name: "dev_server", args: { action: "start", command: "pnpm dev", cwd: "web", port: 5173 }, status: "running" })).toMatchObject({
+      subject: "start pnpm dev",
+      details: [
+        { name: "cwd", text: "web" },
+        { name: "port", text: "5173" },
+      ],
+      subjectArg: { name: "command", text: "pnpm dev" },
+    });
+    expect(toolCallView({ name: "dev_server", args: { action: "logs", id: "dev-1" }, status: "done" }).subject).toBe("logs dev-1");
+    expect(toolCallView({ name: "dev_server", args: { action: "list" }, status: "done" }).subject).toBe("list");
     expect(toolCallView({ name: "read", args: { path: "a.ts" }, status: "done" }).subject).toBe("a.ts");
     expect(toolCallView({ name: "read", args: { path: "a.ts", offset: 10, limit: 21 }, status: "done" }).subject).toBe("a.ts:10-30");
     expect(toolCallView({ name: "read", args: { path: "a.ts", offset: 10 }, status: "done" }).subject).toBe("a.ts:10-");

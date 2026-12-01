@@ -6,7 +6,7 @@
 // session's folder. «Главы» (PANEL-092): the session's chapters, from the first one on (an older daemon has none);
 // a click scrolls the transcript to the chapter's start.
 import { useEffect, useMemo, useState } from "react";
-import { Cable, Cpu, Folder, FolderGit2, GitBranch, Laptop } from "lucide-react";
+import { Cable, Cpu, Diff, FileCode2, Folder, FolderGit2, GitBranch, Globe, Laptop, List, Split, Terminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { supportsConnectors } from "@code-gremlin/client";
 import { useConnection, useDaemonClient, useDaemonState, useSession } from "@code-gremlin/client/react";
@@ -30,6 +30,8 @@ import { ChangesBlock, ChangesTab, useChangesAvailable, useChangesFeed } from "@
 import { changesActions, useChangesEntry } from "@/features/changes/store";
 import { TerminalTab } from "@/features/terminal/TerminalTab";
 import { HtmlPreviewTab } from "@/features/html-preview/HtmlPreviewTab";
+import { BrowserTab, BrowserTabStrip } from "@/features/browser/BrowserTab";
+import { browserAvailable } from "@/features/browser/store";
 import { PANEL_WIDTH, panelActions, panelMaxWidth, panelWidth, usePanelStore, type PanelTabId } from "./panelStore";
 
 function useWindowWidth(): number {
@@ -61,6 +63,8 @@ function usePanelTab(): PanelTabId {
   const preview = usePreviewTarget(session?.id ?? null);
   // An HTML file of this session (DES-144), in any session: a chip and a chat too.
   if (picked === "preview" && preview) return "preview";
+  // The browser (BRW-154): one per window, so in any session, the new session screen too.
+  if (picked === "browser" && browserAvailable()) return "browser";
   if (session?.parentId) return "chip";
   // A chat (POLISH-113): «Среда» alone.
   if (isChatSession(session)) return "env";
@@ -73,14 +77,32 @@ function usePreviewTarget(sessionId: string | null) {
   return usePanelStore((x) => (x.preview && sessionId && x.preview.sessionId === sessionId ? x.preview : null));
 }
 
-/** The «Просмотр» tab of the header (DES-144). */
-function PreviewPanelTab({ active }: { active: boolean }) {
+/** Each tab's icon in the header and the key of its name (BRW-160): the tooltip, `aria-label` and the heading. */
+const TABS = {
+  env: { icon: List, name: "rightPanel.tabs.env" },
+  changes: { icon: Diff, name: "changes.tab" },
+  terminal: { icon: Terminal, name: "terminal.tab" },
+  preview: { icon: FileCode2, name: "htmlPreview.tab" },
+  browser: { icon: Globe, name: "browser.tab" },
+  chip: { icon: Split, name: "chipTab.tab" },
+} as const satisfies Record<PanelTabId, { icon: unknown; name: string }>;
+
+/** A tab of the header: its icon, its name, picks it on a click. */
+function Tab({ id, active }: { id: PanelTabId; active: PanelTabId }) {
   const { t } = useTranslation();
-  return (
-    <PanelTab active={active} onClick={() => panelActions.setTab("preview")}>
-      {t("htmlPreview.tab")}
-    </PanelTab>
-  );
+  return <PanelTab icon={TABS[id].icon} label={t(TABS[id].name)} active={id === active} onClick={() => panelActions.setTab(id)} />;
+}
+
+/** The «Браузер» tab of the header (BRW-154): only where main has the browser (not in a plain web page). */
+function BrowserPanelTab({ active }: { active: PanelTabId }) {
+  if (!browserAvailable()) return null;
+  return <Tab id="browser" active={active} />;
+}
+
+/** The browser's page with the user's SearXNG for the address bar's searches (settings, «Web»). */
+function ConnectedBrowserTab() {
+  const searxngUrl = useDaemonState((st) => st.web.settings?.searxngUrl ?? null);
+  return <BrowserTab searxngUrl={searxngUrl} />;
 }
 
 /** Shells need main (Electron): not in a plain browser. */
@@ -137,22 +159,30 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
 
   const preview = usePreviewTarget(session?.id ?? null);
   const resize = { width, min: PANEL_WIDTH.min, max, onResize: (w: number, done: boolean) => panelActions.setWidth(w, done) };
+  // The open tab's name over its content (BRW-160); none over the browser (BRW-162): its page takes the room, the
+  // icon's tooltip and `aria-label` still name it.
+  const title = tab === "browser" ? undefined : t(TABS[tab].name);
+  // The browser's tabs in the header, left of the icons, while «Браузер» is open (BRW-162).
+  const lead = tab === "browser" && browserAvailable() ? <BrowserTabStrip /> : undefined;
   if (session?.parentId) {
     return (
       <RightPanel
         offline={offline}
         tabs={
           <>
-            <PanelTab active={tab === "chip"} onClick={() => panelActions.setTab("chip")}>
-              {t("chipTab.tab")}
-            </PanelTab>
-            {preview && <PreviewPanelTab active={tab === "preview"} />}
+            <Tab id="chip" active={tab} />
+            {preview && <Tab id="preview" active={tab} />}
+            <BrowserPanelTab active={tab} />
           </>
         }
+        title={title}
+        lead={lead}
         resize={resize}
       >
         {tab === "preview" && preview ? (
           <HtmlPreviewTab target={preview} />
+        ) : tab === "browser" ? (
+          <ConnectedBrowserTab />
         ) : (
           <PanelBody>
             {/* Keyed by chip: a pending merge of another chip never lands on this one. */}
@@ -168,26 +198,21 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
       offline={offline}
       tabs={
         <>
-          <PanelTab active={tab === "env"} onClick={() => panelActions.setTab("env")}>
-            {t("rightPanel.tabs.env")}
-          </PanelTab>
-          {hasChanges && !chat && (
-            <PanelTab active={tab === "changes"} onClick={() => panelActions.setTab("changes")}>
-              {t("changes.tab")}
-            </PanelTab>
-          )}
-          {session && !chat && terminalAvailable() && (
-            <PanelTab active={tab === "terminal"} onClick={() => panelActions.setTab("terminal")}>
-              {t("terminal.tab")}
-            </PanelTab>
-          )}
-          {preview && <PreviewPanelTab active={tab === "preview"} />}
+          <Tab id="env" active={tab} />
+          {hasChanges && !chat && <Tab id="changes" active={tab} />}
+          {session && !chat && terminalAvailable() && <Tab id="terminal" active={tab} />}
+          {preview && <Tab id="preview" active={tab} />}
+          <BrowserPanelTab active={tab} />
         </>
       }
+      title={title}
+      lead={lead}
       resize={resize}
     >
       {tab === "preview" && preview ? (
         <HtmlPreviewTab target={preview} />
+      ) : tab === "browser" ? (
+        <ConnectedBrowserTab />
       ) : tab === "terminal" && session ? (
         <TerminalTab session={session} />
       ) : tab === "changes" && session ? (

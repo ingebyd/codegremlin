@@ -107,7 +107,17 @@ export function addressKind(ip: string): AddressKind {
   return "reserved";
 }
 
-/** A host name that always means this machine, whatever DNS says. */
+/**
+ * A host name that always means this machine in Chromium, whatever DNS says: `localhost` and `*.localhost` (RFC 6761).
+ * Narrower than `isLocalName` on purpose (BRW-164): this one grants trust, so it leaves out resolver-dependent aliases
+ * such as `ip6-localhost` or `localhost.localdomain`, which may point elsewhere.
+ */
+export function isLoopbackName(host: string): boolean {
+  const h = host.toLowerCase().replace(/\.+$/, "");
+  return h === "localhost" || h.endsWith(".localhost");
+}
+
+/** A host name that may mean this machine (aliases included): to block in SSRF checks, never to trust. */
 export function isLocalName(host: string): boolean {
   const h = host.toLowerCase().replace(/\.+$/, "");
   return h === "localhost" || h.endsWith(".localhost") || h === "localhost.localdomain" || h === "ip6-localhost" || h === "ip6-loopback";

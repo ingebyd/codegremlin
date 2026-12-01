@@ -41,6 +41,9 @@ import type {
   WebSearchResult,
   WebFetchResult,
   WebTaintSource,
+  BrowserActionRequest,
+  BrowserActionResult,
+  BrowserCallInfo,
   ModelInfo,
   ModelLoadState,
   ModelProfile,
@@ -51,6 +54,7 @@ import type {
   ServerHint,
   SessionMeta,
   HtmlLintSummary,
+  DevServerInfo,
 } from "@code-gremlin/daemon/src/protocol.ts";
 
 export type {
@@ -145,6 +149,9 @@ export type {
   WebSearchResult,
   WebFetchResult,
   WebTaintSource,
+  BrowserActionRequest,
+  BrowserActionResult,
+  BrowserCallInfo,
   QuestionOutcome,
   QuestionRequest,
   QueueReason,
@@ -155,6 +162,8 @@ export type {
   SessionMeta,
   SessionModelRef,
   SessionStatus,
+  DevServerInfo,
+  DevServerStatus,
   StopInfo,
   StopReasonCode,
   TokenUsage,
@@ -415,6 +424,8 @@ export interface ToolCallState {
   webSearch?: WebSearchResult;
   /** A `web_fetch` call (WEB-136, protocol 30): what it read, from its result (`ChatMessage.webFetch`). */
   webFetch?: WebFetchResult;
+  /** A `browser_*` call (BRW-157, protocol 37): what it did and on which page, from its result (`ChatMessage.browser`). */
+  browser?: BrowserCallInfo;
   /**
    * The HTML linter's findings of a `write` / `edit` of a `.html` file (DES-143, protocol 34), from its result
    * (`ChatMessage.htmlLint`): how many, of them P0, the rule ids. Absent for a clean file or an older daemon.
@@ -672,6 +683,11 @@ export interface ClientState {
    * live only, never from `init`.
    */
   designShow: DesignShowAsk | null;
+  /**
+   * The sessions' dev servers (BRW-155, `dev_server`, protocol 36), by session id: from each `devServers` event and the
+   * `snapshot` of an opened session. A session absent: none known. Cleared by `init` (the daemon may have restarted).
+   */
+  devServers: Readonly<Record<string, readonly DevServerInfo[]>>;
   errors: readonly ErrorEntry[];
 }
 

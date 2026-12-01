@@ -86,7 +86,7 @@ describe("assembled core", () => {
     // The prompt is rendered for this session's folder and lists the tools.
     expect(llm.calls[0]!.systemPrompt).toContain(`Working folder: ${project}`);
     expect(llm.calls[0]!.systemPrompt).not.toContain("{{");
-    expect(llm.calls[0]!.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "design_list", "design_read", "design_show"]);
+    expect(llm.calls[0]!.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "design_list", "design_read", "design_show", "dev_server"]);
 
     await stopDaemon(d);
     // Checkpoints: the prompt, the tool turn (its file is already written), the finished run.

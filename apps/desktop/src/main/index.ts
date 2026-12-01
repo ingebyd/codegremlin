@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { DaemonClient } from "@code-gremlin/client";
 import { designRoot, designsDir, strictDesignRoot } from "@code-gremlin/client/node";
-import { app, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, shell, systemPreferences, type IpcMainEvent } from "electron";
+import { app, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, session, shell, systemPreferences, type IpcMainEvent } from "electron";
 import { IPC, type DaemonStatus, type UpdateInstallResult, type UpdateState } from "../shared/api";
 import { resolveLanguage } from "../shared/language";
 import { webUrl } from "../shared/webUrl";
@@ -14,8 +14,12 @@ import { registerFolderHandlers } from "./folders";
 import { createElectronNotifier } from "./notifications";
 import { migratePrefsFile, PrefsFile } from "./prefs";
 import { appWindows } from "./appWindows";
+import { BROWSER_PARTITION, downloadDialog } from "./browser";
+import { registerBrowserHandlers, windowOfBrowserTab, type BrowserHandlers } from "./browserIpc";
+import { DRAWING_PARTITION, DRAWING_SCHEME, DrawingPages } from "./drawingPages";
 import { registerHtmlExportHandler } from "./htmlExportIpc";
 import { registerHtmlPreviewHandlers } from "./htmlPreviewIpc";
+import { readHtml } from "./htmlPreview";
 import { runShutdown } from "./shutdown";
 import { openAsText } from "./openFile";
 import { PREVIEW_FRAME_CSP, PREVIEW_SCHEME, PreviewSnapshots } from "./previewScheme";
@@ -191,7 +195,12 @@ const terminals = new TerminalManager({
 registerTerminalHandlers(terminals, fromAppPage);
 
 // The preview's frame loads its page from a scheme of its own (DES-144, `previewScheme.ts`); registered before ready.
-protocol.registerSchemesAsPrivileged([{ scheme: PREVIEW_SCHEME, privileges: { standard: true, secure: true } }]);
+// A drawing in the built-in browser (BRW-158, `drawingPages.ts`) has a scheme of its own, served in the drawings'
+// session only.
+protocol.registerSchemesAsPrivileged([
+  { scheme: PREVIEW_SCHEME, privileges: { standard: true, secure: true } },
+  { scheme: DRAWING_SCHEME, privileges: { standard: true, secure: true } },
+]);
 // With Trusted Types required: the window's preload gives the frame's documents their guard (DES-147).
 const previewSnapshots = new PreviewSnapshots(PREVIEW_FRAME_CSP);
 
@@ -202,7 +211,13 @@ const designFolderOf = (sessionId: string) => {
   const meta = watcher?.session(sessionId);
   return meta ? { root: designRoot(meta, resolve(designsDir(gremlinHome(process.env)))), strict: strictDesignRoot(meta) } : null;
 };
+// The drawings the built-in browser shows (BRW-158): each load reads the file again with the preview's checks.
+const drawings = new DrawingPages((sessionId, path) => readHtml(designFolderOf(sessionId), path));
+/** Set once the browser's handlers are registered (below). */
+let browserHandlers: BrowserHandlers | null = null;
 const htmlPreview = registerHtmlPreviewHandlers({
+  drawings,
+  openDrawing: (sender, url) => browserHandlers?.openDrawing(sender, url) ?? Promise.resolve(false),
   folderOf: designFolderOf,
   fromAppPage,
   openExternal: (url) => shell.openExternal(url),
@@ -212,6 +227,61 @@ const htmlPreview = registerHtmlPreviewHandlers({
 });
 // «PNG» / «PDF» of the preview (DES-145): the same root, rendered in a hidden window of its own session.
 registerHtmlExportHandler({ folderOf: designFolderOf, fromAppPage, language: uiLanguage });
+
+/**
+ * The browser's last address (BRW-154): a page that rewrites its address as the user types or scrolls must not rewrite
+ * the prefs file each time, so the latest one waits a second (a repeat writes nothing) and the quit writes what is left.
+ */
+const browserUrlSaver = (() => {
+  let written: string | null | undefined;
+  let next: string | null | undefined;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const flush = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (next === undefined || next === written) return;
+    written = next;
+    try {
+      prefs.save({ browser: next ? { lastUrl: next } : {} });
+    } catch (err) {
+      console.error("cannot save window state:", err);
+    }
+  };
+  return {
+    set(url: string | null) {
+      next = url;
+      // «Очистить данные браузера» forgets it at once.
+      if (url === null) return flush();
+      timer ??= setTimeout(flush, 1000);
+    },
+    flush,
+  };
+})();
+
+// The built-in browser of the right panel (BRW-154): its own persistent profile, the last address in the prefs, every
+// download asked in a dialog on the window of the tab that started it.
+browserHandlers = registerBrowserHandlers({
+  fromAppPage,
+  session: () => session.fromPartition(BROWSER_PARTITION),
+  drawingSession: () => session.fromPartition(DRAWING_PARTITION, { cache: false }),
+  drawings,
+  scrollbarDir: join(userData, "browser-scrollbars"),
+  lastUrl: () => prefs.load().browser?.lastUrl ?? null,
+  saveUrl: (url) => browserUrlSaver.set(url),
+  openExternal: (url) => {
+    shell.openExternal(url).catch((err: unknown) => console.error(`cannot open ${new URL(url).origin} in the browser:`, err));
+  },
+  sessionDeps: {
+    appName: app.name,
+    downloadsDir: () => app.getPath("downloads"),
+    confirmDownload: async (request) => {
+      const options = downloadDialog(uiLanguage(), request);
+      const win = windowOfBrowserTab(request.contentsId);
+      const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+      return response === 0;
+    },
+  },
+});
 
 // The app's own updates (REL-129): only in the packaged app; a dev run checks nothing. The release server is
 // GitHub's API unless the process was started with UPDATE_API_ENV (the live check's local server).
@@ -274,7 +344,7 @@ let quitting = false;
 /** Main's own connection, the shells and the daemon this app started. */
 const shutdown = () =>
   runShutdown({
-    stop: [() => updater?.stop(), () => watcher?.stop()],
+    stop: [() => updater?.stop(), () => watcher?.stop(), () => browserUrlSaver.flush()],
     // The browser's snapshots of the HTML preview (DES-144) go with the app: the quit waits for the opens under way and
     // their cleanup (DES-150).
     wait: [() => terminals.closeAll(), () => daemon.stop(), () => htmlPreview.close()],

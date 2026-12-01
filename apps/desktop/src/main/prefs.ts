@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { isLanguageChoice } from "../shared/language";
 import { isThemeChoice } from "../shared/theme";
-import type { DefaultsPrefs, DraftPrefs, ModelRefPrefs, RightPanelPrefs, UiPrefs } from "../shared/api";
+import { webUrl } from "../shared/webUrl";
+import type { BrowserPrefs, DefaultsPrefs, DraftPrefs, ModelRefPrefs, RightPanelPrefs, UiPrefs } from "../shared/api";
 
 const MAX_PROJECTS = 1000;
 const MAX_KEYS = 50;
@@ -53,7 +54,16 @@ export function sanitizePrefs(raw: unknown): UiPrefs {
   if (isThemeChoice(r.theme) && r.theme !== "system") out.theme = r.theme;
   // On is the default: only `false` is written (REL-129).
   if (r.autoUpdate === false) out.autoUpdate = false;
+  const browser = sanitizeBrowser(r.browser);
+  if (browser) out.browser = browser;
   return out;
+}
+
+/** The built-in browser (BRW-154): its last address, only an http(s) one. */
+function sanitizeBrowser(raw: unknown): BrowserPrefs | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const url = webUrl((raw as Record<string, unknown>).lastUrl);
+  return url ? { lastUrl: url } : undefined;
 }
 
 const isRef = (x: unknown): x is ModelRefPrefs => {
@@ -129,7 +139,7 @@ export class PrefsFile {
   save(patch: unknown): void {
     const p = patch && typeof patch === "object" ? (patch as Record<string, unknown>) : {};
     const next: Record<string, unknown> = { ...this.load() };
-    for (const key of ["lastSessionId", "projectOrder", "collapsedProjects", "rightPanel", "drafts", "defaults", "language", "sidebarMode", "theme", "autoUpdate"] as const) if (key in p) next[key] = p[key];
+    for (const key of ["lastSessionId", "projectOrder", "collapsedProjects", "rightPanel", "drafts", "defaults", "language", "sidebarMode", "theme", "autoUpdate", "browser"] as const) if (key in p) next[key] = p[key];
     this.prefs = sanitizePrefs(next);
     mkdirSync(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.tmp`;

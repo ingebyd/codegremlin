@@ -6,9 +6,10 @@ import type { RightPanelPrefs } from "../../../../shared/api";
 
 /**
  * Tabs: «Среда» of a session, «Изменения» of a session with a folder in git (PANEL-093, DESIGN-SPEC 8.2),
- * «Чип» of an open chip (CHIP-026, DESIGN-SPEC 8.4), «Терминал» of a root session (PANEL-094, DESIGN-SPEC 8.3).
+ * «Чип» of an open chip (CHIP-026, DESIGN-SPEC 8.4), «Терминал» of a root session (PANEL-094, DESIGN-SPEC 8.3),
+ * «Браузер» of the window, whatever session is open (BRW-154).
  */
-export type PanelTabId = "env" | "chip" | "changes" | "terminal" | "preview";
+export type PanelTabId = "env" | "chip" | "changes" | "terminal" | "preview" | "browser";
 
 /** DESIGN-SPEC 8: 320 by default, at least 280, at most half the window. */
 export const PANEL_WIDTH = { default: 320, min: 280 } as const;
@@ -107,6 +108,11 @@ export const panelActions = {
   /** A click on an HTML card (DES-144): the panel open on «Просмотр» of that file. */
   showPreview(target: PreviewTarget) {
     usePanelStore.setState({ open: true, tab: "preview", preview: { ...target } });
+    save();
+  },
+  /** The agent opened a page, or its browser call was clicked (BRW-157): the panel open on «Браузер». */
+  showBrowser() {
+    usePanelStore.setState({ open: true, tab: "browser" });
     save();
   },
   /** «×» of the «Просмотр» tab: back to «Среда». */

@@ -401,3 +401,16 @@ describe("waiting session outside the chat", () => {
     expect(notificationFor({ session: plain, kind: "waiting" }, [plain], "ru").body).toBe("Ждёт вашего ответа");
   });
 });
+
+describe("dev_server card (BRW-155)", () => {
+  test("the subject is the start command; the folder and port show, so two packages' cards differ", async () => {
+    const { requestSubject } = await import("./text");
+    const subject = requestSubject({ tool: "dev_server", args: { action: "start", command: "pnpm dev", cwd: "apps/web", port: 5173 } });
+    expect(subject.line).toBe("start pnpm dev");
+    expect(subject.details).toEqual([
+      { name: "cwd", text: "apps/web" },
+      { name: "port", text: "5173" },
+    ]);
+    expect(requestSubject({ tool: "dev_server", args: { action: "start", command: "pnpm dev" } }).details).toEqual([]);
+  });
+});

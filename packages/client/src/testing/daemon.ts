@@ -77,6 +77,8 @@ export interface DaemonOptions {
   connectorCatalog?: DaemonServerOptions["connectorCatalog"];
   /** The agent's memory (MEM-128) in `<home>/memory`. Default: none. */
   memory?: boolean;
+  /** The `browser_*` tools (BRW-157), with a model window that fits them. Default: none. */
+  browserTools?: boolean;
   /** The chat index (MEM-129) in `<home>/memory.sqlite`, closed with the daemon. Default: none. */
   chatIndex?: boolean;
 }
@@ -95,7 +97,8 @@ export async function startDaemon(
   const chatIndex = opts.chatIndex ? new ChatIndex(join(home.home, "memory.sqlite")) : undefined;
   const manager = new SessionManager({
     streamFn: llm.streamFn,
-    modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+    modelFactory: (id) => localModel(id, opts.browserTools ? 32_768 : 4096, "http://llm.test/v1"),
+    ...(opts.browserTools ? { browserTools: true } : {}),
     toolsFactory: createTools,
     store: home.store,
     systemPrompt: systemPromptBuilder(),

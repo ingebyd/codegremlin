@@ -72,7 +72,8 @@ export function parseUrl(raw: unknown): URL | null {
   }
 }
 
-async function addressesOf(url: URL, resolve: Resolver, signal?: AbortSignal): Promise<ResolvedAddress[]> {
+/** Every address of `url`'s host (the host itself when it is an address). */
+export async function addressesOf(url: URL, resolve: Resolver, signal?: AbortSignal): Promise<ResolvedAddress[]> {
   const host = bareHost(url);
   const family = isIP(host);
   if (family) return [{ address: host, family: family === 6 ? 6 : 4 }];

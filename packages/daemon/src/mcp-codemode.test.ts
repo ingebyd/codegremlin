@@ -99,7 +99,8 @@ async function setup(settings: Partial<McpToolSettings> = { mode: "code" }, sess
   const events: ServerMessage[] = [];
   const manager = new SessionManager({
     streamFn: llms.streamFn,
-    modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+    // The tools' definitions and the system prompt (dev_server included, BRW-155) leave a 4096 window too little room.
+    modelFactory: (id) => localModel(id, 8192, "http://llm.test/v1"),
     toolsFactory: createTools,
     systemPrompt: systemPromptBuilder(),
     maxConcurrent: 10,
@@ -153,7 +154,7 @@ describe("switching by the threshold and the modes", () => {
     const s = await create(manager, "over");
     await settled(manager, s.id);
     const ctx = llm("over").calls[0]!;
-    expect(toolNames(ctx)).toEqual(["read", "write", "edit", "bash", "start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "design_list", "design_read", "design_show", "script", "mcp_search", "mcp_describe"]);
+    expect(toolNames(ctx)).toEqual(["read", "write", "edit", "bash", "start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "design_list", "design_read", "design_show", "dev_server", "script", "mcp_search", "mcp_describe"]);
     const scriptTool = ctx.tools!.find((t) => t.name === "script")!;
     expect(scriptTool.description).toContain("MCP servers: fake (12 tools).");
     expect(ctx.systemPrompt).toContain("# MCP tools and scripts");

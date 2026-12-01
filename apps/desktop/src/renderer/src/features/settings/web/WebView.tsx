@@ -2,7 +2,7 @@
 // the web tools, the user's SearXNG address with «Сохранить», and «Проверить» (one test search through `web.test`) with
 // a result in words; a SearXNG that does not serve JSON gets the `settings.yml` lines to add. Presentational: data and
 // actions come through props (connected.tsx).
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import type { ClientError, WebSettings, WebTest } from "@code-gremlin/client";
@@ -31,6 +31,8 @@ export interface WebViewProps {
   onCheck(url: string | undefined): void;
   /** The field changed: an earlier check or error no longer applies. */
   onDraft?(): void;
+  /** Blocks after the section's own (BRW-154: «Очистить данные браузера»), shown whatever the daemon supports. */
+  extra?: ReactNode;
 }
 
 /** What SearXNG's `settings.yml` needs for the JSON answers. */
@@ -61,7 +63,7 @@ export function webErrorText(t: TFunction, error: ClientError): string {
   }
 }
 
-export function WebView({ unsupported, settings, busy, check, error, onEnabled, onSaveUrl, onCheck, onDraft }: WebViewProps) {
+export function WebView({ unsupported, settings, busy, check, error, onEnabled, onSaveUrl, onCheck, onDraft, extra }: WebViewProps) {
   const { t } = useTranslation();
   const saved = settings?.searxngUrl ?? "";
   const [draft, setDraft] = useState<string | null>(null);
@@ -76,6 +78,7 @@ export function WebView({ unsupported, settings, busy, check, error, onEnabled, 
     return (
       <SettingsPage title={t("settings.sections.web")} subtitle={t("settingsWeb.subtitle")}>
         <p className={s.note}>{t("settingsWeb.unsupported")}</p>
+        {extra}
       </SettingsPage>
     );
   }
@@ -132,6 +135,7 @@ export function WebView({ unsupported, settings, busy, check, error, onEnabled, 
       </SettingsBlock>
       {check && <CheckResult check={check} />}
       {error && <SettingsError>{webErrorText(t, error)}</SettingsError>}
+      {extra}
     </SettingsPage>
   );
 }

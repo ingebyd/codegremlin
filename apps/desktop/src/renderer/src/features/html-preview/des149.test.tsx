@@ -276,7 +276,7 @@ describe("the toolbar", () => {
     expect(titles(groups[1]!)).toEqual(["Комментарии: выберите элемент или обведите участок"]);
     expect(titles(groups[2]!).every(Boolean)).toBe(true);
     expect(titles(groups[2]!)).toHaveLength(2);
-    expect(titles(groups[3]!)).toEqual(["Обновить", "Открыть в браузере", "Показать в Finder"]);
+    expect(titles(groups[3]!)).toEqual(["Обновить", "Открыть в браузере", "Открыть во встроенном браузере", "Показать в Finder"]);
     // Separators between the groups, three of them.
     expect(groups[0]!.parentElement!.querySelectorAll(":scope > [aria-hidden=true]")).toHaveLength(3);
     // The size sits by the name, not among the buttons.

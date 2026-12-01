@@ -2,7 +2,7 @@
 // It runs in every frame of the app window (`nodeIntegrationInSubFrames`, DES-147): a subframe is the HTML preview or a
 // document nested in it, which gets no API, only the guard that takes WebRTC away before its scripts run.
 import { contextBridge, ipcRenderer } from "electron";
-import { APP_VERSION_ARG, HOME_DIR_ARG, IPC, type AgentApi, type DaemonStatus, type HtmlExportResult, type HtmlPreviewRead, type HtmlPreviewStat, type TerminalOpenResult, type UiPrefs, type UpdateInstallResult, type UpdateState } from "../shared/api";
+import { APP_VERSION_ARG, HOME_DIR_ARG, IPC, type AgentApi, type BrowserActionResult, type BrowserState, type DaemonStatus, type HtmlExportResult, type HtmlPreviewRead, type HtmlPreviewStat, type TerminalOpenResult, type UiPrefs, type UpdateInstallResult, type UpdateState } from "../shared/api";
 import { isLanguageChoice, type LanguageChoice } from "../shared/language";
 import { languageFeed } from "./languageFeed";
 import { BLOCKED_GLOBALS, previewFrameGuard } from "../shared/previewFrameGuard";
@@ -84,8 +84,33 @@ function exposeAgentApi(): void {
       stat: (sessionId, path) => ipcRenderer.invoke(IPC.htmlStat, sessionId, path) as Promise<HtmlPreviewStat>,
       read: (sessionId, path) => ipcRenderer.invoke(IPC.htmlRead, sessionId, path) as Promise<HtmlPreviewRead>,
       openInBrowser: (sessionId, path) => ipcRenderer.invoke(IPC.htmlOpen, sessionId, path) as Promise<boolean>,
+      openInAppBrowser: (sessionId, path) => ipcRenderer.invoke(IPC.htmlOpenInApp, sessionId, path) as Promise<boolean>,
       reveal: (sessionId, path) => ipcRenderer.invoke(IPC.htmlReveal, sessionId, path) as Promise<boolean>,
       export: (sessionId, path, format, width) => ipcRenderer.invoke(IPC.htmlExport, sessionId, path, format, width) as Promise<HtmlExportResult>,
+    },
+    browser: {
+      state: () => ipcRenderer.invoke(IPC.browserState) as Promise<BrowserState>,
+      onState: (listener) => {
+        const handler = (_e: unknown, state: unknown) => {
+          if (state && typeof state === "object" && Array.isArray((state as { tabs?: unknown }).tabs)) listener(state as BrowserState);
+        };
+        ipcRenderer.on(IPC.browserChanged, handler);
+        return () => ipcRenderer.removeListener(IPC.browserChanged, handler);
+      },
+      newTab: (url) => ipcRenderer.send(IPC.browserCommand, "new", url),
+      open: (url) => ipcRenderer.send(IPC.browserCommand, "open", url),
+      closeTab: (id) => ipcRenderer.send(IPC.browserCommand, "close", id),
+      selectTab: (id) => ipcRenderer.send(IPC.browserCommand, "select", id),
+      navigate: (id, url) => ipcRenderer.send(IPC.browserCommand, "navigate", id, url),
+      back: (id) => ipcRenderer.send(IPC.browserCommand, "back", id),
+      forward: (id) => ipcRenderer.send(IPC.browserCommand, "forward", id),
+      reload: (id) => ipcRenderer.send(IPC.browserCommand, "reload", id),
+      stop: (id) => ipcRenderer.send(IPC.browserCommand, "stop", id),
+      openExternal: (id) => ipcRenderer.send(IPC.browserCommand, "external", id),
+      setBounds: (bounds) => ipcRenderer.send(IPC.browserBounds, bounds),
+      clearData: () => ipcRenderer.invoke(IPC.browserClear) as Promise<boolean>,
+      act: (request) => ipcRenderer.invoke(IPC.browserAction, request) as Promise<BrowserActionResult>,
+      cancel: (id) => ipcRenderer.send(IPC.browserCancel, id),
     },
     updates: {
       state: () => ipcRenderer.invoke(IPC.updateState) as Promise<UpdateState>,

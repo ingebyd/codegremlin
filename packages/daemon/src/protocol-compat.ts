@@ -284,3 +284,11 @@ export const SERVER_RECHECK_PROTOCOL = 29;
 export function supportsServerRecheck(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= SERVER_RECHECK_PROTOCOL;
 }
+
+/** The protocol version from which the daemon has the browser tools (`browser.host`, `browserAction`, BRW-157). */
+export const BROWSER_PROTOCOL = 37;
+
+/** Whether a daemon of this protocol version sends browser actions to a window that says `browser.host` (BRW-157). */
+export function supportsBrowser(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= BROWSER_PROTOCOL;
+}

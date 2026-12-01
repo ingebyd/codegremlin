@@ -13,10 +13,11 @@
 // The toolbar (DES-149): the file's row (name, size, close), then the tools in groups with separators: view, comments,
 // export, file.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ExternalLink, FileDown, FolderSearch, ImageDown, MessageSquarePlus, Monitor, RotateCw, Smartphone, Tablet, X, type LucideIcon } from "lucide-react";
+import { ExternalLink, FileDown, FolderSearch, Globe, ImageDown, MessageSquarePlus, Monitor, RotateCw, Smartphone, Tablet, X, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { HtmlExportError, HtmlExportFormat, HtmlPreviewError, HtmlPreviewRead, HtmlPreviewStat } from "../../../../shared/api";
 import { panelActions, type PreviewTarget } from "@/features/right-panel/panelStore";
+import { browserAvailable } from "@/features/browser/store";
 import { useBytes } from "@/features/transcript/ToolCallRow";
 import { Icon, IconButton } from "@/ui";
 import { CommentsBar, CommentsLayer, usePreviewComments } from "./comments/PreviewComments";
@@ -235,6 +236,15 @@ export function HtmlPreviewTab({ target }: { target: PreviewTarget }) {
               }}
             />
             <IconButton icon={ExternalLink} size={22} label={t("htmlPreview.openInBrowser")} title={t("htmlPreview.openInBrowser")} disabled={!api} onClick={() => void api?.openInBrowser(sessionId, path)} />
+            {/* BRW-158: the drawing in the «Браузер» tab, without network; the panel follows once main opened it. */}
+            <IconButton
+              icon={Globe}
+              size={22}
+              label={t("htmlPreviewApp.openInApp")}
+              title={t("htmlPreviewApp.openInApp")}
+              disabled={!api?.openInAppBrowser || !browserAvailable()}
+              onClick={() => void api?.openInAppBrowser?.(sessionId, path).then((ok) => ok && panelActions.showBrowser())}
+            />
             <IconButton icon={FolderSearch} size={22} label={t("htmlPreview.reveal")} title={t("htmlPreview.reveal")} disabled={!api} onClick={() => void api?.reveal(sessionId, path)} />
           </div>
         </div>

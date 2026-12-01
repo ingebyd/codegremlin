@@ -10,41 +10,88 @@
   opacity: 0.45;
 }
 
-/* The row of tabs: scrolls sideways when they do not fit a narrow panel (280), so each stays reachable. */
-.tabs {
+/*
+ * Left of the icons (BRW-162: the browser's tabs): as wide as its content, shrinking to nothing before the icons do,
+ * at least 16 from them. Not a window drag area, so its tabs scroll and click; the gap and the rest still drag.
+ */
+.lead {
   display: flex;
+  flex: 0 1 auto;
   align-items: center;
-  gap: 4px;
   min-width: 0;
-  overflow-x: auto;
-}
-.tabs::-webkit-scrollbar {
-  display: none;
+  height: 100%;
+  margin-right: 16px;
+  -webkit-app-region: no-drag;
 }
 
-/* «Tab» (screen 1): 28 tall, radius 6, padding [0, 10], 13; the open tab raised, text-1, 500. */
-.tab {
+/*
+ * The row of tabs (BRW-160): icon buttons at the right end of the header, as the right panel of Claude Code.
+ * At most five, so they fit the narrowest panel (280). It never shrinks below them (BRW-162: `lead` gives way).
+ */
+.tabs {
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* «Tab»: a 28 icon button (IconButton's size and fills), the open one on the pressed fill, text-1. */
+.tabWrap {
+  position: relative;
   display: inline-flex;
   flex: none;
+}
+.tab {
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
+  width: 28px;
   height: 28px;
-  padding: 0 10px;
+  padding: 0;
   border: 0;
   border-radius: 6px;
   background: none;
   color: var(--text-3);
-  font-family: var(--font);
-  font-size: 13px;
-  font-weight: 400;
   cursor: default;
+  --stroke-r: 6px;
+  --stroke-c: transparent;
 }
+.tab:hover,
 .tabActive {
-  background: var(--raised);
+  background: var(--pressed-bg);
+  --stroke-shadow: var(--shadow-pressed);
+  --stroke-c: var(--pressed-stroke);
+}
+.tab:hover {
+  color: var(--text-2);
+}
+.tabActive,
+.tabActive:hover {
   color: var(--text-1);
-  font-weight: 500;
 }
 .tab:focus-visible {
   outline: var(--focus-ring);
+}
+/* The tab's name under it, right-aligned with it so it never leaves the card at the right edge. */
+.tabTip {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 3;
+}
+
+/* The open tab's name (BRW-160): 13 / 500 text-1 at the top of the content, as «Среда» on Claude Code's panel. */
+.title {
+  flex: none;
+  margin: 0;
+  padding: 14px 16px 0;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
 }
 
 /*

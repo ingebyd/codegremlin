@@ -31,16 +31,16 @@ const textOf = (content: unknown): string =>
 
 /**
  * The URLs a session may read without asking: those in the user's own messages (not those the daemon or another
- * session wrote: a chip's brief, a task's report) and those its `web_search` calls found.
+ * session wrote: a chip's brief, a task's report) and those its `web_search` calls found (not with `userOnly`).
  */
-export function knownUrls(messages: readonly AgentMessage[]): string[] {
+export function knownUrls(messages: readonly AgentMessage[], userOnly = false): string[] {
   const out: string[] = [];
   for (const m of messages) {
     if (m.role === "user") {
       const marked = m as { origin?: unknown; source?: unknown };
       if (marked.origin !== undefined || marked.source !== undefined) continue;
       out.push(...urlsIn(textOf(m.content)));
-    } else if (m.role === "toolResult" && m.toolName === WEB_SEARCH_TOOL && !m.isError) {
+    } else if (!userOnly && m.role === "toolResult" && m.toolName === WEB_SEARCH_TOOL && !m.isError) {
       const results = (m.details as { webSearch?: { results?: unknown } } | undefined)?.webSearch?.results;
       if (Array.isArray(results)) for (const r of results) if (r && typeof (r as { url?: unknown }).url === "string") out.push((r as { url: string }).url);
     }

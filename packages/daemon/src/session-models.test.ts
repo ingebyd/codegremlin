@@ -36,3 +36,33 @@ test("a scan of a connection whose URL changed meanwhile does not set the contex
   expect((await hooks.prepareRun("lm", "m")).model.contextWindow).toBe(65536);
   expect(hooks.profileDefaults("lm", "m").contextWindow).toBe(65536);
 });
+
+test("a model its server says sees images takes images (BRW-157); others stay text-only", async () => {
+  const path = join(dir, "config.json");
+  await writeFile(path, JSON.stringify({ connections: [{ id: "lm", type: "lmstudio", url: "http://127.0.0.1:1111/v1" }] }));
+  const { registry } = await ConnectionRegistry.load({ path, keys: new MemoryKeyStore(), llmUrl: "http://127.0.0.1:9931/v1" });
+  let vision = true;
+  const hooks = sessionModelHooks(registry, {
+    probe: async () => ({ online: true, models: [{ id: "eye", contextWindow: 8192, capabilities: { vision } }, { id: "plain", contextWindow: 8192 }] }),
+  });
+  expect(hooks.modelFactory("eye", "lm").input).toEqual(["text"]);
+  await hooks.probeConnection(registry.get("lm")!);
+  expect(hooks.modelFactory("eye", "lm").input).toEqual(["text", "image"]);
+  expect((await hooks.prepareRun("lm", "eye")).model.input).toEqual(["text", "image"]);
+  expect(hooks.modelFactory("plain", "lm").input).toEqual(["text"]);
+  vision = false;
+  await hooks.probeConnection(registry.get("lm")!);
+  expect(hooks.modelFactory("eye", "lm").input).toEqual(["text"]);
+});
+
+test("vision holds only for the server the scan saw: a repointed connection is text-only until a scan says otherwise", async () => {
+  const path = join(dir, "config.json");
+  await writeFile(path, JSON.stringify({ connections: [{ id: "lm", type: "lmstudio", url: "http://127.0.0.1:1111/v1" }] }));
+  const { registry } = await ConnectionRegistry.load({ path, keys: new MemoryKeyStore(), llmUrl: "http://127.0.0.1:9931/v1" });
+  const hooks = sessionModelHooks(registry, { probe: async () => ({ online: true, models: [{ id: "eye", contextWindow: 8192, capabilities: { vision: true } }] }) });
+  await hooks.probeConnection(registry.get("lm")!);
+  expect(hooks.modelFactory("eye", "lm").input).toEqual(["text", "image"]);
+  await registry.update("lm", { url: "http://127.0.0.1:2222/v1" });
+  expect(hooks.modelFactory("eye", "lm").input).toEqual(["text"]);
+  expect((await hooks.prepareRun("lm", "eye")).model.input).toEqual(["text"]);
+});

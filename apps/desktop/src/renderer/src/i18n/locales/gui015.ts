@@ -17,6 +17,8 @@ export const gui015Ru = {
   rightPanel: {
     toggle: "Правая панель",
     resize: "Ширина правой панели",
+    // BRW-160: the name of the row of icon tabs for a screen reader.
+    tabsLabel: "Вкладки правой панели",
     tabs: {
       env: "Среда",
     },
@@ -46,6 +48,7 @@ export const gui015En: typeof gui015Ru = {
   rightPanel: {
     toggle: "Right panel",
     resize: "Right panel width",
+    tabsLabel: "Right panel tabs",
     tabs: {
       env: "Environment",
     },

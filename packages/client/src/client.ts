@@ -1,6 +1,8 @@
 // Daemon protocol client: one WebSocket to the daemon, the state the UI renders, and commands.
 // No React here: runs in the browser (Electron renderer), in Electron main and in Bun.
 import type {
+  BrowserActionRequest,
+  BrowserActionResult,
   BranchSetStatus,
   BranchStatus,
   ChatMessage,
@@ -38,11 +40,12 @@ import type {
   FileDiff,
   SessionChanges,
   SessionMeta,
+  DevServerInfo,
   SessionModelRef,
   ChipProposal,
 } from "@code-gremlin/daemon/src/protocol.ts";
 import { PROTOCOL_VERSION } from "@code-gremlin/daemon/src/protocol.ts";
-import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
+import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
 import type {
   BackoffOptions,
   DeleteOptions,
@@ -251,6 +254,12 @@ type Pending =
 
 type Listener = () => void;
 
+/**
+ * Runs one action of the agent in this window's built-in browser (BRW-157): `window.agent.browser.act` in the app.
+ * `sessionId`: the session whose tool asks.
+ */
+export type BrowserHost = (request: BrowserActionRequest, sessionId: string) => Promise<BrowserActionResult>;
+
 const EMPTY_STATE: ClientState = {
   connection: { status: "idle" },
   protocol: null,
@@ -270,9 +279,10 @@ const EMPTY_STATE: ClientState = {
   memory: { settings: null, index: null },
   web: { settings: null },
   designShow: null,
+  devServers: {},
 };
 
-export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb };
+export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser };
 
 /** Key of a model of a connection in `ClientState.modelLoads` (CONN-120). */
 export function modelLoadKey(connectionId: string, modelId: string): string {
@@ -346,6 +356,12 @@ export class DaemonClient {
   private readonly nested = new Map<string, Map<string, NestedCallState[]>>();
   /** `delete` promises per session, while their request is pending. */
   private readonly deletes = new Map<string, Promise<void>>();
+  /** Runs the daemon's browser actions in this client's window (BRW-157); null: this client has no browser. */
+  private browserHost: BrowserHost | null = null;
+  /** Stops a forwarded action still waiting in the window (BRW-157). */
+  private browserCancel: ((requestId: string) => void) | null = null;
+  /** Browser actions of the daemon this client still runs (BRW-164): cancelled in the window when the socket goes. */
+  private readonly browserRunning = new Set<string>();
 
   constructor(opts: DaemonClientOptions) {
     if (opts.url === undefined && opts.port === undefined) throw new Error("DaemonClient needs `port` or `url`");
@@ -445,6 +461,8 @@ export class DaemonClient {
   /** Drops the current socket (if any) and everything tied to it. */
   private teardown(): void {
     this.generation++;
+    // The daemon already counts their requests as failed: one still waiting in a tab's queue must not run (BRW-164).
+    this.cancelBrowserActions();
     if (this.handshakeTimer !== null) clearTimeout(this.handshakeTimer);
     this.handshakeTimer = null;
     const ws = this.ws;
@@ -544,6 +562,11 @@ export class DaemonClient {
       }
       case "snapshot":
         this.onSnapshot(msg.id, msg.messages, msg.waiting ?? []);
+        // BRW-155: the session's dev servers as of now (none from a daemon before protocol 36).
+        this.setDevServers(msg.id, Array.isArray(msg.devServers) ? msg.devServers : []);
+        return;
+      case "devServers":
+        if (typeof msg.id === "string" && Array.isArray(msg.servers)) this.setDevServers(msg.id, msg.servers);
         return;
       case "waiting":
         this.onWaiting(msg.id, msg.messages);
@@ -691,6 +714,15 @@ export class DaemonClient {
         return;
       case "plan":
         // Likewise on the session (`SessionMeta.plan`, CHAT-098).
+        return;
+      case "browserCancel":
+        if (typeof msg.requestId === "string") {
+          this.browserRunning.delete(msg.requestId);
+          this.browserCancel?.(msg.requestId);
+        }
+        return;
+      case "browserAction":
+        if (typeof msg.requestId === "string" && msg.request && typeof msg.request === "object") this.runBrowserAction(msg.id, msg.requestId, msg.request);
         return;
       case "designShow":
         // DES-144: the GUI opens its preview of the file; `seq` tells a new ask from the last one.
@@ -985,6 +1017,8 @@ export class DaemonClient {
       memory: { settings: msg.memorySettings ?? null, index: null },
       // A daemon before protocol 30 has no web tools.
       web: { settings: msg.webSettings ?? null },
+      // Dev servers come again with each session's events and snapshot (BRW-155); a restarted daemon has none.
+      devServers: {},
     });
     // The global MCP servers (a daemon from before M5 refuses: the list stays not loaded).
     this.listMcpServers().catch(() => {});
@@ -992,6 +1026,9 @@ export class DaemonClient {
     // `created` arrived but the link dropped before the session did: it counts only if the daemon still has it.
     const known = new Set(msg.sessions.map((s) => s.id));
     this.settleCreated((id) => known.has(id));
+    // This window runs the agent's browser actions (BRW-157): said before the open session is opened again, so the
+    // daemon sends that session's actions here.
+    if (this.browserHost && supportsBrowser(this.state.protocol)) this.sendRaw({ t: "browser.host", on: true });
     // Restore the open session: its transcript may have moved on while the link was down.
     const t = this.state.transcript;
     // No caller awaits this one: a failure shows in the transcript (`status: "error"`).
@@ -1079,7 +1116,18 @@ export class DaemonClient {
     }
     const patch: Partial<ClientState> = { sessions: this.state.sessions.filter((s) => s.id !== id) };
     if (this.state.transcript?.sessionId === id) patch.transcript = null;
+    if (id in this.state.devServers) {
+      const { [id]: _gone, ...rest } = this.state.devServers;
+      patch.devServers = rest;
+    }
     this.update(patch);
+  }
+
+  /** The dev servers of session `id` (BRW-155); an empty list drops the session's entry. */
+  private setDevServers(id: string, servers: readonly DevServerInfo[]): void {
+    const { [id]: _old, ...rest } = this.state.devServers;
+    if (servers.length === 0 && !(id in this.state.devServers)) return;
+    this.update({ devServers: servers.length > 0 ? { ...rest, [id]: servers } : rest });
   }
 
   private onSnapshot(id: string, messages: ChatMessage[], waiting: ChatMessage[]): void {
@@ -1530,6 +1578,53 @@ export class DaemonClient {
       if (queue) queue.push(reqId);
       else this.pendingOpens.set(id, [reqId]);
     });
+  }
+
+  /**
+   * Makes this client the runner of the agent's browser actions (BRW-157): `host` runs one in this window's built-in
+   * browser and resolves its result (never rejects; a throw becomes a `failed` result). `null`: no longer. The daemon
+   * learns it now and after every reconnect (a daemon before protocol 37 has no browser tools: nothing is sent).
+   */
+  setBrowserHost(host: BrowserHost | null, cancel?: (requestId: string) => void): void {
+    const was = this.browserHost !== null;
+    // Another runner, or none: what the old one still holds is no longer this daemon connection's (BRW-164).
+    if (this.browserHost !== host) this.cancelBrowserActions();
+    this.browserHost = host;
+    this.browserCancel = host && cancel ? cancel : null;
+    if (was !== (host !== null) && this.state.connection.status === "connected" && supportsBrowser(this.state.protocol)) {
+      this.sendRaw({ t: "browser.host", on: host !== null });
+    }
+  }
+
+  /** Tells the window not to run the actions this client still holds (their daemon connection or runner is gone). */
+  private cancelBrowserActions(): void {
+    const cancel = this.browserCancel;
+    const ids = [...this.browserRunning];
+    this.browserRunning.clear();
+    if (cancel) for (const id of ids) cancel(id);
+  }
+
+  private runBrowserAction(sessionId: string, requestId: string, request: BrowserActionRequest): void {
+    const host = this.browserHost;
+    const gen = this.generation;
+    const answer = (result: BrowserActionResult) => {
+      this.browserRunning.delete(requestId);
+      // A reply of an older socket: that daemon connection is gone, and with it the request.
+      if (gen === this.generation) this.sendRaw({ t: "browser.result", requestId, result });
+    };
+    if (!host) {
+      answer({ ok: false, error: { code: "no_window", message: "This client has no browser." } });
+      return;
+    }
+    this.browserRunning.add(requestId);
+    let pending: Promise<BrowserActionResult>;
+    try {
+      // The daemon's id goes with the request: `browserCancel` names it.
+      pending = Promise.resolve(host({ ...request, id: requestId }, sessionId));
+    } catch (err) {
+      pending = Promise.reject(err);
+    }
+    pending.then(answer, (err: unknown) => answer({ ok: false, error: { code: "failed", message: String(err instanceof Error ? err.message : err).slice(0, 500) } }));
   }
 
   /** Forgets the open session (client side only). */
@@ -2395,6 +2490,7 @@ function foldToolMessage(
     if (m.chatRead) next.chatRead = m.chatRead;
     if (m.webSearch) next.webSearch = m.webSearch;
     if (m.webFetch) next.webFetch = m.webFetch;
+    if (m.browser) next.browser = m.browser;
     if (m.htmlLint) next.htmlLint = m.htmlLint;
     else delete next.htmlLint;
     const nested = resultCalls(m.calls, live?.get(m.toolCallId) ?? prev.calls);

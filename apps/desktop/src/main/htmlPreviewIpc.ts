@@ -4,9 +4,10 @@
 import { lstat, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron";
+import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { IPC, type HtmlPreviewRead, type HtmlPreviewStat } from "../shared/api";
 import { injectCommentBridge } from "../shared/commentBridge";
+import type { DrawingPages } from "./drawingPages";
 import { readHtml, statHtml, type DesignRootRef } from "./htmlPreview";
 import type { PreviewSnapshots } from "./previewScheme";
 
@@ -19,6 +20,10 @@ export interface HtmlPreviewDeps {
   snapshots: PreviewSnapshots;
   /** The temporary folder the app's snapshots folder (`snapshotsDir`) lives in. */
   tempDir(): string;
+  /** The drawings the built-in browser shows (BRW-158). */
+  drawings?: DrawingPages;
+  /** Opens a drawing's address in the built-in browser of the window of `sender` (`BrowserHandlers.openDrawing`). */
+  openDrawing?(sender: WebContents, url: string): Promise<boolean>;
 }
 
 /** A browser's snapshot folder in `snapshotsDir`: `<prefix>XXXXXX`. */
@@ -126,6 +131,16 @@ export function htmlPreviewHandlers(deps: HtmlPreviewDeps) {
       void p.finally(() => opening.delete(p));
       return p;
     },
+    /**
+     * «Открыть во встроенном браузере» (BRW-158): the checked file gets a drawing's address for `owner`, which the
+     * browser of the window opens (`open`). False when the file is refused or nothing opened.
+     */
+    async openInApp(owner: string, sessionId: unknown, path: unknown, open: (url: string) => Promise<boolean>): Promise<boolean> {
+      if (closed || !deps.drawings) return false;
+      const st = await statHtml(folder(sessionId), path);
+      if (!st.ok) return false;
+      return open(deps.drawings.put(owner, String(sessionId), st.path));
+    },
     async reveal(sessionId: unknown, path: unknown): Promise<boolean> {
       const st = await statHtml(folder(sessionId), path);
       if (!st.ok) return false;
@@ -158,6 +173,22 @@ export function registerHtmlPreviewHandlers(deps: HtmlPreviewDeps): { close(): P
       });
     }
     return h.read(String(id), sessionId, path);
+  });
+  const drawingOwners = new Set<number>();
+  ipcMain.handle(IPC.htmlOpenInApp, (event: IpcMainInvokeEvent, sessionId: unknown, path: unknown) => {
+    check(event);
+    const openDrawing = deps.openDrawing;
+    if (!openDrawing) return false;
+    const id = event.sender.id;
+    // A window that goes takes its drawings' addresses with it.
+    if (!drawingOwners.has(id)) {
+      drawingOwners.add(id);
+      event.sender.once("destroyed", () => {
+        drawingOwners.delete(id);
+        deps.drawings?.dropOwners(`${id}:`);
+      });
+    }
+    return h.openInApp(`${id}:`, sessionId, path, (url) => openDrawing(event.sender, url));
   });
   ipcMain.handle(IPC.htmlOpen, (event, sessionId: unknown, path: unknown) => {
     check(event);

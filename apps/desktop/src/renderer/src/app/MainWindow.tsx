@@ -13,6 +13,7 @@ import { usePanelStore } from "@/features/right-panel/panelStore";
 import { NewSessionChat } from "@/features/composer/NewSessionChat";
 import { SessionNotifications } from "@/features/notifications/SessionNotifications";
 import { DesignShowListener } from "@/features/html-preview/DesignShow";
+import { AgentBrowserHost } from "@/features/browser/AgentBrowserHost";
 import { QueueDispatcher } from "@/features/composer/QueueDispatcher";
 import { SessionComposer } from "@/features/composer/SessionComposer";
 import { Transcript } from "@/features/transcript";
@@ -104,6 +105,7 @@ export function ConnectedMainWindow() {
       <QueueDispatcher />
       <SessionNotifications />
       <DesignShowListener />
+      <AgentBrowserHost />
       {/*
         Settings (DESIGN-SPEC 11.2): the menu takes the tree's place, one card, no right panel; the
         sidebar stays docked while they are open. The sessions' sidebar and chat stay mounted under them

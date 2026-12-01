@@ -10,6 +10,9 @@ export const HOSTS: Record<string, string[]> = {
   "mixed.test": ["93.184.216.36", "192.168.1.5"],
   "meta.test": ["169.254.169.254"],
   "v6local.test": ["fd00::1"],
+  "loop.test": ["127.0.0.1"],
+  "loopmix.test": ["127.0.0.1", "10.0.0.8"],
+  "publoop.test": ["93.184.216.40", "127.0.0.1"],
 };
 
 export const fakeResolver: Resolver = async (host) => {

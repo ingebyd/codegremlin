@@ -101,6 +101,13 @@ function get(): HighlighterCore {
   return highlighter;
 }
 
+/**
+ * Time a line may take to tokenize (Shiki's default). Past it the rest of the line stays one token: a guard
+ * for the renderer, which highlights during render. The first block also compiles the grammar's regexes, so
+ * on a busy machine it can hit the limit on a short line (POLISH-154).
+ */
+export const TOKENIZE_TIME_LIMIT_MS = 500;
+
 export interface CodeToken {
   content: string;
   /** CSS color (a var() of code-tokens.css). */
@@ -117,12 +124,13 @@ export function resolveLanguage(lang: string | undefined): string | null {
 
 /**
  * Lines of colored tokens. Unknown languages and plain text give one plain token per line. The text
- * of every line, joined with "\n", is the input: nothing is dropped or reordered.
+ * of every line, joined with "\n", is the input: nothing is dropped or reordered. `timeLimitMs` per line, 0 for
+ * none (tests that check colors, not the machine's speed).
  */
-export function highlight(code: string, lang: string | undefined): CodeToken[][] {
+export function highlight(code: string, lang: string | undefined, timeLimitMs = TOKENIZE_TIME_LIMIT_MS): CodeToken[][] {
   const id = resolveLanguage(lang);
   if (!id) return code.split("\n").map((line) => [{ content: line }]);
   return get()
-    .codeToTokensBase(code, { lang: id, theme: "agent" })
+    .codeToTokensBase(code, { lang: id, theme: "agent", tokenizeTimeLimit: timeLimitMs })
     .map((line) => line.map((t) => ({ content: t.content, color: t.color })));
 }

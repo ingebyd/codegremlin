@@ -3,10 +3,14 @@
 // lines red. A running call shows an accent ring and the time since it started.
 import { useEffect, useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronDown, ChevronRight, Square, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Globe, Square, X } from "lucide-react";
 import type { ToolResultImage } from "@code-gremlin/client";
+import { useDaemonState } from "@code-gremlin/client/react";
+import { useOpenSessionStore } from "@/app/openSession";
+import { openInBrowserTab } from "@/features/browser/open";
+import { browserAvailable } from "@/features/browser/store";
 import { useFormat } from "@/i18n/format";
-import { Icon } from "@/ui";
+import { Icon, IconButton } from "@/ui";
 import { outputLines, type McpRef, type ToolCallView } from "./model";
 import s from "./Transcript.module.css";
 
@@ -46,46 +50,74 @@ export function ToolCallRow({ call, startedAt, summary, stoppedAt, defaultExpand
           ? t("toolResult.images", { count: call.images.length })
           : "");
 
+  const head = (
+    <button
+      type="button"
+      className={s.toolHead}
+      aria-expanded={canExpand ? expanded : undefined}
+      onClick={canExpand ? () => setToggled(!expanded) : undefined}
+    >
+      <span className={s.dim}>
+        <Icon icon={expanded && canExpand ? ChevronDown : ChevronRight} size={14} />
+      </span>
+      <ToolName name={call.name} mcp={call.mcp} />
+      <span ref={subjectRef} className={s.toolArgs}>
+        {call.subject}
+      </span>
+      {call.interrupted ? (
+        <>
+          <span className={s.interrupted}>
+            <Icon icon={Square} size={12} />
+          </span>
+          <span className={s.dim}>{summary ?? (startedAt !== undefined && stoppedAt !== undefined ? t("chips.interruptedFor", { seconds: Math.max(0, Math.round((stoppedAt - startedAt) / 1000)) }) : t("chips.interrupted"))}</span>
+        </>
+      ) : call.status === "running" ? (
+        <>
+          <Spinner />
+          <span className={s.dim}>{summary ?? <Elapsed since={startedAt} />}</span>
+        </>
+      ) : (
+        <>
+          <span className={call.status === "done" ? s.ok : s.fail} aria-label={t(call.status === "done" ? "transcript.tool.done" : "transcript.tool.failed")}>
+            <Icon icon={call.status === "done" ? Check : X} size={14} />
+          </span>
+          {result && <span className={s.dim}>{result}</span>}
+          {call.truncated && <span className={s.cutBadge}>{t("toolResultCut.badge")}</span>}
+        </>
+      )}
+    </button>
+  );
+
   return (
     <div className={s.tool}>
-      <button
-        type="button"
-        className={s.toolHead}
-        aria-expanded={canExpand ? expanded : undefined}
-        onClick={canExpand ? () => setToggled(!expanded) : undefined}
-      >
-        <span className={s.dim}>
-          <Icon icon={expanded && canExpand ? ChevronDown : ChevronRight} size={14} />
-        </span>
-        <ToolName name={call.name} mcp={call.mcp} />
-        <span ref={subjectRef} className={s.toolArgs}>
-          {call.subject}
-        </span>
-        {call.interrupted ? (
-          <>
-            <span className={s.interrupted}>
-              <Icon icon={Square} size={12} />
-            </span>
-            <span className={s.dim}>{summary ?? (startedAt !== undefined && stoppedAt !== undefined ? t("chips.interruptedFor", { seconds: Math.max(0, Math.round((stoppedAt - startedAt) / 1000)) }) : t("chips.interrupted"))}</span>
-          </>
-        ) : call.status === "running" ? (
-          <>
-            <Spinner />
-            <span className={s.dim}>{summary ?? <Elapsed since={startedAt} />}</span>
-          </>
-        ) : (
-          <>
-            <span className={call.status === "done" ? s.ok : s.fail} aria-label={t(call.status === "done" ? "transcript.tool.done" : "transcript.tool.failed")}>
-              <Icon icon={call.status === "done" ? Check : X} size={14} />
-            </span>
-            {result && <span className={s.dim}>{result}</span>}
-            {call.truncated && <span className={s.cutBadge}>{t("toolResultCut.badge")}</span>}
-          </>
-        )}
-      </button>
+      {call.devServerUrl && browserAvailable() ? (
+        <div className={s.toolLine}>
+          {head}
+          <DevServerOpen id={call.devServerId ?? ""} url={call.devServerUrl} />
+        </div>
+      ) : (
+        head
+      )}
       {expanded && canExpand && <ToolOutput call={call} details={details} />}
     </div>
   );
+}
+
+/**
+ * A `dev_server start` line's button (BRW-158): the server's address in the «Браузер» tab, while that server (its id and
+ * address, in the session the transcript shows) still runs; a stopped one shows none, even when another server took
+ * its port since.
+ */
+function DevServerOpen({ id, url }: { id: string; url: string }) {
+  const { t } = useTranslation();
+  const sessionId = useOpenSessionStore((st) => st.openSessionId);
+  const running = useDaemonState((st) => {
+    const list = sessionId && Object.hasOwn(st.devServers, sessionId) ? st.devServers[sessionId] : undefined;
+    return Array.isArray(list) && list.some((d) => d.id === id && d.url === url && d.status === "running");
+  });
+  if (!running) return null;
+  const label = t("devServerCall.open", { url });
+  return <IconButton icon={Globe} size={22} label={label} title={label} data-dev-server-open="" onClick={() => openInBrowserTab(url)} />;
 }
 
 /** The tool's name; an MCP tool as its server (a tag) and its own name. */

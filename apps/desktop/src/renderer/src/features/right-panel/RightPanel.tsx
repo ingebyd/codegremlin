@@ -1,17 +1,24 @@
 // Right panel (DESIGN-SPEC 8, 8.1). GUI-009 gives the card and the header row ([0,12,0,16], gap 4);
-// GUI-015 adds the tabs, the blocks of «Среда», collapsing and the resizable left edge. Presentational:
-// connected.tsx feeds it from the client and remembers its state.
-import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+// GUI-015 adds the tabs, the blocks of «Среда», collapsing and the resizable left edge. BRW-160 turns the tabs
+// into a row of icons (as the right panel of Claude Code) and names the open one in a heading over its content.
+// BRW-162: no heading over «Браузер»; its tabs go in the header, left of the icons (`lead`).
+// Presentational: connected.tsx feeds it from the client and remembers its state.
+import { createContext, useContext, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Card } from "@/shell/Card";
-import { Icon } from "@/ui";
+import { Icon, Tooltip } from "@/ui";
 import s from "./RightPanel.module.css";
 
 const HEADER_STYLE = { padding: "0 12px 0 16px", gap: 4 } as const;
 
 export interface RightPanelProps {
+  /** The icon tabs of the header (`PanelTab`). */
   tabs?: ReactNode;
+  /** The open tab's name, the heading at the top of the content (BRW-160). */
+  title?: string;
+  /** Left of the icons in the header (BRW-162: the browser's tabs): it shrinks and scrolls, the icons stay put. */
+  lead?: ReactNode;
   children?: ReactNode;
   /** No connection to the daemon (9.3): the panel at 0.45 opacity, as on screen 16. */
   offline?: boolean;
@@ -19,10 +26,28 @@ export interface RightPanelProps {
   resize?: PanelResizeProps;
 }
 
-export function RightPanel({ tabs, children, offline, resize }: RightPanelProps) {
+export function RightPanel({ tabs, title, lead, children, offline, resize }: RightPanelProps) {
+  const { t } = useTranslation();
+  // The tab under the pointer: the row shows one tooltip, the hovered tab's over the focused one's.
+  const [hovered, setHovered] = useState<string | null>(null);
   return (
     <div className={s.panel} data-offline={offline || undefined}>
-      <Card header={tabs ? <div className={s.tabs}>{tabs}</div> : null} headerStyle={HEADER_STYLE}>
+      <Card
+        header={
+          tabs ? (
+            <>
+              {lead && <div className={s.lead}>{lead}</div>}
+              <TabRowContext.Provider value={{ hovered, setHovered }}>
+                <div className={s.tabs} role="tablist" aria-label={t("rightPanel.tabsLabel")} onKeyDown={onTabKey}>
+                  {tabs}
+                </div>
+              </TabRowContext.Provider>
+            </>
+          ) : null
+        }
+        headerStyle={HEADER_STYLE}
+      >
+        {title && <h2 className={s.title}>{title}</h2>}
         {children}
       </Card>
       {resize && <PanelResizeHandle {...resize} />}
@@ -30,13 +55,82 @@ export function RightPanel({ tabs, children, offline, resize }: RightPanelProps)
   );
 }
 
-/** A tab of the header: «Среда» on raised when it is the open one. */
-export function PanelTab({ active, children, onClick }: { active?: boolean; children: ReactNode; onClick?(): void }) {
+const TabRowContext = createContext<{ hovered: string | null; setHovered(label: string | null): void } | null>(null);
+
+/** Arrows (and Home, End) move the focus along the row, as a tablist does; Enter or Space opens the focused tab. */
+function onTabKey(e: KeyboardEvent<HTMLDivElement>) {
+  const tabs = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
+  const at = tabs.indexOf(document.activeElement as HTMLElement);
+  if (at < 0 || !tabs.length) return;
+  const next =
+    e.key === "ArrowRight" ? (at + 1) % tabs.length
+    : e.key === "ArrowLeft" ? (at - 1 + tabs.length) % tabs.length
+    : e.key === "Home" ? 0
+    : e.key === "End" ? tabs.length - 1
+    : -1;
+  if (next < 0) return;
+  e.preventDefault();
+  tabs[next]!.focus();
+}
+
+export interface PanelTabProps {
+  icon: LucideIcon;
+  /** The tab's name: its `aria-label` and the tooltip under the icon. */
+  label: string;
+  active?: boolean;
+  onClick?(): void;
+}
+
+/**
+ * A tab of the header (BRW-160): a 28 icon button, the open one on the pressed fill. The pointer over it or
+ * keyboard focus shows its name in a tooltip under it (one per row: the hovered tab's wins). Only the open tab
+ * is in the Tab order; the arrows reach the others.
+ */
+export function PanelTab({ icon, label, active, onClick }: PanelTabProps) {
+  const row = useContext(TabRowContext);
+  const [ownHover, setOwnHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const hovered = row ? row.hovered : ownHover ? label : null;
+  const setHover = (on: boolean) => {
+    if (row) row.setHovered(on ? label : row.hovered === label ? null : row.hovered);
+    else setOwnHover(on);
+  };
+  const onFocus = (e: FocusEvent<HTMLButtonElement>) => setFocus(focusVisible(e.currentTarget));
+  const tip = hovered === label || (focus && hovered === null);
   return (
-    <button type="button" role="tab" aria-selected={!!active} className={active ? `${s.tab} ${s.tabActive}` : s.tab} onClick={onClick}>
-      {children}
-    </button>
+    <span className={s.tabWrap}>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={!!active}
+        aria-label={label}
+        tabIndex={active ? 0 : -1}
+        data-stroke=""
+        className={active ? `${s.tab} ${s.tabActive}` : s.tab}
+        onClick={() => {
+          setHover(false);
+          setFocus(false);
+          onClick?.();
+        }}
+        onPointerEnter={() => setHover(true)}
+        onPointerLeave={() => setHover(false)}
+        onFocus={onFocus}
+        onBlur={() => setFocus(false)}
+      >
+        <Icon icon={icon} size={16} />
+      </button>
+      {tip && <Tooltip className={s.tabTip}>{label}</Tooltip>}
+    </span>
   );
+}
+
+/** Focus from the keyboard, not from a click (a click leaves no tooltip behind). */
+function focusVisible(el: HTMLElement): boolean {
+  try {
+    return el.matches(":focus-visible");
+  } catch {
+    return false;
+  }
 }
 
 /** The scrolling body of a tab: padding 16, blocks 20 apart. */

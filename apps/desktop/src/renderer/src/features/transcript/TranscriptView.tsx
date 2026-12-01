@@ -15,6 +15,7 @@ import { TurnSummaryBlock } from "@/features/turn-summary/TurnSummaryBlock";
 import { TurnChangesBlock } from "@/features/turn-changes/TurnChangesBlock";
 import { ChatFinds, MemoryNote } from "@/features/memory/MemoryParts";
 import { WebFetchNote, WebSearchFinds } from "@/features/web/WebParts";
+import { BrowserCallNote } from "@/features/browser/BrowserCall";
 import { HtmlFileCard } from "@/features/html-preview/HtmlFileCard";
 import { CommentsMessage } from "@/features/html-preview/comments/CommentsMessage";
 import { parseCommentsMessage } from "@/features/html-preview/comments/model";
@@ -302,6 +303,8 @@ const Item = memo(function Item({ item, startedAt, endedAt }: { item: Transcript
       return <WebSearchFinds search={item.search} />;
     case "webFetch":
       return <WebFetchNote fetch={item.fetch} />;
+    case "browserCall":
+      return <BrowserCallNote browser={item.browser} {...(item.target ? { target: item.target } : {})} />;
     case "htmlFile":
       return <HtmlFileCard op={item.op} path={item.path} {...(item.bytes !== undefined ? { bytes: item.bytes } : {})} {...(item.lint !== undefined ? { lint: item.lint } : {})} />;
     case "compaction":

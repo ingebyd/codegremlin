@@ -31,6 +31,7 @@ import {
   type MemoryWrite,
   type WebFetchResult,
   type WebSearchResult,
+  type BrowserCallInfo,
 } from "@code-gremlin/client";
 
 export type ToolStatus = "running" | "done" | "error";
@@ -62,6 +63,10 @@ export interface ToolCallView {
   images?: readonly ToolResultImage[];
   /** The model got the result cut (COMPACT-063); `output` is still the whole result. */
   truncated?: ToolResultTruncation;
+  /** `dev_server start` that answered (BRW-158): the server's address, which the row opens in «Браузер». */
+  devServerUrl?: string;
+  /** With `devServerUrl`: the server's id in its session (`dev-1`). */
+  devServerId?: string;
 }
 
 /** Server and tool of an MCP call. */
@@ -231,6 +236,12 @@ export type TranscriptItem =
   | { kind: "webSearch"; key: string; callId: string; search: WebSearchResult }
   /** A `web_fetch` call that read a page (WEB-136): domain, title, size, «обрезано»; a click opens the URL in the browser. */
   | { kind: "webFetch"; key: string; callId: string; fetch: WebFetchResult }
+  /**
+   * A `browser_*` call that did its action (BRW-157): what it did, the page's host and title; a click opens the
+   * «Браузер» tab. `target`: what the call named (a ref, the keys, the query), from its arguments. A running or failed
+   * call, and a screenshot (its picture is in the row), stay tool rows.
+   */
+  | { kind: "browserCall"; key: string; callId: string; browser: BrowserCallInfo; target?: string }
   /**
    * A `write` or `edit` of a `.html` file that did not fail (DES-144): the compact card (file name, size, the linter's
    * finding count when the result carries one); a click opens «Просмотр» in the right panel. `bytes`: the size a
@@ -467,6 +478,37 @@ function webItem(key: string, state: ToolCallState): TranscriptItem | null {
   return null;
 }
 
+/** Whether `name` is a tool of the built-in browser (packages/daemon/src/browser/tools.ts; BRW-157). */
+export function isBrowserTool(name: string): boolean {
+  return /^browser_(navigate|read|find|click|type|key|scroll|screenshot|console|network|tabs)$/.test(name);
+}
+
+/** What a browser call names, shown after its action: a ref, the keys, the query; never the text it types. */
+function browserTarget(name: string, args: Record<string, unknown>): string {
+  const s = (k: string) => (typeof args[k] === "string" ? (args[k] as string) : "");
+  switch (name) {
+    case "browser_click":
+      return s("ref") || (typeof args.x === "number" && typeof args.y === "number" ? `${args.x}, ${args.y}` : "");
+    case "browser_type":
+    case "browser_scroll":
+      return s("ref") || s("direction");
+    case "browser_key":
+      return s("keys");
+    case "browser_find":
+      return s("query") ? `«${s("query")}»` : "";
+    default:
+      return "";
+  }
+}
+
+/** The item of a browser call that has its result (BRW-157); null: a tool row (running, failed, cut, a screenshot). */
+function browserItem(key: string, state: ToolCallState): TranscriptItem | null {
+  if (state.status !== "done" || state.truncated || !state.browser || !isBrowserTool(state.name)) return null;
+  if (state.images?.length) return null;
+  const target = browserTarget(state.name, isRecord(state.args) ? state.args : {});
+  return { kind: "browserCall", key, callId: state.id, browser: state.browser, ...(target ? { target } : {}) };
+}
+
 /** Whether a path names an HTML file the preview shows (DES-144). */
 export function isHtmlPath(path: string): boolean {
   return /\.html?$/i.test(path);
@@ -557,6 +599,8 @@ function callItem(key: string, state: ToolCallState): TranscriptItem {
   if (memory) return memory;
   const web = webItem(key, state);
   if (web) return web;
+  const browser = browserItem(key, state);
+  if (browser) return browser;
   const html = htmlFileItem(key, state);
   if (html) return html;
   // A failed `turn_summary` (bad arguments, a stop) stays a row: it says why no summary is shown.
@@ -666,7 +710,7 @@ const TURN_START: readonly TranscriptItem["kind"][] = ["user", "brief", "taskRep
 const RUN_END: readonly TranscriptItem["kind"][] = ["turnStats", "turnError", "stopped", "chipStopped"];
 
 /** What the agent did in a turn. */
-const AGENT_WORK: readonly TranscriptItem["kind"][] = ["text", "thinking", "tool", "script", "planUpdate", "summaryCall", "question", "chipProposal", "chips", "memoryNote", "chatFinds", "webSearch", "webFetch", "htmlFile"];
+const AGENT_WORK: readonly TranscriptItem["kind"][] = ["text", "thinking", "tool", "script", "planUpdate", "summaryCall", "question", "chipProposal", "chips", "memoryNote", "chatFinds", "webSearch", "webFetch", "browserCall", "htmlFile"];
 
 /** Items that close a turn after its last reply: the plan and the summary go before them (the plan before the summary). */
 const TURN_TAIL: readonly TranscriptItem["kind"][] = ["turnSummary", "turnChanges", "turnStats", "turnError", "stopped", "chipStopped", "openError", "taskReport", "taskQuestion", "taskNote", "compaction", "compacting", "compactionFailed", "modelChange"];
@@ -1024,6 +1068,8 @@ function sameItem(a: TranscriptItem, b: TranscriptItem): boolean {
       return a.kind === "webSearch" && b.kind === "webSearch" && a.callId === b.callId && (a.search === b.search || JSON.stringify(a.search) === JSON.stringify(b.search));
     case "webFetch":
       return a.kind === "webFetch" && b.kind === "webFetch" && a.callId === b.callId && (a.fetch === b.fetch || JSON.stringify(a.fetch) === JSON.stringify(b.fetch));
+    case "browserCall":
+      return b.kind === "browserCall" && a.callId === b.callId && a.target === b.target && (a.browser === b.browser || JSON.stringify(a.browser) === JSON.stringify(b.browser));
     case "htmlFile":
       return b.kind === "htmlFile" && a.callId === b.callId && a.op === b.op && a.path === b.path && a.bytes === b.bytes && a.lint === b.lint;
     case "summaryCall":
@@ -1099,6 +1145,14 @@ export function toolCallView(c: Pick<ToolCallState, "name" | "args" | "status" |
     const found = searchCount(c.result);
     if (found !== undefined) view.found = found;
   }
+  if (c.name === "dev_server" && c.status === "done" && c.result && !c.mcp && args.action === "start") {
+    // The daemon's start answer begins with this line (packages/daemon/src/tools/dev-server.ts).
+    const m = /^(?:Started|Already running): (\S+) at (https?:\/\/\S+)$/m.exec(c.result);
+    if (m) {
+      view.devServerId = m[1];
+      view.devServerUrl = m[2];
+    }
+  }
   if (c.name === "bash" && c.status === "error" && c.result) {
     // The daemon's bash tool ends a failed run's text with this line (packages/daemon/src/tools/bash.ts).
     const code = /\n\nCommand exited with code (\d+)$/.exec(c.result);
@@ -1118,6 +1172,15 @@ function describeArgs(name: string, args: Record<string, unknown>, raw: unknown,
       const details: ToolDetail[] = command.includes("\n") ? [{ name: "command", text: command }] : [];
       if (typeof args.timeout === "number") details.push({ name: "timeout", text: String(args.timeout) });
       return { subject: first, details, subjectArg: { name: "command", text: command } };
+    }
+    case "dev_server": {
+      // BRW-155: `start pnpm dev`, `logs dev-1`, `stop dev-1`, `list`.
+      const action = str("action") ?? "";
+      const target = action === "start" ? (str("command") ?? "") : (str("id") ?? "");
+      const details: ToolDetail[] = [];
+      if (action === "start" && str("cwd")) details.push({ name: "cwd", text: str("cwd")! });
+      if (typeof args.port === "number") details.push({ name: "port", text: String(args.port) });
+      return { subject: target ? `${action} ${target}` : action, details, subjectArg: { name: action === "start" ? "command" : "id", text: target } };
     }
     case "read": {
       const path = str("path") ?? "";
@@ -1157,6 +1220,28 @@ function describeArgs(name: string, args: Record<string, unknown>, raw: unknown,
       const query = str("query") ?? "";
       const details: ToolDetail[] = typeof args.count === "number" ? [{ name: "count", text: String(args.count) }] : [];
       return { subject: query.trim() ? `«${query.trim()}»` : compactJson(raw), details, subjectArg: { name: "query", text: query } };
+    }
+    case "browser_navigate": {
+      // BRW-157: a row (running, failed) and a permission card show the address.
+      const url = str("url") ?? "";
+      return { subject: url || compactJson(raw), details: [], subjectArg: { name: "url", text: url } };
+    }
+    case "browser_type": {
+      // The ref the text goes to, and «+ Enter» when it sends the form; the text itself in the expanded part (and on
+      // the permission card: the user sees what they let the agent type).
+      const ref = str("ref") ?? "";
+      return { subject: args.submit === true ? `${ref} + Enter` : ref, details: detailsOf(args, ["text"]), subjectArg: { name: "ref", text: ref } };
+    }
+    case "browser_click": {
+      // A click that sends a form says so (its card asks).
+      const ref = str("ref") ?? (typeof args.x === "number" && typeof args.y === "number" ? `${args.x}, ${args.y}` : "");
+      return { subject: args.submit === true ? `${ref} + submit` : ref || compactJson(raw), details: [], subjectArg: { name: "ref", text: ref } };
+    }
+    case "browser_key": {
+      // How many times too: Backspace once and fifty times are different requests.
+      const keys = str("keys") ?? "";
+      const repeat = typeof args.repeat === "number" && args.repeat > 1 ? ` ×${Math.round(args.repeat)}` : "";
+      return { subject: `${keys}${repeat}`, details: [], subjectArg: { name: "keys", text: keys } };
     }
     case WEB_FETCH: {
       const url = str("url") ?? "";

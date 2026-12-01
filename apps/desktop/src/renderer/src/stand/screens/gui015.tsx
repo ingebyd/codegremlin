@@ -3,7 +3,7 @@
 // the app hides what M2 has no data for (branch and worktree rows, «Архив», «Подключения» are left out
 // of the comparison or drawn as stand-only stand-ins, like GUI-014's composer screens).
 import { useState, type ReactNode } from "react";
-import { Archive, Cpu, Folder, FolderGit2, GitBranch, Laptop } from "lucide-react";
+import { Archive, Cpu, Folder, FolderGit2, GitBranch, Laptop, List } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toolCallKey, type ChatMessage } from "@code-gremlin/client";
 import { ChatCard } from "@/features/chat/ChatCard";
@@ -39,10 +39,12 @@ function EnvPanel({ offline }: { offline?: boolean }) {
       offline={offline}
       tabs={
         <>
-          <PanelTab active>{t("rightPanel.tabs.env")}</PanelTab>
+          <PanelTab icon={List} label={t("rightPanel.tabs.env")} active />
           {/* «Изменения» and «Терминал» (M3/M4) are not drawn: their place is left out of the check. */}
         </>
       }
+      // No heading: BRW-160 (the user's decision, not in design.pen) adds it; left out so the block still
+      // compares with the design.
     >
       <PanelBody>
         <PanelBlock title={t("rightPanel.blocks.env")}>
@@ -110,7 +112,8 @@ export const rightPanelScreen1: StandScreen = {
   // The header row and the «Среда» block; the tabs «Изменения», «Терминал» (M3/M4) and the blocks
   // Главы, Контекст, Инструменты, Изменения under it are not in M2.
   only: [previewRect([1112, 8, 320, 52]), previewRect([1128, 76, 288, 177], 2), previewRect([1064, 20, 28, 28], 2)],
-  ignore: [previewRect([1193, 20, 176, 28])],
+  // The tabs: text on design.pen, a row of icons since BRW-160 (the user's decision).
+  ignore: [previewRect([1128, 20, 292, 28])],
   render: () => (
     <WindowLayer>
       <AppShell sidebar={<Sidebar tree={<Tree />} />} chat={<ChatCard header={header(TITLE)} />} rightPanel={<EnvPanel />} />

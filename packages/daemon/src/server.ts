@@ -588,6 +588,8 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       },
       close(ws) {
         sockets.delete(ws);
+        // Its window's browser is gone (BRW-157): actions waiting for it fail now.
+        manager.browser.forget(ws);
         setReady(ws, false);
         if (sockets.size === 0) onAllClosed?.();
       },
@@ -885,9 +887,12 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         return;
       }
       case "open": {
+        // A window that opens a session runs its browser actions (BRW-157).
+        manager.browser.opened(ws, msg.id);
         const messages = manager.snapshot(msg.id);
         const waiting = manager.waiting(msg.id);
-        send(ws, { t: "snapshot", id: msg.id, messages, ...(waiting.length > 0 ? { waiting } : {}) });
+        const devServers = manager.devServers.list(msg.id);
+        send(ws, { t: "snapshot", id: msg.id, messages, ...(waiting.length > 0 ? { waiting } : {}), ...(devServers.length > 0 ? { devServers } : {}) });
         return;
       }
       case "prompt":
@@ -1313,6 +1318,17 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         });
         return;
       }
+      case "browser.host":
+        // BRW-157: this client runs a window's built-in browser (`browserAction` to it, `browser.result` back).
+        manager.browser.setHost(
+          ws,
+          msg.on === true ? (sessionId, requestId, request) => sockets.has(ws) && trySend(ws, { t: "browserAction", id: sessionId, requestId, request }) : null,
+          (requestId) => void (sockets.has(ws) && trySend(ws, { t: "browserCancel", requestId })),
+        );
+        return;
+      case "browser.result":
+        if (typeof msg.requestId === "string") manager.browser.answer(ws, msg.requestId, msg.result);
+        return;
       case "web.test": {
         const r = requireReqId(msg.reqId);
         let base: string | null;
@@ -1626,6 +1642,16 @@ function escapeHtml(text: string): string {
 function mcpInputOf(value: unknown): McpServerInput {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new DaemonError("invalid_message");
   return value as McpServerInput;
+}
+
+/** `send`, and whether the frame went out (BRW-157: a browser action to a socket that is closing fails at once). */
+function trySend(ws: ServerWebSocket<WsData>, msg: ServerMessage): boolean {
+  try {
+    // Bun: 0 dropped, -1 queued behind backpressure (it still goes out), else the bytes sent.
+    return ws.send(JSON.stringify(msg)) !== 0;
+  } catch {
+    return false;
+  }
 }
 
 function send(ws: ServerWebSocket<WsData>, msg: ServerMessage): void {

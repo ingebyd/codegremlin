@@ -5,6 +5,7 @@
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import { MAX_WEB_TAINT, type MessageSource, type PermissionReason, type WebTaintSource } from "../protocol.ts";
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from "./tools.ts";
+import { isBrowserTool } from "../browser/tools.ts";
 
 /** A user message with the daemon's marks this module reads: who sent it and the web data it carried. */
 type MarkedUser = Extract<AgentMessage, { role: "user" }> & { source?: MessageSource; web?: WebTaintSource[] };
@@ -81,10 +82,22 @@ export function deriveTaint(messages: readonly AgentMessage[]): WebTaintSource[]
     // A result that carried another session's text with web data (`list_tasks`): its details say what.
     const carried = (m.details as { web?: unknown } | undefined)?.web;
     if (Array.isArray(carried)) found.push(...carried.filter(isTaintSource));
-    if (m.toolName !== WEB_FETCH_TOOL && m.toolName !== WEB_SEARCH_TOOL) continue;
+    const browser = isBrowserTool(m.toolName);
+    if (m.toolName !== WEB_FETCH_TOOL && m.toolName !== WEB_SEARCH_TOOL && !browser) continue;
     const text = textOf(m.content);
     const frame = FRAME.exec(text);
     if (!frame) continue;
+    if (browser) {
+      // `browser_tabs` keeps the pages it read in `details.web`, taken above.
+      if (Array.isArray(carried)) continue;
+      // A page of the built-in browser (BRW-157): read like a `web_fetch` of its host. An answer all from this machine
+      // (BRW-158, decided when it came: `details.local`) taints nothing.
+      const details = m.details as { browser?: { domain?: unknown }; local?: unknown } | undefined;
+      if (details?.local === true) continue;
+      const domain = details?.browser?.domain;
+      found.push({ kind: "fetch", domain: typeof domain === "string" && domain ? domain : "browser" });
+      continue;
+    }
     const details = (m.details ?? {}) as { webSearch?: { query?: unknown }; webFetch?: { domain?: unknown } };
     if (m.toolName === WEB_SEARCH_TOOL) {
       const query = typeof details.webSearch?.query === "string" ? details.webSearch.query : (/^Results for "(.*)" \(\d+\):/.exec(text)?.[1] ?? "");

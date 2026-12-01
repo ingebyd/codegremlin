@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 35;
+export const PROTOCOL_VERSION = 37;
 
 // Versions: 1 POLISH-065 (`protocolVersion` in `init`); 2 POLISH-066 (`kind` of `ConnectionInput`,
 // `ownKind` of `ConnectionInfo`); 3 POLISH-078 (`create` with `scratch`); 4 POLISH-080 (`startChip`);
@@ -44,7 +44,72 @@ export const PROTOCOL_VERSION = 35;
 // `ChatMessage.web` of a message from a session with web data in its context, `via` params of `web_tainted`); 32 CONN-140
 // (`ModelLoadState.since` and `ModelLoadState.untilReply`: a turn found its model unloaded by the server); 33 CONN-141
 // (`ModelInfo.loading`: the server is loading the model now); 34 DES-143 (`ChatMessage.htmlLint` of a `write`/`edit` result
-// of a `.html` file with design findings); 35 DES-144 (`design_show`: the `designShow` event).
+// of a `.html` file with design findings); 35 DES-144 (`design_show`: the `designShow` event); 36 BRW-155 (`dev_server`:
+// the `devServers` event, `devServers` of `snapshot`, `DevServerInfo`); 37 BRW-157 (`browser_*` tools: `browser.host`,
+// `browser.result`, the `browserAction` and `browserCancel` events, `ChatMessage.browser`, permission reason `browser_input`).
+
+/** Actions of the window's built-in browser (BRW-156, SPEC 6.12) the daemon asks a window client to run (BRW-157). */
+export const BROWSER_ACTIONS = ["tabs", "navigate", "read_page", "get_text", "find", "click", "type", "key", "scroll", "wait", "screenshot", "console", "network"] as const;
+export type BrowserActionName = (typeof BROWSER_ACTIONS)[number];
+
+/** One action (SPEC 6.12): its name, the tab (the window's open one when absent), its arguments. */
+export interface BrowserActionRequest {
+  /** The window's side: the `requestId` of `browserAction`, so `browserCancel` can stop it (the daemon sends none). */
+  id?: string;
+  action: BrowserActionName;
+  tabId?: string;
+  /**
+   * The document the action must act on (BRW-164): the `doc` of its tab in a `tabs` answer taken before the user was
+   * asked. Another document there now (a navigation, a reload, a crash): `page_changed`, nothing done.
+   */
+  doc?: string;
+  args?: Record<string, unknown>;
+}
+
+/**
+ * The window's answer, as `window.agent.browser.act` gives it (SPEC 6.12). Error codes: `bad_request`, `bad_url`,
+ * `no_tab`, `stale_ref`, `unknown_ref`, `not_visible`, `not_editable`, `sensitive_field`, `navigation_failed`,
+ * `timeout`, `tab_closed`, `page_changed`, `failed`; new ones may come.
+ */
+export type BrowserActionResult = { ok: true; result: Record<string, unknown> } | { ok: false; error: { code: string; message: string } };
+
+/**
+ * What a `browser_*` call did (BRW-157, protocol 37), for its transcript line: the action and the page it ended on (from
+ * the page: shown as text only). Nothing of what `browser_type` typed.
+ */
+export interface BrowserCallInfo {
+  /** The window's action: `navigate`, `read_page`, `get_text`, `find`, `click`, `type`, `key`, `scroll`, `screenshot`, `console`, `network`, `tabs`. */
+  action: string;
+  tabId?: string;
+  /** The page's address after the action (absent for `tabs`, `console`, `network`). */
+  url?: string;
+  /** Its host name. */
+  domain?: string;
+  title?: string;
+}
+
+/**
+ * A dev server a session runs in the background with `dev_server` (BRW-155, protocol 36). `starting`: launched, not
+ * answering HTTP yet; `running`: answered at `url`; `exited`: the process ended by itself (`exitCode`, `null` when a
+ * signal ended it). A server stopped by `stop` or with its session leaves the list.
+ */
+export type DevServerStatus = "starting" | "running" | "exited";
+
+export interface DevServerInfo {
+  /** The session's handle for it (`dev-3f9a1c0b7d2e-1`, ...: the daemon launch's tag and a number): what `logs` and `stop` take. */
+  id: string;
+  /** The shell command, as the model gave it. */
+  command: string;
+  /** The folder it runs in (absolute). */
+  cwd: string;
+  /** The address it answers at once known: found in its output or built from the `port` it was given. */
+  url?: string;
+  status: DevServerStatus;
+  /** With `exited`. */
+  exitCode?: number | null;
+  /** When it was launched (ms since epoch). */
+  startedAt: number;
+}
 
 /** Values substituted into a localized string. */
 export type Params = Record<string, string | number>;
@@ -476,7 +541,18 @@ export type PermissionReasonCode =
    * removes it), and a message from another session with web data in its context brings it; then params also have
    * `via` (`chip` or `parent`), `viaId` and `viaTitle`: that session, which read it.
    */
-  | "web_tainted";
+  | "web_tainted"
+  /**
+   * Protocol 37 (BRW-157): `browser_type`, or `browser_key` with keys that type or may send a form (anything but keys
+   * that only move), enters text or sends a form on a page; asked in Запрос and Авто, never with «Всегда».
+   * params: { tool, ref?, keys? } (never the typed text)
+   */
+  | "browser_input"
+  /**
+   * Protocol 37 (BRW-157): `browser_navigate` of a known URL whose host name did not resolve when checked (an error, no
+   * answer in 5 s): its addresses are unchecked, the browser may still reach them. params: { url, host }
+   */
+  | "web_unresolved";
 
 export interface PermissionReason {
   code: PermissionReasonCode;
@@ -693,6 +769,11 @@ export interface PermissionRequest {
    * `<parentToolCallId>.<n>`, and the call is not in the transcript by itself (see `NestedToolCall`).
    */
   parentToolCallId?: string;
+  /**
+   * A browser action bound to a page (BRW-164): the address of the tab it will act on, as that tab showed it when the
+   * card was made (the agent's call may name no tab, and the user may have switched tabs since).
+   */
+  browserPage?: string;
 }
 
 /** The server and tool behind an MCP tool name `mcp__<server>__<tool>` (MCP-048). */
@@ -1785,6 +1866,8 @@ export type ChatMessage =
       webSearch?: WebSearchResult;
       /** A `web_fetch` result (protocol 30, WEB-135): what was read; absent when the call failed. */
       webFetch?: WebFetchResult;
+      /** A `browser_*` result (protocol 37, BRW-157): what the call did and on which page; absent when it failed. */
+      browser?: BrowserCallInfo;
       /** A `write`/`edit` result of a `.html` file (protocol 34, DES-143): its design findings; absent when clean. */
       htmlLint?: HtmlLintSummary;
     }
@@ -2443,6 +2526,14 @@ export type ClientMessage =
    * settings. Answered by `webTest`.
    */
   | { t: "web.test"; reqId: string; url?: string }
+  /**
+   * This client runs the built-in browser of an app window (BRW-157, protocol 37): `on: true` makes it a target of
+   * `browserAction`, `false` (or closing the socket) ends that, and actions sent to it and not answered yet then fail.
+   * The client that last opened (`open`) a session gets that session's actions. No answer.
+   */
+  | { t: "browser.host"; on: boolean }
+  /** The answer to `browserAction` `requestId` (protocol 37), as `window.agent.browser.act` gave it. No answer. */
+  | { t: "browser.result"; requestId: string; result: BrowserActionResult }
   /** Whether an OpenRouter key (for `jev` compactions) is stored. Answered by `openRouterKey`. The value never leaves the daemon. */
   | { t: "openrouter.key"; reqId: string }
   /**
@@ -2561,8 +2652,9 @@ export type ServerMessage =
    * `waiting` (POLISH-121, protocol 20): messages sent to the session that the model has not read yet, in the
    * order it reads them (follow-ups sent during a turn, a parent's message, a chip's report); absent when none.
    * They are not in `messages`: a client shows them after the transcript, muted, until they arrive as `message`.
+   * `devServers` (BRW-155, protocol 36): the session's dev servers (`dev_server`) as they are now; absent when none.
    */
-  | { t: "snapshot"; id: string; messages: ChatMessage[]; waiting?: ChatMessage[] }
+  | { t: "snapshot"; id: string; messages: ChatMessage[]; waiting?: ChatMessage[]; devServers?: DevServerInfo[] }
   /**
    * The waiting messages of session `id` changed (POLISH-121, protocol 20): the whole list from now on (empty:
    * none). A message the agent took comes as `message` first, then this event without it.
@@ -2641,6 +2733,23 @@ export type ServerMessage =
    * Broadcast, live only (not replayed on a reconnect).
    */
   | { t: "designShow"; id: string; path: string }
+  /**
+   * The dev servers of session `id` changed (BRW-155, protocol 36): the whole list from now on (empty: none). Broadcast;
+   * a client that opens the session later gets the list in `snapshot`.
+   */
+  | { t: "devServers"; id: string; servers: DevServerInfo[] }
+  /**
+   * A `browser_*` tool of session `id` asks this client's window to run `request` on its built-in browser (BRW-157,
+   * protocol 37). Sent to one `browser.host` client only: the one that last opened the session, else the one that most
+   * recently said `browser.host`. Answer with `browser.result` and the same `requestId`; the daemon gives up after
+   * 100 s.
+   */
+  | { t: "browserAction"; id: string; requestId: string; request: BrowserActionRequest }
+  /**
+   * The `browserAction` `requestId` is over for the daemon (its session stopped, or it timed out): the window must not
+   * run it if it still waits (protocol 37). No answer.
+   */
+  | { t: "browserCancel"; requestId: string }
   /** `chipProposalReply` with this `reqId` is done (CHAT-099, to the requester only): the proposal as it is now. */
   | { t: "chipProposalReplied"; reqId: string; id: string; proposal: ChipProposal }
   /** `setPermissionMode` with this `reqId` is done and saved (to the requester only). */

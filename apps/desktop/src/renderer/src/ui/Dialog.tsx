@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useOverlay } from "./overlays";
 import s from "./Dialog.module.css";
 
 export interface DialogProps {
@@ -49,6 +50,8 @@ export const DIALOG_TOP = 250;
 export function Dialog({ title, description, children, secondaryAction, actions, onClose, width = 480, top = DIALOG_TOP }: DialogProps) {
   const panel = useRef<HTMLDivElement>(null);
   const titleId = useId();
+  // The built-in browser's page, a native view over the window, hides while the dialog is open (BRW-154).
+  useOverlay();
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     panel.current?.focus();

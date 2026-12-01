@@ -110,6 +110,41 @@ describe("Web section (WEB-135)", () => {
   });
 });
 
+describe("Browser section (BRW-157)", () => {
+  test("code, chip and chat prompts: open sites when asked, read the tree, no passwords; only with the tools", () => {
+    const build = systemPromptBuilder();
+    for (const ctx of [{ cwd: "/w" }, { cwd: "/w", isChip: true }, { cwd: "", chat: true }]) {
+      const off = build(ctx);
+      const on = build({ ...ctx, browser: true });
+      expect(off).not.toContain("browser_navigate");
+      expect(on).toContain("# Browser");
+      expect(on).toContain("When the user asks to open, show or look at a site, open it with `browser_navigate`");
+      expect(on).toContain("Prefer it to `browser_screenshot`");
+      expect(on).toContain("never type passwords or payment data");
+      expect(on).not.toContain("{{");
+    }
+    // Only a session with a folder runs a dev server.
+    expect(build({ cwd: "/w", browser: true })).toContain("start it with `dev_server`, open its URL with `browser_navigate`");
+    expect(build({ cwd: "", chat: true, browser: true })).not.toContain("dev_server");
+  });
+
+  test("BRW-158: check an edit of a web project in the browser (page and console errors); a drawing opened there too", () => {
+    const build = systemPromptBuilder();
+    for (const ctx of [{ cwd: "/w" }, { cwd: "/w", isChip: true }]) {
+      const on = build({ ...ctx, browser: true });
+      expect(on).toContain("After you change a web project, check it in the browser");
+      expect(on).toContain("read the page with `browser_read` and check `browser_console` for errors");
+      expect(build(ctx)).not.toContain("After you change a web project");
+    }
+    for (const ctx of [{ cwd: "/w" }, { cwd: "", chat: true }]) {
+      expect(build({ ...ctx, browser: true })).toContain("A drawing the user opened in the Browser tab (from its preview)");
+      expect(build(ctx)).not.toContain("A drawing the user opened in the Browser tab");
+    }
+    // A chat has no project to run.
+    expect(build({ cwd: "", chat: true, browser: true })).not.toContain("After you change a web project");
+  });
+});
+
 describe("Drawing section (DES-142)", () => {
   test("code, chip, scratch and chat prompts: load knowledge first, one self-contained HTML, design_show, brands allowed", () => {
     const build = systemPromptBuilder();

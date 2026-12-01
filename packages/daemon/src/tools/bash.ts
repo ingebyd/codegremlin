@@ -68,7 +68,7 @@ class TailBuffer {
 }
 
 /** Pids of all live descendants of `root`, in any process group. */
-function descendants(root: number): number[] {
+export function descendants(root: number): number[] {
   const ps = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
   if (ps.status !== 0) return [];
   const children = new Map<number, number[]>();
@@ -88,9 +88,9 @@ function descendants(root: number): number[] {
   return found;
 }
 
-function kill(pid: number): void {
+export function kill(pid: number, signal: NodeJS.Signals = "SIGKILL"): void {
   try {
-    process.kill(pid, "SIGKILL");
+    process.kill(pid, signal);
   } catch {
     // Already gone.
   }
@@ -101,7 +101,7 @@ function kill(pid: number): void {
  * orphaned grandchildren; the descendant walk catches those that moved to their own
  * group (job control, setsid) while their parent is alive.
  */
-function killTree(pid: number | undefined): void {
+export function killTree(pid: number | undefined): void {
   if (pid === undefined) return;
   const tree = descendants(pid);
   // Negative pid: the whole process group.

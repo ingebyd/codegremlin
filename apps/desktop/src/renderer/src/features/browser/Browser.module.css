@@ -1,0 +1,252 @@
+/* The «Браузер» tab (BRW-154, no design yet): built from the «Терминал» tab's strip and the preview's toolbar. Tokens only: both themes. */
+.root {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/*
+ * The browser's tabs (BRW-162): in the right panel's header, left of its icons (RightPanel's `lead`), gap 2. The tabs
+ * shrink to their least width, then the strip scrolls sideways, its bar hidden.
+ */
+.tabs {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+.tab {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 64px;
+  max-width: 180px;
+  height: 26px;
+  padding: 0 4px 0 10px;
+  border-radius: 6px;
+  color: var(--text-3);
+}
+.tabActive {
+  background: var(--raised);
+  color: var(--text-1);
+}
+.tab:hover:not(.tabActive) {
+  background: var(--hover);
+}
+.tabButton {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-family: var(--font);
+  font-size: 12.5px;
+  cursor: default;
+}
+.tabButton:focus-visible,
+.close:focus-visible,
+.add:focus-visible,
+.retry:focus-visible {
+  outline: var(--focus-ring);
+}
+.tabIcon {
+  flex: none;
+  color: var(--text-3);
+}
+.favicon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+}
+.tabLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-3);
+  visibility: hidden;
+  cursor: default;
+}
+.tabActive .close,
+.tab:hover .close,
+.close:focus-visible {
+  visibility: visible;
+}
+.close:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+.add {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
+  cursor: default;
+}
+.add:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+/* The toolbar: back, forward, reload or stop, the address, «Открыть в системном браузере». */
+.toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 10px;
+}
+.addressForm {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  margin: 0 4px;
+}
+.address {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--sunken);
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 12px;
+  outline: none;
+}
+.address::placeholder {
+  color: var(--text-3);
+  font-family: var(--font);
+}
+.address:focus {
+  border-color: var(--line-strong);
+  background: var(--card);
+}
+.address[aria-invalid] {
+  border-color: var(--error-text);
+}
+.noteLine {
+  flex: none;
+  padding: 0 14px 6px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* The loading line: 2 tall under the toolbar, a stripe running across while a page loads. */
+.progress {
+  position: relative;
+  flex: none;
+  height: 2px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+}
+.progressBar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 30%;
+  background: var(--accent);
+  animation: browser-progress 1.1s ease-in-out infinite;
+}
+@keyframes browser-progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progressBar {
+    width: 100%;
+    opacity: 0.5;
+    animation: none;
+  }
+}
+
+/* The page's area: main lays the page over it; under it, what to do when there is nothing to show. */
+.page {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 16px;
+  background: var(--sunken);
+  text-align: center;
+}
+.note {
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+.failed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.error {
+  color: var(--error-text);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.retry {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: none;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 12.5px;
+  cursor: default;
+}
+.retry:hover {
+  background: var(--hover);
+}
+
+/* «Очистить данные браузера» of the settings: the outcome next to the button. */
+.dataNote {
+  margin-left: 10px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
