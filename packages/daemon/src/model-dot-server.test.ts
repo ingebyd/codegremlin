@@ -27,6 +27,7 @@ const fakes: FakeServer[] = [];
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "gremlin-dot-"));
+  probed = {};
 });
 afterEach(async () => {
   for (const c of clients.splice(0)) c.close();
@@ -47,6 +48,9 @@ function fake(...args: Parameters<typeof startFakeServer>): FakeServer {
 
 const llamaModel = (id: string, value: string) => ({ id, status: { value, args: ["--ctx-size", "65536"] } });
 const loadedInstance = (key: string) => [{ id: key, config: { context_length: 8192 } }];
+
+/** Scans of each connection that finished, by connection id. */
+let probed: Record<string, number> = {};
 
 /** A daemon with LM Studio `lm` (qwen, loaded) and llama.app `app` (flint, loaded; slate, unloaded). */
 async function start(opts: { modelPollMs?: number; onStream?: (app: FakeServer) => void } = {}) {
@@ -77,7 +81,11 @@ async function start(opts: { modelPollMs?: number; onStream?: (app: FakeServer) 
     manager,
     port: 0,
     connections: registry,
-    probeConnection: hooks.probeConnection,
+    probeConnection: async (c) => {
+      const probe = await hooks.probeConnection(c);
+      probed[c.id] = (probed[c.id] ?? 0) + 1;
+      return probe;
+    },
     profiles,
     profileDefaults: hooks.profileDefaults,
     llmUrl: app.url,
@@ -116,12 +124,17 @@ function recheck(c: TestClient): number {
 describe("the loaded state of a model (CONN-141)", () => {
   test("loaded and not loaded models say so; a recheck never loads", async () => {
     const { app, lm, client } = await start();
+    // The scans at start are over before the recheck.
+    for (const end = Date.now() + 3000; !(probed.app && probed.lm); await Bun.sleep(5)) if (Date.now() > end) throw new Error("timed out waiting for the scans at start");
+    const scans = { ...probed };
     const from = recheck(client);
     await modelState(client, 0, "app", "flint", (m) => m?.loaded === true && m.loading === undefined);
     await modelState(client, 0, "app", "slate", (m) => m?.loaded === false && m.loading === undefined);
     await modelState(client, 0, "lm", "qwen", (m) => m?.loaded === true);
-    // The recheck itself looked at both servers.
-    await Bun.sleep(100);
+    // The recheck itself scanned both servers, to the end.
+    for (const end = Date.now() + 3000; !(probed.app! > scans.app! && probed.lm! > scans.lm!); await Bun.sleep(5)) {
+      if (Date.now() > end) throw new Error("timed out waiting for the recheck to scan both servers");
+    }
     expect(app.log.filter((r) => r.path === "/v1/models").length).toBeGreaterThan(1);
     expect(lm.log.filter((r) => r.path === "/api/v1/models").length).toBeGreaterThan(1);
     expect(from).toBeGreaterThan(0);

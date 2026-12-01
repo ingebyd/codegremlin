@@ -50,6 +50,7 @@ import type {
   PermissionRulesState,
   ServerHint,
   SessionMeta,
+  HtmlLintSummary,
 } from "@code-gremlin/daemon/src/protocol.ts";
 
 export type {
@@ -415,6 +416,11 @@ export interface ToolCallState {
   /** A `web_fetch` call (WEB-136, protocol 30): what it read, from its result (`ChatMessage.webFetch`). */
   webFetch?: WebFetchResult;
   /**
+   * The HTML linter's findings of a `write` / `edit` of a `.html` file (DES-143, protocol 34), from its result
+   * (`ChatMessage.htmlLint`): how many, of them P0, the rule ids. Absent for a clean file or an older daemon.
+   */
+  htmlLint?: HtmlLintSummary;
+  /**
    * A `script` call (Code Mode, MCP-050): the calls it made, in order. Live from `toolStart`/`toolEnd` while
    * it runs, then from its result (`ChatMessage.calls`), also after a reload. Absent when it made none.
    */
@@ -660,7 +666,20 @@ export interface ClientState {
   memory: MemoryState;
   /** Web settings (WEB-135): from `init`, `webSettings()` and every change; null until then, or with a daemon before protocol 30. */
   web: { settings: WebSettings | null };
+  /**
+   * The last drawing the daemon asked to show (DES-144, `designShow`, protocol 35): the session, the real path of the
+   * file and `seq`, which grows with every event (the same file shown again is a new ask). Null until one comes;
+   * live only, never from `init`.
+   */
+  designShow: DesignShowAsk | null;
   errors: readonly ErrorEntry[];
+}
+
+/** An ask to show a drawing in the preview (DES-144). */
+export interface DesignShowAsk {
+  sessionId: string;
+  path: string;
+  seq: number;
 }
 
 /** Memory settings and the chat index (MEM-129). */

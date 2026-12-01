@@ -117,12 +117,26 @@ function prompt(c: TestClient, id: string, text: string): number {
   c.send({ t: "prompt", id, text });
   return from;
 }
-/** The turn started from `from` ended. */
+/** The turn started from `from` ended, and the client has every message the daemon sent for it. */
 async function ended(c: TestClient, id: string, from: number): Promise<void> {
   const isSession = (m: ServerMessage, statuses: string[]) => m.t === "session" && m.session.id === id && statuses.includes(m.session.status);
   const run = await after(c, from, (m) => isSession(m, ["running"]));
   await after(c, run.at + 1, (m) => isSession(m, ["done", "error", "stopped"]));
   await settled(id);
+  await sync(c);
+}
+
+let sync_ = 0;
+/**
+ * The client has every message the daemon sent before this call (POLISH-143). The daemon's state (`settled`) runs
+ * ahead of the socket: under load the client may not have a turn's messages yet, so `loads(client).length` or a
+ * `from` index taken then would count the last turn's events as the next one's. The answer to a request on the
+ * same socket comes after everything published before it.
+ */
+async function sync(c: TestClient): Promise<void> {
+  const reqId = `sync${++sync_}`;
+  c.send({ t: "profiles.list", reqId });
+  await c.waitFor("profiles", (m) => m.reqId === reqId, 5000);
 }
 const lmLoads = (lm: FakeServer) => lm.log.filter((r) => r.method === "POST" && r.path === "/api/v1/models/load");
 
@@ -133,6 +147,7 @@ async function create(c: TestClient, connectionId: string, model: string, prompt
   c.send({ t: "create", reqId, cwd: dir, chat: true, connectionId, model, prompt });
   const id = (await c.waitFor("created", (m) => m.reqId === reqId, 5000)).id;
   await settled(id);
+  await sync(c);
   return id;
 }
 
@@ -207,15 +222,20 @@ describe("a turn on a model the server unloaded", () => {
     const { lm, client, loadedAtCall } = await start();
     const id = await create(client, "lm", "qwen");
     lmIdle(lm);
-    lm.loadDelayMs = 1500;
+    // The load runs until the test lets it end.
+    const gate = Promise.withResolvers<void>();
+    lm.loadGate = gate.promise;
     const from = prompt(client, id, "again");
     await loadEvent(client, from, "qwen", "loading");
-    const t0 = Date.now();
+    // The load request reached the server: the stop comes while it runs.
+    await until(() => lmLoads(lm).length === 2);
     client.send({ t: "abort", id });
     await ended(client, id, from);
-    expect(Date.now() - t0).toBeLessThan(1000);
+    // The turn ended while the load still ran: it did not wait for it.
+    expect(lm.lmModels[0]!.loaded_instances).toHaveLength(0);
     expect(manager!.get(id)!.status).toBe("stopped");
     expect(loadedAtCall).toEqual([1]);
+    gate.resolve();
   });
 
   test("llama.app with the load route: loaded before the turn", async () => {
@@ -245,7 +265,7 @@ describe("a server that loads only on request (llama.app without POST /models/lo
     llm.reply({ text: ["late"], gate: gate.promise });
     const from = prompt(client, id, "again");
     await llm.waitForCall(2);
-    await Bun.sleep(50);
+    await sync(client);
     // The request went out at once; no output yet: still shown.
     const shown = loads(client).slice(before);
     expect(shown).toEqual([{ t: "modelLoad", connectionId: "app", modelId: "flint", status: "loading", since: expect.any(Number), untilReply: true }]);
@@ -271,13 +291,15 @@ describe("a server that loads only on request (llama.app without POST /models/lo
 
 describe("no status", () => {
   test("a model in memory: nothing shows, nothing loads, the turn starts at once", async () => {
-    const { lm, client, llm } = await start();
+    // A status read that took its whole time would hold the turn far past the test's own timeout: the turn goes
+    // on the server's answer, not on a timer (POLISH-143: no wall-clock threshold).
+    const { lm, client, llm } = await start({ checkMs: 60_000 });
     const id = await create(client, "lm", "qwen");
     const before = loads(client).length;
-    const t0 = Date.now();
     const from = prompt(client, id, "again");
     await llm.waitForCall(2);
-    expect(Date.now() - t0).toBeLessThan(500);
+    // No load to wait for.
+    expect(lmLoads(lm)).toHaveLength(1);
     await ended(client, id, from);
     expect(loads(client).length).toBe(before);
     expect(lmLoads(lm)).toHaveLength(1);
@@ -304,9 +326,9 @@ describe("no status", () => {
     const t0 = Date.now();
     const from = prompt(client, id, "again");
     await llm.waitForCall(2);
-    const waited = Date.now() - t0;
-    expect(waited).toBeGreaterThanOrEqual(150);
-    expect(waited).toBeLessThan(1000);
+    // It waited for the check (a timer never fires early); the read never answers, so only the check's timeout
+    // let the turn go (POLISH-143: no upper wall-clock bound).
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(150);
     await ended(client, id, from);
     expect(loads(client).length).toBe(before);
     expect(lmLoads(lm)).toHaveLength(1);

@@ -211,6 +211,19 @@ describe("write", () => {
     await run("write", { path: join(cwd, "abs.txt"), content: "z" });
     expect(await readFile(join(cwd, "abs.txt"), "utf8")).toBe("z");
   });
+
+  test("the lint names the tool the model has: edit, or write again without edit (DES-150)", async () => {
+    const bad = '<html><body><div style="background: linear-gradient(#7c3aed, #ec4899)">x</div></body></html>';
+    const write = (canEdit: boolean) => createTools({ cwd, canEdit: () => canEdit }).find((t) => t.name === "write")!;
+    const withEdit = text(await write(true).execute("w1", { path: "a.html", content: bad }));
+    expect(withEdit).toContain("Fix them in the same file with edit,");
+    const writeOnly = text(await write(false).execute("w2", { path: "a.html", content: bad }));
+    expect(writeOnly).toContain("Fix them in the same file with write (the whole file again),");
+    expect(writeOnly).not.toContain("with edit");
+    await writeFile(join(cwd, "b.html"), bad.replace("#7c3aed", "#123456"));
+    const edited = text(await run("edit", { path: "b.html", old: "#123456", new: "#7c3aed" }));
+    expect(edited).toContain("Fix them in the same file with edit,");
+  });
 });
 
 describe("edit", () => {

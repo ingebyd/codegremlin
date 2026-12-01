@@ -296,13 +296,13 @@ describe("in a session", () => {
   test("never saved; measured again after a restart", async () => {
     const store = memoryStore();
     const first = setup({ store });
-    first.main.reply({ text: ["ok"], usage: { input: 1234, output: 6 } });
+    first.main.reply({ text: ["ok"], usage: { input: 2234, output: 6 } });
     const s = await first.create("task");
     await settled(first.manager, s.id);
     await first.manager.shutdown();
     expect(store.records.get(s.id)!.context).toBeUndefined();
     const second = setup({ store });
     await second.manager.restore();
-    expect(second.manager.get(s.id)!.context!.tokens).toBe(1240);
+    expect(second.manager.get(s.id)!.context!.tokens).toBe(2240);
   });
 });

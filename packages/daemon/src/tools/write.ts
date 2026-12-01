@@ -2,6 +2,8 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { Type } from "typebox";
+import { lintAfterWrite } from "../html-lint.ts";
+import type { HtmlLintSummary } from "../html-lint.ts";
 import { resolvePath, textResult, throwIfAborted, withFileLock, type ToolOptions } from "./common.ts";
 
 const parameters = Type.Object({
@@ -12,6 +14,8 @@ const parameters = Type.Object({
 export interface WriteDetails {
   path: string;
   bytes: number;
+  /** A `.html` file with design findings (DES-143); absent when clean or not HTML. */
+  lint?: HtmlLintSummary;
 }
 
 export function createWriteTool(opts: ToolOptions): AgentTool<typeof parameters, WriteDetails> {
@@ -36,7 +40,11 @@ export function createWriteTool(opts: ToolOptions): AgentTool<typeof parameters,
         await writeFile(abs, content, "utf8");
       }, signal);
       const bytes = Buffer.byteLength(content, "utf8");
-      return textResult(`Wrote ${bytes} bytes to ${path}`, { path: abs, bytes });
+      // Without `edit` (the `write` edit mode) the fix is another `write` of the whole file (DES-150).
+      const lint = lintAfterWrite(path, content, opts.canEdit?.() === false ? "write (the whole file again)" : "edit");
+      const details: WriteDetails = { path: abs, bytes };
+      if (lint) details.lint = lint.summary;
+      return textResult(`Wrote ${bytes} bytes to ${path}${lint ? `\n\n${lint.text}` : ""}`, details);
     },
   };
 }

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, nativeTheme, shell } from "electron";
 import { APP_VERSION_ARG, HOME_DIR_ARG } from "../shared/api";
+import { PREVIEW_SCHEME } from "./previewScheme";
 
 /** design.pen frame: 1440x900 inside a 1px stroke centered on the edge, the previews are 1441x901. */
 export const DEFAULT_SIZE = { width: 1441, height: 901 } as const;
@@ -43,10 +44,16 @@ export function createMainWindow(rendererUrl: string | undefined): BrowserWindow
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // The preload runs in the HTML preview's frames too (DES-147): there it only takes WebRTC away, and the app page
+      // alone gets `window.agent` (`process.isMainFrame`).
+      nodeIntegrationInSubFrames: true,
       additionalArguments: [`${HOME_DIR_ARG}${homedir()}`, `${APP_VERSION_ARG}${app.getVersion()}`],
     },
   });
   win.once("ready-to-show", () => win.show());
+  // The app makes no WebRTC calls, and a preview page has no constructor for one (DES-147). Should one get through all
+  // the same, it gets no UDP and no local addresses.
+  win.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
   // The theme changed (macOS, or «Тема» in settings, POLISH-116): the background behind the page follows.
   const onTheme = () => {
     if (!win.isDestroyed()) win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? BG.dark : BG.light);
@@ -61,12 +68,28 @@ export function createMainWindow(rendererUrl: string | undefined): BrowserWindow
   win.webContents.on("will-navigate", (e, url) => {
     if (!isAppUrl(url, rendererUrl)) e.preventDefault();
   });
+  // The HTML preview (DES-144) is the app's only frame: its page stays the text the app gave it. A link or a script
+  // in it never loads another document there (a remote page, a `file:` one).
+  win.webContents.on("will-frame-navigate", (e) => {
+    if (e.isMainFrame || subframeUrlAllowed(e.url)) return;
+    e.preventDefault();
+  });
   win.webContents.on("will-redirect", (e, url) => {
     if (!isAppUrl(url, rendererUrl)) e.preventDefault();
   });
   if (rendererUrl) void win.loadURL(rendererUrl);
   else void win.loadFile(RENDERER_FILE);
   return win;
+}
+
+/** What a frame inside the app page may load (DES-144): only a preview snapshot (`gremlin-preview://`) or nothing. */
+export function subframeUrlAllowed(url: string): boolean {
+  if (url === "about:blank") return true;
+  try {
+    return new URL(url).protocol === `${PREVIEW_SCHEME}:`;
+  } catch {
+    return false;
+  }
 }
 
 /** The built renderer page. */

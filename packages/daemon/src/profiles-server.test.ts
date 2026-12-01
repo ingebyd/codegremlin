@@ -1,6 +1,6 @@
 // `profiles.*` over the wire and profiles in runs of sessions and chips, wired as `index.ts` wires them (CONN-036).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import type { StreamFn } from "@mariozechner/pi-agent-core";
+import type { AgentTool, StreamFn } from "@mariozechner/pi-agent-core";
 import type { Context, Model, SimpleStreamOptions } from "@mariozechner/pi-ai";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -253,8 +253,15 @@ describe("profiles in runs", () => {
     expect(second.model.compat).toMatchObject({ supportsDeveloperRole: true, thinkingFormat: "qwen-chat-template", supportsStore: false });
     expect(second.options).toMatchObject({ temperature: 0.25, maxTokens: 2048, reasoning: "medium" });
     // The write mode: no `edit` tool, and the prompt does not offer it.
-    expect(toolNames(second)).toEqual(["read", "write", "bash", "start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary"]);
+    expect(toolNames(second)).toEqual(["read", "write", "bash", "start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "design_list", "design_read", "design_show"]);
     expect(second.context.systemPrompt).not.toContain("`edit`");
+    // `write`'s lint then names `write`, not the missing `edit` (DES-150); with `edit` back, `edit` again.
+    const lintOf = async () => {
+      const write = (manager as unknown as { sessions: Map<string, { tools: AgentTool<any>[] }> }).sessions.get(id)!.tools.find((t) => t.name === "write")!;
+      const r = await write.execute("w", { path: "lint.html", content: '<html><body><div style="background: linear-gradient(#7c3aed, #ec4899)">x</div></body></html>' });
+      return (r.content[0] as { text: string }).text;
+    };
+    expect(await lintOf()).toContain("with write (the whole file again)");
 
     c.send({ t: "profiles.reset", reqId: "r1", connectionId: "local", modelId: "flint" });
     await c.waitFor("profile", (m) => m.reqId === "r1");
@@ -266,6 +273,7 @@ describe("profiles in runs", () => {
     expect(third.options?.reasoning).toBeUndefined();
     expect(toolNames(third)).toContain("edit");
     expect(third.context.systemPrompt).toContain("`edit`");
+    expect(await lintOf()).toContain("in the same file with edit,");
   });
 
   test("the format override switches the API of the next turn", async () => {
@@ -300,6 +308,6 @@ describe("profiles in runs", () => {
     expect(parentCall.options?.temperature).toBeUndefined();
     expect(toolNames(parentCall)).toContain("edit");
     expect(chipCall.options?.temperature).toBe(0.9);
-    expect(toolNames(chipCall)).toEqual(["read", "write", "bash", "ask_parent", "notify_parent", "update_plan", "turn_summary"]);
+    expect(toolNames(chipCall)).toEqual(["read", "write", "bash", "ask_parent", "notify_parent", "update_plan", "turn_summary", "design_list", "design_read", "design_show"]);
   });
 });

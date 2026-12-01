@@ -195,8 +195,8 @@ describe("renderPrompt", () => {
     expect(text).toContain("Working folder: /work/$&repo");
     expect(text).not.toMatch(/\{\{\w+\}\}/);
     for (const tool of ["read", "write", "edit", "bash"]) expect(text).toContain(`\`${tool}\``);
-    // SPEC 6.2: up to ~1000 tokens; ~4 characters per token for English.
-    expect(text.length).toBeLessThan(4000);
+    // SPEC 6.2: up to ~1000 tokens; ~4 characters per token for English. The drawing rule (DES-142) adds ~500.
+    expect(text.length).toBeLessThan(4600);
   });
 });
 

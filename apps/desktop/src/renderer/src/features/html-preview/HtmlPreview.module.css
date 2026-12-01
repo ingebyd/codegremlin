@@ -1,0 +1,222 @@
+/* DES-144, no design yet: the HTML card of the transcript and «Просмотр» of the right panel. Tokens only: both themes. */
+
+/* The card: one compact row with a hairline, like a quiet button. */
+.card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  align-self: flex-start;
+}
+.card:hover {
+  background: var(--hover);
+}
+.card[data-active] {
+  border-color: var(--line-strong);
+  background: var(--raised);
+}
+.card:focus-visible {
+  outline: var(--focus-ring);
+}
+.card:disabled {
+  cursor: default;
+  opacity: var(--disabled-opacity);
+}
+.cardIcon {
+  flex: none;
+  color: var(--text-3);
+}
+.cardVerb {
+  flex: none;
+  color: var(--text-3);
+}
+.cardName {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cardMeta {
+  flex: none;
+  color: var(--text-3);
+}
+.cardLint {
+  flex: none;
+  color: var(--warn-text);
+}
+.cardOpen {
+  flex: none;
+  color: var(--text-3);
+}
+
+/* The tab: the toolbar, then the page filling the rest. */
+.root {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+/* Two rows (DES-149): the file (its name, its size, «×»), then the tool groups, which wrap at a narrow panel (280). */
+.toolbar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.fileRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+/* «×» at the row's end, the size right after the name. */
+.fileRow > :last-child {
+  margin-left: auto;
+}
+.groups {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.group {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+/* The view group: the switch and its size label a bit apart. */
+.group[data-toolbar-group="view"] {
+  gap: 8px;
+}
+.separator {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+}
+.fileName {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fileMeta {
+  flex: none;
+  color: var(--text-3);
+  font-size: 12px;
+}
+/* The viewport size of the switch: quiet, next to it. */
+.viewportSize {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.widths {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-btn-sm);
+  background: var(--sunken);
+}
+.width {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-btn-sm);
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.width:hover {
+  color: var(--text-2);
+}
+.widthActive {
+  background: var(--raised);
+  color: var(--text-1);
+}
+.width:focus-visible {
+  outline: var(--focus-ring);
+}
+.exportNote {
+  flex: none;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+.exportError {
+  color: var(--error-text);
+}
+
+/* The page: centered, scaled to the width; the frame itself white like a browser's page. */
+.stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  justify-content: center;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--sunken);
+}
+.sheet {
+  position: relative;
+  flex: none;
+  height: 100%;
+  overflow: hidden;
+}
+/* A device's viewport: centered both ways, its own height, a hairline like a screen's edge. */
+.stageDevice {
+  align-items: center;
+}
+.stageDevice .sheet {
+  outline: 1px solid var(--line-strong);
+}
+.scaled {
+  height: 100%;
+  transform-origin: 0 0;
+}
+.frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+.note {
+  padding: 16px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 18px;
+}

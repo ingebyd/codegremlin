@@ -55,7 +55,7 @@ beforeEach(() => {
   resetConnectionsUi();
   resetMcpUi();
   resetConnectorsUi();
-  usePanelStore.setState({ open: true, tab: "env", widths: {}, collapsed: [] });
+  usePanelStore.setState({ open: true, tab: "env", width: undefined, collapsed: [] });
   open = vi.fn();
   window.open = open as unknown as typeof window.open;
   writeText = vi.fn(() => Promise.resolve());

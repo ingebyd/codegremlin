@@ -1,0 +1,81 @@
+// Strings of DES-149: preview comments queued over the composer, the preview toolbar's groups. Spread into ru.ts and
+// en.ts under keys of their own.
+
+export const des149Ru = {
+  commentQueue: {
+    title: "Комментарии к просмотру: {{count}}",
+    /** A chip's tooltip: the file and the whole comment. */
+    open: "{{file}}, {{text}}. Нажмите, чтобы показать булавку",
+    remove: "Убрать комментарий {{n}} ({{file}})",
+    removeHint: "Убрать из очереди: булавка тоже исчезнет",
+    area: "участок",
+    tags: {
+      link: "ссылка",
+      button: "кнопка",
+      image: "картинка",
+      drawing: "рисунок",
+      video: "видео",
+      heading: "заголовок",
+      paragraph: "абзац",
+      field: "поле",
+      list: "список",
+      item: "пункт",
+      menu: "меню",
+      header: "шапка",
+      footer: "подвал",
+      section: "секция",
+      table: "таблица",
+      form: "форма",
+      caption: "подпись",
+      text: "текст",
+      block: "блок",
+    },
+  },
+  htmlToolbar: {
+    view: "Вид",
+    tools: "Инструменты",
+    export: "Экспорт",
+    file: "Файл",
+    viewportSize: "Размер области просмотра",
+    fileSize: "Размер файла",
+  },
+};
+
+export const des149En: typeof des149Ru = {
+  commentQueue: {
+    title: "Preview comments: {{count}}",
+    open: "{{file}}, {{text}}. Click to show the pin",
+    remove: "Remove comment {{n}} ({{file}})",
+    removeHint: "Remove from the queue: the pin goes too",
+    area: "area",
+    tags: {
+      link: "link",
+      button: "button",
+      image: "image",
+      drawing: "drawing",
+      video: "video",
+      heading: "heading",
+      paragraph: "paragraph",
+      field: "field",
+      list: "list",
+      item: "item",
+      menu: "menu",
+      header: "header",
+      footer: "footer",
+      section: "section",
+      table: "table",
+      form: "form",
+      caption: "label",
+      text: "text",
+      block: "block",
+    },
+  },
+  htmlToolbar: {
+    view: "View",
+    tools: "Tools",
+    export: "Export",
+    file: "File",
+    viewportSize: "Viewport size",
+    fileSize: "File size",
+  },
+};

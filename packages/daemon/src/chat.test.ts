@@ -1,7 +1,7 @@
 // A chat session (POLISH-113): no folder at all, no file and chip tools, a prompt of its own, back after a restart,
 // its «Всегда» rules removed with it.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,6 +42,7 @@ async function startDaemon(llm: FakeLlm, opts: { permissions?: PermissionRules; 
     store,
     systemPrompt: systemPromptBuilder(),
     scratchDir,
+    designsDir: join(root, "home", "designs"),
     worktreesDir: join(root, "home", "worktrees"),
     ...(opts.permissions ? { permissions: opts.permissions } : {}),
     ...(opts.maxConcurrent ? { maxConcurrent: opts.maxConcurrent } : {}),
@@ -84,7 +85,7 @@ describe("chat session", () => {
     expect(existsSync(join(scratchDir, id))).toBe(false);
     expect(existsSync(scratchDir)).toBe(false);
     const call = llm.calls[0]!;
-    expect(call.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary"]);
+    expect(call.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_show"]);
     for (const word of ["Working folder", "`read`", "`write`", "`bash`", "start_task", "worktree", "branch", "repository", "{{"]) {
       expect(call.systemPrompt).not.toContain(word);
     }
@@ -112,7 +113,7 @@ describe("chat session", () => {
     expect(d2.manager.get(meta.id)!.worktree).toBeUndefined();
     d2.manager.prompt(meta.id, "again");
     await d2.client.waitFor("session", (m) => m.session.id === meta.id && m.session.status === "done");
-    expect(llm.calls[1]!.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary"]);
+    expect(llm.calls[1]!.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_show"]);
     await stopDaemon(d2);
   });
 
@@ -238,5 +239,35 @@ describe("chat session", () => {
   test("an older daemon would ignore `chat`: the client must not send it", () => {
     expect(unsupportedCreateFields({ connections: true, permissionModes: true, scratch: true }, { chat: true })).toEqual(["chat"]);
     expect(unsupportedCreateFields({ connections: true, permissionModes: true, scratch: true, chat: true }, { chat: true })).toEqual([]);
+  });
+
+  test("design_write (DES-142): a chat saves a drawing into its own folder under designsDir, made on the first write", async () => {
+    const llm = createFakeLlm();
+    llm.reply({ toolCalls: [{ name: "design_write", args: { name: "card", html: "<!doctype html><p>hi</p>" } }] }, { text: ["Drawn."] });
+    const d = await startDaemon(llm);
+    const designs = join(root, "home", "designs");
+    expect(existsSync(designs)).toBe(false);
+    d.client.send({ t: "create", reqId: "r1", cwd: "", chat: true, prompt: "draw a card" });
+    const { id } = await d.client.waitFor("created");
+    await d.client.waitFor("session", (m) => m.session.id === id && m.session.status === "done");
+    expect(readFileSync(join(designs, id, "card.html"), "utf8")).toBe("<!doctype html><p>hi</p>");
+    const result = JSON.stringify(llm.calls[1]!.messages.at(-1));
+    expect(result).toContain(join(designs, id, "card.html"));
+  });
+
+  test("design_write runs the HTML linter like write (DES-143): findings in the result and in ChatMessage.htmlLint", async () => {
+    const llm = createFakeLlm();
+    const html = "<!doctype html><html lang=\"en\"><body><h1>Lorem ipsum dolor sit amet</h1></body></html>";
+    llm.reply({ toolCalls: [{ name: "design_write", args: { name: "slop", html } }] }, { text: ["Drawn."] });
+    const d = await startDaemon(llm);
+    d.client.send({ t: "create", reqId: "r1", cwd: "", chat: true, prompt: "draw" });
+    const { id } = await d.client.waitFor("created");
+    await d.client.waitFor("session", (m) => m.session.id === id && m.session.status === "done");
+    expect(JSON.stringify(llm.calls[1]!.messages.at(-1))).toContain("<html-lint");
+    // A chat has no `edit`: the text names `design_write` with the same name (DES-150).
+    expect(JSON.stringify(llm.calls[1]!.messages.at(-1))).toContain('Fix them in the same file with design_write (the same name: \\"slop.html\\")');
+    expect(JSON.stringify(llm.calls[1]!.messages.at(-1))).not.toContain("with edit");
+    const lint = d.manager.snapshot(id).flatMap((m) => ("htmlLint" in m && m.htmlLint ? [m.htmlLint] : []))[0];
+    expect(lint?.count).toBeGreaterThanOrEqual(1);
   });
 });

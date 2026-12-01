@@ -1,18 +1,24 @@
 // Electron main: one window, the daemon behind it, the daemon address for the renderer, and main's own
 // daemon connection for the macOS notifications (CHIP-029).
 import { createRequire } from "node:module";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { DaemonClient } from "@code-gremlin/client";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, shell, systemPreferences, type IpcMainEvent } from "electron";
+import { designRoot, designsDir, strictDesignRoot } from "@code-gremlin/client/node";
+import { app, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, shell, systemPreferences, type IpcMainEvent } from "electron";
 import { IPC, type DaemonStatus, type UpdateInstallResult, type UpdateState } from "../shared/api";
 import { resolveLanguage } from "../shared/language";
 import { webUrl } from "../shared/webUrl";
 import dockIcon from "./assets/code-gremlin-icon.png?asset";
-import { DaemonController, daemonLaunch } from "./daemon";
+import { DaemonController, daemonLaunch, gremlinHome } from "./daemon";
 import { registerFolderHandlers } from "./folders";
 import { createElectronNotifier } from "./notifications";
 import { migratePrefsFile, PrefsFile } from "./prefs";
+import { appWindows } from "./appWindows";
+import { registerHtmlExportHandler } from "./htmlExportIpc";
+import { registerHtmlPreviewHandlers } from "./htmlPreviewIpc";
+import { runShutdown } from "./shutdown";
 import { openAsText } from "./openFile";
+import { PREVIEW_FRAME_CSP, PREVIEW_SCHEME, PreviewSnapshots } from "./previewScheme";
 import { SessionWatcher } from "./sessionWatcher";
 import { registerTerminalHandlers } from "./terminalIpc";
 import { TerminalManager, terminalEnv, userShell } from "./terminals";
@@ -40,7 +46,7 @@ const daemon = new DaemonController({
 // against the same GREMLIN_HOME.
 if (!app.requestSingleInstanceLock()) app.exit(0);
 app.on("second-instance", () => {
-  const win = BrowserWindow.getAllWindows()[0];
+  const win = appWindows()[0];
   if (!win) {
     // macOS keeps the app running with no window; a second launch opens one.
     if (app.isReady()) createMainWindow(rendererUrl);
@@ -184,6 +190,29 @@ const terminals = new TerminalManager({
 });
 registerTerminalHandlers(terminals, fromAppPage);
 
+// The preview's frame loads its page from a scheme of its own (DES-144, `previewScheme.ts`); registered before ready.
+protocol.registerSchemesAsPrivileged([{ scheme: PREVIEW_SCHEME, privileges: { standard: true, secure: true } }]);
+// With Trusted Types required: the window's preload gives the frame's documents their guard (DES-147).
+const previewSnapshots = new PreviewSnapshots(PREVIEW_FRAME_CSP);
+
+// The HTML preview of the right panel (DES-144): `.html` files of a session's drawings root only (its working folder;
+// a chat's `<GREMLIN_HOME>/designs/<id>`), the root the daemon uses for `design_show`.
+/** A session's drawings root, absolute, as the daemon makes it (a relative GREMLIN_HOME included). */
+const designFolderOf = (sessionId: string) => {
+  const meta = watcher?.session(sessionId);
+  return meta ? { root: designRoot(meta, resolve(designsDir(gremlinHome(process.env)))), strict: strictDesignRoot(meta) } : null;
+};
+const htmlPreview = registerHtmlPreviewHandlers({
+  folderOf: designFolderOf,
+  fromAppPage,
+  openExternal: (url) => shell.openExternal(url),
+  showItemInFolder: (path) => shell.showItemInFolder(path),
+  snapshots: previewSnapshots,
+  tempDir: () => app.getPath("temp"),
+});
+// «PNG» / «PDF» of the preview (DES-145): the same root, rendered in a hidden window of its own session.
+registerHtmlExportHandler({ folderOf: designFolderOf, fromAppPage, language: uiLanguage });
+
 // The app's own updates (REL-129): only in the packaged app; a dev run checks nothing. The release server is
 // GitHub's API unless the process was started with UPDATE_API_ENV (the live check's local server).
 const updateBundle = app.isPackaged ? bundleOf(process.execPath) : null;
@@ -199,7 +228,7 @@ const updater = app.isPackaged
     })
   : null;
 updater?.onState((state) => {
-  for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.updateChanged, state);
+  for (const win of appWindows()) win.webContents.send(IPC.updateChanged, state);
 });
 const updateState = (): UpdateState => updater?.state ?? { state: "disabled" };
 ipcMain.handle(IPC.updateState, (event) => {
@@ -243,17 +272,25 @@ const setAppMenu = () => {
 
 let quitting = false;
 /** Main's own connection, the shells and the daemon this app started. */
-const shutdown = () => {
-  updater?.stop();
-  watcher?.stop();
-  return Promise.all([terminals.closeAll(), daemon.stop()]).then(() => undefined, () => undefined);
-};
+const shutdown = () =>
+  runShutdown({
+    stop: [() => updater?.stop(), () => watcher?.stop()],
+    // The browser's snapshots of the HTML preview (DES-144) go with the app: the quit waits for the opens under way and
+    // their cleanup (DES-150).
+    wait: [() => terminals.closeAll(), () => daemon.stop(), () => htmlPreview.close()],
+  });
+/** Whether the shutdown has finished: until then every quit waits for it (a second ⌘Q included, codex round 2). */
+let shutDown = false;
 app.on("before-quit", (e) => {
-  if (quitting) return;
+  if (shutDown) return;
   // Stop our daemon first; the app quits once it has exited.
   e.preventDefault();
+  if (quitting) return;
   quitting = true;
-  void shutdown().finally(() => app.quit());
+  void shutdown().finally(() => {
+    shutDown = true;
+    app.quit();
+  });
 });
 
 app.on("window-all-closed", () => {
@@ -265,12 +302,13 @@ void app.whenReady().then(() => {
   app.dock?.setIcon(dockIcon);
   app.setAboutPanelOptions({ applicationName: app.name });
   setAppMenu();
+  protocol.handle(PREVIEW_SCHEME, (request) => previewSnapshots.respond(request.url));
   // «Системный» follows macOS (POLISH-075): a change of the preferred languages goes to the windows;
   // the notifications read the list each time.
   if (process.platform === "darwin") {
     systemPreferences.subscribeNotification("AppleLanguagePreferencesChangedNotification", () => {
       const languages = app.getPreferredSystemLanguages();
-      for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.systemLanguages, languages);
+      for (const win of appWindows()) win.webContents.send(IPC.systemLanguages, languages);
       setAppMenu();
     });
   }
@@ -285,6 +323,6 @@ void app.whenReady().then(() => {
     updater.setAuto(prefs.load().autoUpdate !== false);
   }
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow(rendererUrl);
+    if (appWindows().length === 0) createMainWindow(rendererUrl);
   });
 });

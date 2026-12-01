@@ -109,6 +109,9 @@ export interface ToolDetail {
   text: string;
 }
 
+/** What an HTML file card says was done (DES-144, DES-150): created, edited, overwritten, or saved (not known which). */
+export type HtmlFileOp = "write" | "edit" | "overwrite" | "save";
+
 export type TranscriptItem =
   | { kind: "user"; key: string; text: string }
   /** Reasoning of a reply. `live` while it is being streamed. */
@@ -228,6 +231,12 @@ export type TranscriptItem =
   | { kind: "webSearch"; key: string; callId: string; search: WebSearchResult }
   /** A `web_fetch` call that read a page (WEB-136): domain, title, size, «обрезано»; a click opens the URL in the browser. */
   | { kind: "webFetch"; key: string; callId: string; fetch: WebFetchResult }
+  /**
+   * A `write` or `edit` of a `.html` file that did not fail (DES-144): the compact card (file name, size, the linter's
+   * finding count when the result carries one); a click opens «Просмотр» in the right panel. `bytes`: the size a
+   * `write` wrote (an `edit` has none: the card asks main). A running or failed call stays a tool row.
+   */
+  | { kind: "htmlFile"; key: string; callId: string; op: HtmlFileOp; path: string; bytes?: number; lint?: number }
   /** The context was compacted here (M6, COMPACT-059): the strip «Контекст сжат: было N, стало M, способ». */
   | { kind: "compaction"; key: string; info: CompactionInfo }
   /** The session's model changed here (POLISH-085): the thin bar «Модель: A → B». */
@@ -458,6 +467,89 @@ function webItem(key: string, state: ToolCallState): TranscriptItem | null {
   return null;
 }
 
+/** Whether a path names an HTML file the preview shows (DES-144). */
+export function isHtmlPath(path: string): boolean {
+  return /\.html?$/i.test(path);
+}
+
+/**
+ * The linter's finding count of a `write` / `edit` result (DES-143, `ChatMessage.htmlLint`, protocol 34). Absent (a
+ * clean file, an older daemon): no count on the card.
+ */
+export function lintCount(state: ToolCallState): number | undefined {
+  const count = state.htmlLint?.count;
+  return typeof count === "number" && Number.isFinite(count) && count > 0 ? Math.floor(count) : undefined;
+}
+
+/** Bytes of `text` in UTF-8, without encoding it (this runs on every streamed delta). */
+export function utf8Length(text: string): number {
+  let n = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
+}
+
+/** Tool name of DES-142's drawing tool of a chat (`design_write(name, html)`, into the chat's drawings folder). */
+export const DESIGN_WRITE = "design_write";
+
+/** The file a `design_write` wrote: its `name`, with `.html` when it has no HTML extension. */
+export function designWritePath(name: string): string {
+  return isHtmlPath(name) ? name : `${name}.html`;
+}
+
+/**
+ * What a `design_write` did, by its result's first word (DES-150): `Wrote` a new file, `Overwrote` one; anything else
+ * (an older or another daemon) is the neutral «Сохранён».
+ */
+export function designWriteOp(result: string | undefined): HtmlFileOp {
+  if (result?.startsWith("Wrote ")) return "write";
+  if (result?.startsWith("Overwrote ")) return "overwrite";
+  return "save";
+}
+
+/**
+ * The card of a `write` / `edit` of a `.html` file, or of a `design_write`, that did not fail (DES-144); null: a tool
+ * row.
+ */
+function htmlFileItem(key: string, state: ToolCallState): TranscriptItem | null {
+  if ((state.name !== "write" && state.name !== "edit" && state.name !== DESIGN_WRITE) || state.status !== "done" || state.truncated) return null;
+  const args = isRecord(state.args) ? state.args : {};
+  if (state.name === DESIGN_WRITE) {
+    const name = typeof args.name === "string" ? args.name.trim() : "";
+    if (!name) return null;
+    const lint = lintCount(state);
+    return {
+      kind: "htmlFile",
+      key,
+      callId: state.id,
+      op: designWriteOp(state.result),
+      path: designWritePath(name),
+      ...(typeof args.html === "string" ? { bytes: utf8Length(args.html) } : {}),
+      ...(lint !== undefined ? { lint } : {}),
+    };
+  }
+  const path = typeof args.path === "string" ? args.path : "";
+  if (!path || !isHtmlPath(path)) return null;
+  const content = state.name === "write" && typeof args.content === "string" ? args.content : undefined;
+  const lint = lintCount(state);
+  return {
+    kind: "htmlFile",
+    key,
+    callId: state.id,
+    op: state.name,
+    path,
+    ...(content !== undefined ? { bytes: utf8Length(content) } : {}),
+    ...(lint !== undefined ? { lint } : {}),
+  };
+}
+
 /** The item of a tool call: a script's block, a question card, a plan update, a chip proposal, a summary, or a tool row. */
 function callItem(key: string, state: ToolCallState): TranscriptItem {
   if (state.name === SCRIPT) return scriptItem(key, state);
@@ -465,6 +557,8 @@ function callItem(key: string, state: ToolCallState): TranscriptItem {
   if (memory) return memory;
   const web = webItem(key, state);
   if (web) return web;
+  const html = htmlFileItem(key, state);
+  if (html) return html;
   // A failed `turn_summary` (bad arguments, a stop) stays a row: it says why no summary is shown.
   if (state.name === TURN_SUMMARY && state.status !== "error") return { kind: "summaryCall", key, callId: state.id, ...(state.summary ? { summary: state.summary } : {}) };
   // A failed `update_plan` (bad arguments, a stop) stays a row: it says why the plan did not change.
@@ -572,7 +666,7 @@ const TURN_START: readonly TranscriptItem["kind"][] = ["user", "brief", "taskRep
 const RUN_END: readonly TranscriptItem["kind"][] = ["turnStats", "turnError", "stopped", "chipStopped"];
 
 /** What the agent did in a turn. */
-const AGENT_WORK: readonly TranscriptItem["kind"][] = ["text", "thinking", "tool", "script", "planUpdate", "summaryCall", "question", "chipProposal", "chips", "memoryNote", "chatFinds", "webSearch", "webFetch"];
+const AGENT_WORK: readonly TranscriptItem["kind"][] = ["text", "thinking", "tool", "script", "planUpdate", "summaryCall", "question", "chipProposal", "chips", "memoryNote", "chatFinds", "webSearch", "webFetch", "htmlFile"];
 
 /** Items that close a turn after its last reply: the plan and the summary go before them (the plan before the summary). */
 const TURN_TAIL: readonly TranscriptItem["kind"][] = ["turnSummary", "turnChanges", "turnStats", "turnError", "stopped", "chipStopped", "openError", "taskReport", "taskQuestion", "taskNote", "compaction", "compacting", "compactionFailed", "modelChange"];
@@ -930,6 +1024,8 @@ function sameItem(a: TranscriptItem, b: TranscriptItem): boolean {
       return a.kind === "webSearch" && b.kind === "webSearch" && a.callId === b.callId && (a.search === b.search || JSON.stringify(a.search) === JSON.stringify(b.search));
     case "webFetch":
       return a.kind === "webFetch" && b.kind === "webFetch" && a.callId === b.callId && (a.fetch === b.fetch || JSON.stringify(a.fetch) === JSON.stringify(b.fetch));
+    case "htmlFile":
+      return b.kind === "htmlFile" && a.callId === b.callId && a.op === b.op && a.path === b.path && a.bytes === b.bytes && a.lint === b.lint;
     case "summaryCall":
     case "turnSummary":
       return b.kind === a.kind && JSON.stringify(a) === JSON.stringify(b);

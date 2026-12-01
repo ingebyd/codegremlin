@@ -28,6 +28,10 @@ import { rel129En } from "./rel129";
 import { mem130En } from "./mem130";
 import { web136En } from "./web136";
 import { web137En } from "./web137";
+import { des144En } from "./des144";
+import { des145En } from "./des145";
+import { des146En } from "./des146";
+import { des149En } from "./des149";
 import { talk120En } from "./talk120";
 import { talk121En } from "./talk121";
 import { talk122En } from "./talk122";
@@ -91,6 +95,10 @@ export const en: PluralFree<Dictionary> = {
   ...mem130En,
   ...web136En,
   ...web137En,
+  ...des144En,
+  ...des145En,
+  ...des146En,
+  ...des149En,
   ...talk120En,
   ...talk121En,
   ...talk122En,

@@ -36,7 +36,7 @@ beforeEach(() => {
     pickFolder: async () => null,
   } as unknown as AgentApi;
   useOpenSessionStore.setState({ openSessionId: null });
-  usePanelStore.setState({ open: false, tab: "env", widths: {}, collapsed: [] });
+  usePanelStore.setState({ open: false, tab: "env", width: undefined, collapsed: [] });
 });
 afterEach(() => {
   cleanup();
@@ -171,14 +171,14 @@ test("the right panel: opened from the header, «Среда» with the computer,
 
   const edge = screen.getByRole("separator", { name: "Ширина правой панели" });
   fireEvent.keyDown(edge, { key: "ArrowLeft" });
-  expect(saved.at(-1)?.rightPanel?.widths).toEqual({ env: 336 });
+  expect(saved.at(-1)?.rightPanel?.widths).toEqual({ panel: 336 });
 });
 
 test("a narrow window: the panel stops where the chat card keeps 520, and widens when the sidebar collapses", async () => {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1072 });
   try {
     const d = new FakeDaemon({ sessions: [session()] });
-    usePanelStore.setState({ open: true, tab: "env", widths: { env: 600 }, collapsed: [] });
+    usePanelStore.setState({ open: true, tab: "env", width: 600, collapsed: [] });
     useSidebarStore.setState({ collapsed: false });
     mount(d);
     await settle();
@@ -206,5 +206,5 @@ test("panel width: 320 by default, at least 280, at most half the window and lea
   expect(panelWidth(600, 1072, true)).toBe(280);
   expect(panelWidth(600, 1072, false)).toBe(528);
   panelActions.load({ open: true, widths: { env: 400 }, collapsed: ["env"] });
-  expect(usePanelStore.getState()).toMatchObject({ open: true, widths: { env: 400 }, collapsed: ["env"] });
+  expect(usePanelStore.getState()).toMatchObject({ open: true, width: 400, collapsed: ["env"] });
 });

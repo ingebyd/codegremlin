@@ -1,5 +1,5 @@
-// Right panel state (DESIGN-SPEC 8, GUI-015): open or closed, its width per tab, the collapsed
-// blocks. Remembered for all sessions in Electron userData (UiPrefs.rightPanel), like the sidebar's
+// Right panel state (DESIGN-SPEC 8, GUI-015): open or closed, its width (one for all tabs, DES-148), the
+// collapsed blocks. Remembered for all sessions in Electron userData (UiPrefs.rightPanel), like the sidebar's
 // project order.
 import { create } from "zustand";
 import type { RightPanelPrefs } from "../../../../shared/api";
@@ -8,15 +8,22 @@ import type { RightPanelPrefs } from "../../../../shared/api";
  * Tabs: «Среда» of a session, «Изменения» of a session with a folder in git (PANEL-093, DESIGN-SPEC 8.2),
  * «Чип» of an open chip (CHIP-026, DESIGN-SPEC 8.4), «Терминал» of a root session (PANEL-094, DESIGN-SPEC 8.3).
  */
-export type PanelTabId = "env" | "chip" | "changes" | "terminal";
-
-const TABS: readonly PanelTabId[] = ["env", "chip", "changes", "terminal"];
+export type PanelTabId = "env" | "chip" | "changes" | "terminal" | "preview";
 
 /** DESIGN-SPEC 8: 320 by default, at least 280, at most half the window. */
 export const PANEL_WIDTH = { default: 320, min: 280 } as const;
 
-/** Width of a tab nobody resized yet (DESIGN-SPEC 8): Среда 320, Изменения and Терминал 560. */
-export const TAB_WIDTH: Record<PanelTabId, number> = { env: PANEL_WIDTH.default, chip: PANEL_WIDTH.default, changes: 560, terminal: 560 };
+/**
+ * Key of the one width in the remembered `RightPanelPrefs.widths` (DES-148). Before DES-148 that record held a
+ * width per tab id; main keeps the record as it is, so the one width lives there under its own key.
+ */
+export const PANEL_WIDTH_KEY = "panel";
+
+/** The HTML file the «Просмотр» tab shows (DES-144): the tool's path in a session, until another card is clicked. */
+export interface PreviewTarget {
+  sessionId: string;
+  path: string;
+}
 
 /**
  * Window layout around the panel (AppShell): the open sidebar (`--sidebar-w`) with its gap, 8 from
@@ -30,15 +37,32 @@ export const CHAT_MIN_WIDTH = 520;
 interface PanelState {
   open: boolean;
   tab: PanelTabId;
-  widths: Partial<Record<PanelTabId, number>>;
+  /** The width the user dragged the panel to, the same on every tab (DES-148); none until the first resize. */
+  width: number | undefined;
   collapsed: readonly string[];
+  /** The file of the «Просмотр» tab (DES-144), not remembered between launches. */
+  preview: PreviewTarget | null;
 }
 
-export const usePanelStore = create<PanelState>(() => ({ open: false, tab: "env", widths: {}, collapsed: [] }));
+export const usePanelStore = create<PanelState>(() => ({ open: false, tab: "env", width: undefined, collapsed: [], preview: null }));
 
 function save() {
-  const { open, widths, collapsed } = usePanelStore.getState();
-  window.agent?.prefs.save({ rightPanel: { open, widths: { ...widths }, collapsed: [...collapsed] } });
+  const { open, width, collapsed } = usePanelStore.getState();
+  window.agent?.prefs.save({ rightPanel: { open, widths: width !== undefined ? { [PANEL_WIDTH_KEY]: width } : {}, collapsed: [...collapsed] } });
+}
+
+const isWidth = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x > 0;
+
+/**
+ * The one width from the remembered `widths` (DES-148): its own key, else, from the format before DES-148
+ * (a width per tab id), the largest stored one, since the tab last active is not remembered between launches.
+ */
+export function storedPanelWidth(widths: Record<string, number> | undefined): number | undefined {
+  if (!widths) return undefined;
+  const own = widths[PANEL_WIDTH_KEY];
+  if (isWidth(own)) return own;
+  const old = Object.values(widths).filter(isWidth);
+  return old.length > 0 ? Math.max(...old) : undefined;
 }
 
 /**
@@ -52,9 +76,9 @@ export function panelMaxWidth(windowWidth: number, sidebarOpen: boolean): number
 }
 
 /** Width of the panel in a window `windowWidth` wide: the remembered one, kept within 280 and `panelMaxWidth`. */
-export function panelWidth(stored: number | undefined, windowWidth: number, sidebarOpen: boolean, fallback: number = PANEL_WIDTH.default): number {
+export function panelWidth(stored: number | undefined, windowWidth: number, sidebarOpen: boolean): number {
   const max = panelMaxWidth(windowWidth, sidebarOpen);
-  return Math.min(max, Math.max(PANEL_WIDTH.min, Math.round(stored ?? fallback)));
+  return Math.min(max, Math.max(PANEL_WIDTH.min, Math.round(stored ?? PANEL_WIDTH.default)));
 }
 
 export const panelActions = {
@@ -63,7 +87,7 @@ export const panelActions = {
     if (!p) return;
     usePanelStore.setState({
       open: p.open ?? false,
-      widths: Object.fromEntries(TABS.flatMap((tab) => (p.widths?.[tab] !== undefined ? [[tab, p.widths[tab]]] : []))),
+      width: storedPanelWidth(p.widths),
       collapsed: p.collapsed ?? [],
     });
   },
@@ -80,9 +104,18 @@ export const panelActions = {
     usePanelStore.setState({ open: true, tab: "changes" });
     save();
   },
-  /** While dragging the edge: `persist` once the drag ends. */
-  setWidth(tab: PanelTabId, width: number, persist: boolean) {
-    usePanelStore.setState((st) => ({ widths: { ...st.widths, [tab]: width } }));
+  /** A click on an HTML card (DES-144): the panel open on «Просмотр» of that file. */
+  showPreview(target: PreviewTarget) {
+    usePanelStore.setState({ open: true, tab: "preview", preview: { ...target } });
+    save();
+  },
+  /** «×» of the «Просмотр» tab: back to «Среда». */
+  closePreview() {
+    usePanelStore.setState((st) => ({ preview: null, tab: st.tab === "preview" ? "env" : st.tab }));
+  },
+  /** While dragging the edge, on any tab: `persist` once the drag ends. */
+  setWidth(width: number, persist: boolean) {
+    usePanelStore.setState({ width });
     if (persist) save();
   },
   toggleBlock(id: string) {

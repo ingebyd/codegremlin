@@ -30,7 +30,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   useOpenSessionStore.setState({ openSessionId: null });
   useSessionDrafts.setState({ drafts: {} });
-  usePanelStore.setState({ open: true, widths: {}, collapsed: [] });
+  usePanelStore.setState({ open: true, width: undefined, collapsed: [] });
   useSidebarStore.setState({ deletingId: null, menu: null, renamingId: null });
 });
 afterEach(() => {

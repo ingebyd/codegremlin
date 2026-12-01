@@ -1,0 +1,80 @@
+/*
+ * The preview comments queue over the composer (DES-149), in the pending messages bar's look (7.3): the composer
+ * column's width, raised, radius 12, stroke line; the count, then the chips, which wrap. Tokens only: both themes.
+ */
+.queue {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 8px var(--composer-outdent, 14px);
+  border-radius: 12px;
+  --stroke-r: 12px;
+  background: var(--raised);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: normal;
+}
+.count {
+  color: var(--text-1);
+  font-weight: 500;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  max-height: 96px;
+  overflow-y: auto;
+}
+/* A chip: the comment on one line (cut), «×» after it. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  height: 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-btn-sm);
+  background: var(--card);
+  color: var(--text-2);
+}
+.chipOpen {
+  min-width: 0;
+  max-width: 320px;
+  height: 100%;
+  padding: 0 4px 0 8px;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.chipOpen:hover {
+  color: var(--text-1);
+}
+.chipRemove {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.chipRemove:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+.chipOpen:focus-visible,
+.chipRemove:focus-visible {
+  outline: var(--focus-ring);
+}

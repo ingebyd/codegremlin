@@ -34,6 +34,8 @@ export interface FakeServer {
   failLoad?: { status: number; message: string };
   /** Load waits this long (ms). */
   loadDelayMs?: number;
+  /** LM Studio's load answers only after this settles (a load that runs until the test lets it end). */
+  loadGate?: Promise<void>;
   /** LM Studio before 0.4: no native `/api/v1` (answered like any unknown path). */
   noNative?: boolean;
   /**
@@ -160,6 +162,7 @@ export function startFakeServer(kind: FakeKind, init: { models?: Record<string, 
           return Response.json({ error: { type: "load_failed", message: f.message } }, { status: f.status });
         }
         if (fake.loadDelayMs) await Bun.sleep(fake.loadDelayMs);
+        if (fake.loadGate) await fake.loadGate;
         const id = m.loaded_instances.length === 0 ? m.key : `${m.key}:${m.loaded_instances.length + 1}`;
         m.loaded_instances.push({ id, config: { context_length: context_length ?? 4096 } });
         return Response.json({ type: m.type ?? "llm", instance_id: id, load_time_seconds: 0.01, status: "loaded" });

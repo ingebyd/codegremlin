@@ -269,6 +269,7 @@ const EMPTY_STATE: ClientState = {
   compaction: { settings: null, failed: {}, openRouterKey: null },
   memory: { settings: null, index: null },
   web: { settings: null },
+  designShow: null,
 };
 
 export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb };
@@ -690,6 +691,12 @@ export class DaemonClient {
         return;
       case "plan":
         // Likewise on the session (`SessionMeta.plan`, CHAT-098).
+        return;
+      case "designShow":
+        // DES-144: the GUI opens its preview of the file; `seq` tells a new ask from the last one.
+        if (typeof msg.id === "string" && typeof msg.path === "string") {
+          this.update({ designShow: { sessionId: msg.id, path: msg.path, seq: (this.state.designShow?.seq ?? 0) + 1 } });
+        }
         return;
       case "chipProposalReplied": {
         const p = this.takePending(msg.reqId);
@@ -2388,6 +2395,8 @@ function foldToolMessage(
     if (m.chatRead) next.chatRead = m.chatRead;
     if (m.webSearch) next.webSearch = m.webSearch;
     if (m.webFetch) next.webFetch = m.webFetch;
+    if (m.htmlLint) next.htmlLint = m.htmlLint;
+    else delete next.htmlLint;
     const nested = resultCalls(m.calls, live?.get(m.toolCallId) ?? prev.calls);
     if (nested) next.calls = nested;
     else delete next.calls;

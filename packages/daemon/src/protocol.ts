@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 33;
+export const PROTOCOL_VERSION = 35;
 
 // Versions: 1 POLISH-065 (`protocolVersion` in `init`); 2 POLISH-066 (`kind` of `ConnectionInput`,
 // `ownKind` of `ConnectionInfo`); 3 POLISH-078 (`create` with `scratch`); 4 POLISH-080 (`startChip`);
@@ -43,7 +43,8 @@ export const PROTOCOL_VERSION = 33;
 // `web_port`, `web_tainted`; errors `web_settings_invalid`, `web_search_*`); 31 WEB-137 (`SessionMeta.webTaint`,
 // `ChatMessage.web` of a message from a session with web data in its context, `via` params of `web_tainted`); 32 CONN-140
 // (`ModelLoadState.since` and `ModelLoadState.untilReply`: a turn found its model unloaded by the server); 33 CONN-141
-// (`ModelInfo.loading`: the server is loading the model now).
+// (`ModelInfo.loading`: the server is loading the model now); 34 DES-143 (`ChatMessage.htmlLint` of a `write`/`edit` result
+// of a `.html` file with design findings); 35 DES-144 (`design_show`: the `designShow` event).
 
 /** Values substituted into a localized string. */
 export type Params = Record<string, string | number>;
@@ -1012,6 +1013,19 @@ export interface WebSearchResult {
   results: WebSearchHit[];
 }
 
+/**
+ * Design findings of a `.html` file a `write`, `edit` or `design_write` (DES-142) just wrote (`ChatMessage.htmlLint`, protocol 34, DES-143).
+ * The findings themselves went to the model in the result text.
+ */
+export interface HtmlLintSummary {
+  /** Number of findings (at least 1). */
+  count: number;
+  /** Of them, P0 (must fix). */
+  p0: number;
+  /** Rule ids of the findings, most severe first (`purple-gradient`, `external-resource`, ...). */
+  rules: string[];
+}
+
 /** A `web_fetch` result (`ChatMessage.webFetch`, protocol 30). */
 export interface WebFetchResult {
   /** The URL the model asked for. */
@@ -1771,6 +1785,8 @@ export type ChatMessage =
       webSearch?: WebSearchResult;
       /** A `web_fetch` result (protocol 30, WEB-135): what was read; absent when the call failed. */
       webFetch?: WebFetchResult;
+      /** A `write`/`edit` result of a `.html` file (protocol 34, DES-143): its design findings; absent when clean. */
+      htmlLint?: HtmlLintSummary;
     }
   /**
    * A compaction of the context (M6), where it happened: the GUI draws the bar here. `timestamp` is its end.
@@ -2619,6 +2635,12 @@ export type ServerMessage =
    * (`null`). Broadcast; the `session` event carries the same `SessionMeta.plan`.
    */
   | { t: "plan"; id: string; plan: TaskPlan | null }
+  /**
+   * Session `id` asks the clients to show a drawing (DES-144, protocol 35): `design_show` checked `path` (the real path
+   * of a `.html` / `.htm` file inside the session's drawings root) and the GUI opens the right panel's preview of it.
+   * Broadcast, live only (not replayed on a reconnect).
+   */
+  | { t: "designShow"; id: string; path: string }
   /** `chipProposalReply` with this `reqId` is done (CHAT-099, to the requester only): the proposal as it is now. */
   | { t: "chipProposalReplied"; reqId: string; id: string; proposal: ChipProposal }
   /** `setPermissionMode` with this `reqId` is done and saved (to the requester only). */

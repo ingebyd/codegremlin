@@ -99,7 +99,7 @@ describe("session without a folder", () => {
     const { id } = await d.client.waitFor("created");
     await d.client.waitFor("session", (m) => m.session.id === id && m.session.status === "done");
     const call = llm.calls[0]!;
-    expect(call.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "ask_user", "chapter", "update_plan", "turn_summary"]);
+    expect(call.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_show"]);
     expect(call.systemPrompt).toContain(`Working folder: ${join(scratchDir, id)}`);
     expect(call.systemPrompt).toContain("own empty folder");
     for (const word of ["start_task", "message_task", "list_tasks", "worktree", "branch", "Tasks", "{{"]) {
@@ -299,7 +299,7 @@ describe("session without a folder", () => {
     expect(snap.messages[0]).toMatchObject({ role: "user", text: "first" });
     d2.client.send({ t: "prompt", id, text: "second" });
     await d2.client.waitFor("session", (m) => m.session.id === id && m.session.status === "done");
-    expect(llm2.calls[0]!.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "ask_user", "chapter", "update_plan", "turn_summary"]);
+    expect(llm2.calls[0]!.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_show"]);
     expect(llm2.calls[0]!.systemPrompt).not.toContain("start_task");
     expect(await readFile(join(dir, "a.txt"), "utf8")).toBe("a");
     await stopDaemon(d2);

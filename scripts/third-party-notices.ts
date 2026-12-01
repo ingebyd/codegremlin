@@ -230,6 +230,75 @@ if (existsSync(assets) && readdirSync(assets).some((f) => /^Geist.*\.woff2$/.tes
   });
 }
 
+// Drawing knowledge (DES-142): text taken from open-design into packages/daemon/src/drawing/kb and embedded in the
+// daemon (craft rules, design systems, templates; list and changes in kb/SOURCES.md). Not a package, so listed here.
+const DRAWING_KB = "packages/daemon/src/drawing/kb";
+if (existsSync(join(ROOT, DRAWING_KB, "index.ts"))) {
+  const lic = (name: string) => text(join(ROOT, "scripts/licenses", name));
+  entries.set("open-design drawing knowledge", {
+    name: "Open Design (drawing knowledge: craft rules, design systems, templates)",
+    version: "74c02fa27b57cbcc7450308eede0fa6ef01b8803",
+    license: "Apache-2.0",
+    url: "https://github.com/nexu-io/open-design/tree/74c02fa27b57cbcc7450308eede0fa6ef01b8803",
+    parts: new Set(["daemon"]),
+    note:
+      "Copyright 2026 Open Design contributors. Changed by Code Gremlin: craft rules and template guides rewritten and " +
+      "trimmed; DESIGN.md files trimmed to a few sections; comments removed from tokens.css; data-od-* attributes " +
+      `removed from the example pages; em dashes replaced by hyphens. Each changed file says so; sources in ${DRAWING_KB}/SOURCES.md.`,
+    texts: [lic("open-design-74c02fa-LICENSE")],
+    files: new Set(),
+  });
+  entries.set("refero_skill", {
+    name: "refero_skill (via Open Design craft rules: color, typography, anti AI-slop)",
+    version: "89174b88275f271584e65c6ee121252de818e5a8",
+    license: "MIT",
+    url: "https://github.com/referodesign/refero_skill",
+    parts: new Set(["daemon"]),
+    texts: [lic("refero_skill-LICENSE")],
+    files: new Set(),
+  });
+  entries.set("awesome-design-md", {
+    name: "awesome-design-md (via Open Design: the DESIGN.md format and brand design systems derived from it)",
+    version: "fcc70284932276d085f01ef9f83edde90b1258cb",
+    license: "MIT",
+    url: "https://github.com/VoltAgent/awesome-design-md",
+    parts: new Set(["daemon"]),
+    texts: [lic("awesome-design-md-LICENSE")],
+    files: new Set(),
+  });
+}
+// The HTML linter of drawings (DES-143) is ported from open-design into the daemon's sources, not imported.
+entries.set("open-design HTML linter", {
+  name: "open-design (HTML linter, packages/daemon/src/html-lint.ts)",
+  version: "74c02fa",
+  license: "Apache-2.0",
+  url: "https://github.com/nexu-io/open-design/blob/74c02fa27b57cbcc7450308eede0fa6ef01b8803/apps/daemon/src/lint-artifact.ts",
+  parts: new Set(["daemon"]),
+  note:
+    "Copyright 2026 Open Design contributors. packages/daemon/src/html-lint.ts is ported from " +
+    "apps/daemon/src/lint-artifact.ts of open-design at commit 74c02fa27b57cbcc7450308eede0fa6ef01b8803 and modified " +
+    "by Code Gremlin (rules dropped and added, output for the model rewritten; the changes are listed at the top of the file).",
+  texts: [text(join(ROOT, "scripts/licenses/open-design-74c02fa-LICENSE"))],
+  files: new Set(),
+});
+
+// The comment bridge of the HTML preview (DES-146) is partly ported from open-design into the app's sources.
+entries.set("open-design comment bridge", {
+  name: "open-design (comment bridge of the HTML preview, apps/desktop/src/shared/commentBridge.ts)",
+  version: "74c02fa",
+  license: "Apache-2.0",
+  url: "https://github.com/nexu-io/open-design/blob/74c02fa27b57cbcc7450308eede0fa6ef01b8803/apps/web/src/runtime/comment-bridge.ts",
+  parts: new Set(["app"]),
+  note:
+    "Copyright 2026 Open Design contributors. apps/desktop/src/shared/commentBridge.ts is partly ported from " +
+    "apps/web/src/runtime/comment-bridge.ts and the stroke geometry of apps/web/src/components/FileViewer.tsx of " +
+    "open-design at commit 74c02fa27b57cbcc7450308eede0fa6ef01b8803 and modified by Code Gremlin (structural selectors " +
+    "for any element, the stroke resolved in the frame, anchors followed by the frame, checked messages; the changes are " +
+    "listed at the top of the file).",
+  texts: [text(join(ROOT, "scripts/licenses/open-design-74c02fa-LICENSE"))],
+  files: new Set(),
+});
+
 // The daemon is a Bun executable: the Bun runtime is inside it. Its version is the one that built it, and
 // its LICENSE.md (Bun's own license and those of the libraries it links) must be kept for that version.
 const bunLicense = join(ROOT, "scripts/licenses", `bun-${Bun.version}-LICENSE.md`);

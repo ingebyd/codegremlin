@@ -109,3 +109,27 @@ describe("Web section (WEB-135)", () => {
     }
   });
 });
+
+describe("Drawing section (DES-142)", () => {
+  test("code, chip, scratch and chat prompts: load knowledge first, one self-contained HTML, design_show, brands allowed", () => {
+    const build = systemPromptBuilder();
+    for (const ctx of [{ cwd: "/w" }, { cwd: "/w", isChip: true }, { cwd: "/s", scratch: true }, { cwd: "", chat: true }]) {
+      const p = build(ctx);
+      expect(p).toContain("# Drawing");
+      expect(p).toMatch(/- `design_list`, `design_read`(, `design_write`)?: drawing/);
+      expect(p).toContain("first read what you need with `design_list` and `design_read`");
+      expect(p).toContain("no external CDN");
+      expect(p).toContain("`design_show`");
+      expect(p).toContain("Logos and brands are allowed (for example a MacBook with the Apple logo)");
+      expect(p).not.toContain("{{");
+    }
+    const code = build({ cwd: "/w" });
+    expect(code).toContain("Write one self-contained `.html` file in the working folder");
+    expect(code).toContain("then call `design_show` with its path");
+    const chat = build({ cwd: "", chat: true });
+    expect(chat).toContain("Save it with `design_write`");
+    expect(chat).toContain("then call `design_show` with the path it returns");
+    expect(chat).not.toContain("```html");
+    expect(code).not.toContain("design_write");
+  });
+});

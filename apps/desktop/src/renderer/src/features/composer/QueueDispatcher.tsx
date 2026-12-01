@@ -6,6 +6,7 @@ import { useEffect, useRef } from "react";
 import type { SessionStatus } from "@code-gremlin/client";
 import { useConnection, useDaemonClient, useSessions } from "@code-gremlin/client/react";
 import { useModelChange } from "@/features/model-change/store";
+import { useCommentsStore } from "@/features/html-preview/comments/model";
 import { useQueueStore } from "./queue";
 import { sendPrompt } from "./send";
 
@@ -47,6 +48,8 @@ export function QueueDispatcher() {
     // A deleted session takes its queue with it. Only a connected client's list says so: a new client
     // (the daemon restarted on another port, GUI-015) has no sessions until its `init`.
     if (connected) for (const id of Object.keys(useQueueStore.getState().queues)) if (!next.has(id)) useQueueStore.getState().clear(id);
+    // Its queued preview comments too (DES-149).
+    if (connected) useCommentsStore.getState().prune((id) => next.has(id));
     last.current = next;
   }, [sessions, connected, client, changing]);
 

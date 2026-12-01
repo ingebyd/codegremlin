@@ -22,7 +22,7 @@ const ru = createI18n("ru");
 beforeEach(() => {
   useOpenSessionStore.setState({ openSessionId: null });
   useSessionDrafts.setState({ drafts: {} });
-  usePanelStore.setState({ open: true, widths: {}, collapsed: [] });
+  usePanelStore.setState({ open: true, width: undefined, collapsed: [] });
 });
 afterEach(() => {
   document.getSelection()?.removeAllRanges();

@@ -6,7 +6,7 @@ import type { Plugin } from "vite";
 
 /**
  * Content Security Policy for the built renderer. Not in dev: the React refresh preamble is an
- * inline script. `connect-src` allows the daemon WebSocket on 127.0.0.1.
+ * inline script. `connect-src` allows the daemon WebSocket on 127.0.0.1; `frame-src` the preview's snapshots.
  */
 const CSP = [
   "default-src 'self'",
@@ -15,6 +15,8 @@ const CSP = [
   "font-src 'self'",
   "img-src 'self' data:",
   "connect-src 'self' ws://127.0.0.1:*",
+  // The HTML preview (DES-144): its frame loads snapshots from a scheme of its own, with the page's own policy.
+  "frame-src gremlin-preview:",
 ].join("; ");
 
 function csp(): Plugin {

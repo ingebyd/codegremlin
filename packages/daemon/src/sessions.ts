@@ -133,6 +133,7 @@ import type {
   UserError,
   PermissionReason,
   WebFetchResult,
+  HtmlLintSummary,
   WebSearchResult,
   WebSettings,
 } from "./protocol.ts";
@@ -147,10 +148,15 @@ import { ASK_USER_TOOL, createAskTool, type QuestionHost, type QuestionInput } f
 import { ASK_PARENT_TOOL, createAskParentTool, MAX_PARENT_QUESTIONS, type ParentQuestionHost } from "./tools/ask-parent.ts";
 import { checkNote, createNotifyParentTool, MAX_PARENT_NOTES, type ParentNoteHost } from "./tools/notify-parent.ts";
 import { CHAPTER_TOOL, createChapterTool, type ChapterHost } from "./tools/chapter.ts";
+import { createDesignShowTool, type DesignShowHost } from "./tools/design-show.ts";
+import { designRoot, designsDir, resolveDesignPath, strictDesignRoot, type DesignPathError } from "./design-path.ts";
 import { CHAPTER_CHECK_MAX_TOKENS, CHAPTER_CHECK_TIMEOUT_MS, chapterCheckContext, parseChapterCheck } from "./chapter-check.ts";
 import { createPlanTool, UPDATE_PLAN_TOOL, type PlanHost } from "./tools/plan.ts";
 import { createProposeChipTool, PROPOSE_CHIP_TOOL, type ChipProposalHost } from "./tools/propose-chip.ts";
 import { createTurnSummaryTool, TURN_SUMMARY_TOOL } from "./tools/turn-summary.ts";
+import { createDrawingTools } from "./drawing/tools.ts";
+import { lintAfterWrite } from "./html-lint.ts";
+import { chatDesignsDir, createDesignWriteTool, DESIGN_WRITE_TOOL, type HtmlAfterWrite } from "./drawing/write.ts";
 import { createMemoryTools, MEMORY_WRITE_TOOL } from "./tools/memory.ts";
 import { chatDigest, codeDigest } from "./memory/digest.ts";
 import type { MemoryStore } from "./memory/store.ts";
@@ -181,7 +187,7 @@ import {
 import { CHIP_TITLE_MAX_TOKENS, CHIP_TITLE_TIMEOUT_MS, chipBrief, chipTitleContext, cleanChipTitle, fallbackChipTitle } from "./chip-start.ts";
 
 /** Tool factory contract shared with CORE-002 (`src/tools/index.ts`). */
-export type ToolsFactory = (opts: { cwd: string }) => AgentTool<any>[];
+export type ToolsFactory = (opts: { cwd: string; canEdit?: () => boolean }) => AgentTool<any>[];
 
 /** What a turn's start got from its model wait (CONN-140): `settle` ends a «model loading» status at the first output. */
 export interface ModelWake {
@@ -333,6 +339,15 @@ export interface SessionManagerOptions {
   chipProposalTool?: boolean;
   /** Every session gets `turn_summary` (CHAT-100). Default true. */
   turnSummaryTool?: boolean;
+  /**
+   * Every session gets `design_list`, `design_read` and `design_show`, a chat also `design_write` (DES-142, DES-144).
+   * Default true.
+   */
+  drawingTools?: boolean;
+  /** Folder of the chats' drawings (`design_write`), one folder per chat. Default: `<GREMLIN_HOME>/designs`. */
+  designsDir?: string;
+  /** Runs after `design_write` wrote an `.html` file; its result is added to the tool's. Default: the HTML linter (DES-143). */
+  htmlAfterWrite?: HtmlAfterWrite;
   /**
    * Sessions in git get the files each turn changed (CHAT-101). Default false: the daemon (`index.ts`) turns it on;
    * tests that time turns by the fake model do not pay for the two snapshots of each turn.
@@ -783,7 +798,7 @@ const ABORTED_TEXT = "Aborted: the session was stopped";
 /** The message `resume` adds: pi continues only from a user message or a tool result. */
 const RESUME_TEXT = "Continue the task from where you stopped.";
 
-export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHost, ParentNoteHost, ChapterHost, PlanHost, ChipProposalHost, WebToolsHost {
+export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHost, ParentNoteHost, ChapterHost, PlanHost, ChipProposalHost, WebToolsHost, DesignShowHost {
   private readonly sessions = new Map<string, LiveSession>();
   /** Chip proposals being started (`<session id>:<proposal id>`, CHAT-099): a second reply meanwhile is refused. */
   private readonly startingProposals = new Set<string>();
@@ -812,6 +827,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   private gitTail: Promise<unknown> = Promise.resolve();
   private readonly worktreesDir: string;
   private readonly scratchDir: string;
+  /** Folder of the chat sessions' drawings (DES-142, DES-144). */
+  private readonly designsDir: string;
   private readonly maxActiveTasks: number;
   /** `start_task` calls still making their chip's worktree, per parent: they count toward the limit. */
   private readonly startingTasks = new Map<string, number>();
@@ -841,6 +858,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     // Absolute: git resolves a relative path against the repository, the tools against the daemon's folder.
     this.worktreesDir = resolve(opts.worktreesDir ?? join(gremlinHome(), "worktrees"));
     this.scratchDir = resolve(opts.scratchDir ?? join(gremlinHome(), "scratch"));
+    this.designsDir = resolve(opts.designsDir ?? designsDir(gremlinHome()));
     this.maxActiveTasks = Math.max(1, opts.maxActiveTasks ?? MAX_ACTIVE_TASKS);
   }
 
@@ -2402,6 +2420,22 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     s.meta.plan = plan;
     this.emit({ t: "plan", id: s.meta.id, plan });
     this.touch(s);
+  }
+
+  /** The folder session `meta` draws in (DES-144): a chat's own folder in `designs`, else its working folder. */
+  designRootOf(meta: Pick<SessionMeta, "id" | "cwd" | "chat">): string {
+    return designRoot(meta, this.designsDir);
+  }
+
+  /** `design_show` (DES-144): a drawing of the session's root, shown in every client's preview. */
+  async showDesign(sessionId: string, path: string): Promise<{ ok: true; path: string; root: string } | { ok: false; code: DesignPathError }> {
+    const s = this.require(sessionId);
+    if (s.deleted) return { ok: false, code: "session_unknown" };
+    const root = this.designRootOf(s.meta);
+    const r = await resolveDesignPath(root, path, { strictRoot: strictDesignRoot(s.meta) });
+    if (!r.ok) return r;
+    this.emit({ t: "designShow", id: s.meta.id, path: r.path });
+    return { ok: true, path: r.path, root };
   }
 
   /** A new turn starts with a new message: the last turn's plan stays only in its transcript (CHAT-098). */
@@ -3971,7 +4005,9 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     meta.usage = compactions.reduce((sum, r) => (r.usage ? addUsage(sum, usageOfCounts(r.usage)) : sum), sumUsage(messages));
     if (discardedUsage) meta.usage = addUsage(meta.usage, discardedUsage);
     // A chat session has no folder for file tools (POLISH-113).
-    const tools = meta.chat ? [] : this.toolsFactory({ cwd: meta.cwd });
+    // The file tools ask whether `edit` is there now (the edit mode changes per run): set once the session is made.
+    let live: LiveSession | undefined;
+    const tools = meta.chat ? [] : this.toolsFactory({ cwd: meta.cwd, canEdit: () => live?.editMode !== "write" });
     // One level of nesting: chips never get the chip tools. A session without a folder has no repository for them.
     if (!isChip && !folderless(meta) && this.opts.taskTools !== false) tools.push(...createTaskTools(this, meta.id));
     // A root session asks the user (CHAT-097); a chip asks its parent (TALK-121), and the user can answer that too.
@@ -3989,6 +4025,14 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     // Memory (MEM-128): in every session, chips and chats included.
     // A session in a project may replace its own line of `projects.md` (MEM-129); chips share their parent's project.
     if (this.opts.memory) tools.push(...createMemoryTools(this.opts.memory, meta.chat || meta.scratch ? undefined : meta.repoRoot || undefined));
+    // Drawing knowledge (DES-142): in every session, chats and chips included.
+    if (this.opts.drawingTools !== false) {
+      tools.push(...createDrawingTools());
+      // A chat has no folder and no `write`: it saves drawings into its own drawings folder.
+      if (meta.chat) tools.push(createDesignWriteTool({ dir: chatDesignsDir(this.designsDir, meta.id), afterWrite: this.opts.htmlAfterWrite ?? lintDesignWrite }));
+      // Every session shows its drawings in the clients' preview (DES-144); a chat's root is the folder above.
+      tools.push(createDesignShowTool(this, meta.id));
+    }
     // Past chats (MEM-129): only a chat searches them, never the current one.
     const chatIndex = this.opts.chatIndex;
     if (meta.chat && chatIndex) {
@@ -4124,6 +4168,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       compactWaiters: [],
       ...(memory !== undefined ? { memory } : {}),
     };
+    live = s;
     s.unsubscribe = agent.subscribe((event) => this.onAgentEvent(s, event));
     this.sessions.set(meta.id, s);
     this.measureContext(s, false);
@@ -6143,6 +6188,9 @@ export function toChatMessage(m: AgentMessage, llmUrl = ""): ChatMessage | null 
       if (webSearch) msg.webSearch = webSearch;
       const webFetch = m.toolName === WEB_FETCH_TOOL && !m.isError ? webFetchOf(m.details) : undefined;
       if (webFetch) msg.webFetch = webFetch;
+      // Design findings of a drawn `.html` file (DES-143), for the GUI's file card.
+      const htmlLint = (m.toolName === "write" || m.toolName === "edit" || m.toolName === DESIGN_WRITE_TOOL) && !m.isError ? htmlLintOf(m.details) : undefined;
+      if (htmlLint) msg.htmlLint = htmlLint;
       // An MCP tool's details name its server and tool (`McpToolDetails`).
       const ref = m.toolName.startsWith("mcp__") ? mcpRefOf(m.details) : undefined;
       if (ref) msg.mcp = ref;
@@ -6316,6 +6364,24 @@ export function webFetchOf(details: unknown): WebFetchResult | undefined {
   if (typeof url !== "string" || typeof finalUrl !== "string" || typeof domain !== "string" || typeof title !== "string" || typeof contentType !== "string") return undefined;
   if (typeof bytes !== "number" || typeof chars !== "number" || typeof truncated !== "boolean") return undefined;
   return { url, finalUrl, domain, title, contentType, bytes, chars, truncated };
+}
+
+/** `design_write`'s after-write hook by default: the same HTML linter as `write` / `edit` (DES-143), `lint` in details. */
+export const lintDesignWrite: HtmlAfterWrite = (path, html) => {
+  // A chat has no `edit`: the fix is another `design_write` of the same name (DES-150).
+  const lint = lintAfterWrite(path, html, `design_write (the same name: ${JSON.stringify(basename(path))})`);
+  return lint ? { text: lint.text, details: { lint: lint.summary } } : undefined;
+};
+
+/** The design findings in a `write`/`edit`/`design_write` result's details (DES-143), checked field by field. */
+export function htmlLintOf(details: unknown): HtmlLintSummary | undefined {
+  const x = (details as { lint?: unknown } | null | undefined)?.lint as Record<string, unknown> | undefined;
+  if (!x || typeof x !== "object") return undefined;
+  const { count, p0, rules } = x;
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 1) return undefined;
+  if (typeof p0 !== "number" || !Number.isInteger(p0) || p0 < 0 || p0 > count) return undefined;
+  if (!Array.isArray(rules) || !rules.every((r) => typeof r === "string")) return undefined;
+  return { count, p0, rules: rules.slice(0, 50) };
 }
 
 /** The chat a `chat_read` result read (MEM-129), when its details name it. */

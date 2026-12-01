@@ -146,7 +146,75 @@ export interface AgentApi {
   terminal: TerminalApi;
   /** The app's own updates (REL-129): see `UpdatesApi`. */
   updates: UpdatesApi;
+  /** The HTML preview of the right panel (DES-144): see `HtmlPreviewApi`. */
+  htmlPreview: HtmlPreviewApi;
 }
+
+/** Largest HTML file the preview reads (DES-144): a self-contained page with its styles and scripts fits easily. */
+export const HTML_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
+
+/** Why the preview cannot show a file: codes, the renderer writes the text (DES-144). */
+export type HtmlPreviewError =
+  /** Main does not know the session or its folder. */
+  | "session_unknown"
+  /** The path leads out of the session's working folder (`..`, another absolute path, a symlink out). */
+  | "outside"
+  /** Not a `.html` / `.htm` file. */
+  | "not_html"
+  /** No such file (yet, or any more). */
+  | "missing"
+  /** Larger than `HTML_PREVIEW_MAX_BYTES`. */
+  | "too_large";
+
+export type HtmlPreviewFailure = { ok: false; code: HtmlPreviewError; size?: number };
+/** The file as main found it: its real path, size in bytes and modification time (ms). */
+export type HtmlPreviewStat = { ok: true; path: string; size: number; mtimeMs: number } | HtmlPreviewFailure;
+/**
+ * A read for the frame: `url` (`gremlin-preview://<token>/`) serves a snapshot of the checked text with the preview's
+ * own sandbox policy; a new read gives a new URL.
+ */
+export type HtmlPreviewRead = { ok: true; path: string; size: number; mtimeMs: number; url: string } | HtmlPreviewFailure;
+
+/**
+ * Files of a session's working folder for the HTML preview (DES-144). `path` is the tool's argument: absolute, or
+ * relative to the session's drawings root; main resolves it in the root of the session main's own daemon connection knows
+ * (`designRoot` of the daemon) and refuses anything outside it. The page never gets a `file:` URL: its sandboxed iframe
+ * loads a snapshot of the checked text from `gremlin-preview://`.
+ */
+export interface HtmlPreviewApi {
+  stat(sessionId: string, path: string): Promise<HtmlPreviewStat>;
+  read(sessionId: string, path: string): Promise<HtmlPreviewRead>;
+  /**
+   * «Открыть в браузере»: a snapshot of the checked text, in a private temporary folder, in the system's default app for
+   * HTML (never the workspace path, which could change after the check). Resolves false when it was refused.
+   */
+  openInBrowser(sessionId: string, path: string): Promise<boolean>;
+  /** «Показать в Finder». Resolves false when it was refused. */
+  reveal(sessionId: string, path: string): Promise<boolean>;
+  /**
+   * «PNG» / «PDF» (DES-145): main reads the checked text again, renders it in a hidden window with the preview's
+   * isolation, asks where to save (next to the file, same base name) and writes the image or the document. `width`:
+   * the layout width of the preview's switch, CSS px (main keeps it within `HTML_EXPORT_WIDTH`).
+   */
+  export(sessionId: string, path: string, format: HtmlExportFormat, width: number): Promise<HtmlExportResult>;
+}
+
+/** What «PNG» / «PDF» of the preview make (DES-145). */
+export type HtmlExportFormat = "png" | "pdf";
+/** Layout widths main accepts for an export, CSS px; anything else falls back to `default`. */
+export const HTML_EXPORT_WIDTH = { min: 320, max: 3840, default: 1280 } as const;
+/** Why an export did not save a file: codes, the renderer writes the text (DES-145). */
+export type HtmlExportError =
+  | HtmlPreviewError
+  /** The user closed the save dialog: nothing to say. */
+  | "canceled"
+  /** Another export is still under way. */
+  | "busy"
+  /** The hidden window could not load or render the page (or took too long). */
+  | "render_failed"
+  /** The file could not be written where the user chose. */
+  | "write_failed";
+export type HtmlExportResult = { ok: true; path: string } | { ok: false; code: HtmlExportError; size?: number };
 
 /** Why there is no update to install: codes, the renderer writes the text (REL-129). */
 export type UpdateErrorCode =
@@ -277,6 +345,13 @@ export const IPC = {
   updateInstall: "update:install",
   /** Main to the windows: the new `UpdateState`. */
   updateChanged: "update:changed",
+  /** The HTML preview (DES-144): `(sessionId, path)` each. */
+  htmlStat: "html:stat",
+  htmlRead: "html:read",
+  htmlOpen: "html:open",
+  htmlReveal: "html:reveal",
+  /** «PNG» / «PDF» of the preview (DES-145): `(sessionId, path, format, width)`. */
+  htmlExport: "html:export",
 } as const;
 
 /** Command-line switch that hands the home folder to the sandboxed preload. */

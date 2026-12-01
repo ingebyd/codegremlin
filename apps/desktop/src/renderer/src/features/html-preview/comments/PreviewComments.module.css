@@ -1,0 +1,163 @@
+/* DES-146, no design yet: comment mode of the HTML preview. Tokens only: both themes. */
+
+/* The bar under the toolbar: the hint or the count, then «Отправить». */
+.bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 12px 4px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+.barText {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Over the page, in the sheet's own pixels; only the pins and the editor take the pointer. */
+.layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.selection {
+  position: absolute;
+  border: 2px dashed var(--accent);
+  border-radius: 2px;
+  background: var(--accent-soft);
+  box-sizing: border-box;
+}
+.pin {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 2px solid var(--card);
+  border-radius: 50% 50% 50% 2px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  box-shadow: var(--shadow-tooltip);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.pin:focus-visible {
+  outline: var(--focus-ring);
+}
+.pinActive {
+  transform: scale(1.15);
+}
+.pinLost {
+  opacity: 0.55;
+  border-style: dashed;
+}
+.editor {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-ctl);
+  background: var(--popover);
+  box-shadow: var(--shadow-menu);
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+.editorMeta {
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+.input {
+  width: 100%;
+  min-height: 40px;
+  resize: none;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-btn-sm);
+  background: var(--sunken);
+  color: var(--text-1);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 17px;
+  box-sizing: border-box;
+}
+.input:focus {
+  border-color: var(--line-strong);
+  outline: none;
+}
+.editorActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.spacer {
+  flex: 1;
+}
+.delete {
+  color: var(--error-text);
+}
+
+/* The sent message in the transcript: the file, then the comments numbered; the anchors muted. */
+.message {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* What the user typed with the comments (DES-149), as a normal message's text, above them. */
+.messageTyped {
+  white-space: pre-wrap;
+}
+.messageFiles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.messageBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.messageHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.messageFile {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.messageList {
+  margin: 0;
+  padding-left: 20px;
+}
+.messageList li + li {
+  margin-top: 4px;
+}
+.messageText {
+  white-space: pre-wrap;
+}
+.messageAnchor {
+  display: block;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

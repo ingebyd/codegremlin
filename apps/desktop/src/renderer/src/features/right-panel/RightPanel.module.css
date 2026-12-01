@@ -10,6 +10,18 @@
   opacity: 0.45;
 }
 
+/* The row of tabs: scrolls sideways when they do not fit a narrow panel (280), so each stays reachable. */
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+}
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
 /* «Tab» (screen 1): 28 tall, radius 6, padding [0, 10], 13; the open tab raised, text-1, 500. */
 .tab {
   display: inline-flex;

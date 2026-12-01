@@ -22,7 +22,7 @@ export interface RightPanelProps {
 export function RightPanel({ tabs, children, offline, resize }: RightPanelProps) {
   return (
     <div className={s.panel} data-offline={offline || undefined}>
-      <Card header={tabs ?? null} headerStyle={HEADER_STYLE}>
+      <Card header={tabs ? <div className={s.tabs}>{tabs}</div> : null} headerStyle={HEADER_STYLE}>
         {children}
       </Card>
       {resize && <PanelResizeHandle {...resize} />}

@@ -31,7 +31,7 @@ beforeEach(() => {
     pickFolder: async () => null,
   } as unknown as AgentApi;
   useOpenSessionStore.setState({ openSessionId: null });
-  usePanelStore.setState({ open: true, tab: "env", widths: {}, collapsed: [] });
+  usePanelStore.setState({ open: true, tab: "env", width: undefined, collapsed: [] });
   useChangesStore.setState({ bySession: {} });
   useChapterJump.setState({ jump: null });
 });

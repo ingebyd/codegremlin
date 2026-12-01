@@ -8,6 +8,8 @@ export const MAX_OUTPUT_BYTES = 30 * 1024;
 export interface ToolOptions {
   /** Working directory of the session. Relative paths resolve against it. */
   cwd: string;
+  /** Whether the model has `edit` now (false in the `write` edit mode); absent: it has. */
+  canEdit?: () => boolean;
 }
 
 /**

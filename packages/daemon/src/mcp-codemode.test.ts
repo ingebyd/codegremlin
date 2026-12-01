@@ -153,7 +153,7 @@ describe("switching by the threshold and the modes", () => {
     const s = await create(manager, "over");
     await settled(manager, s.id);
     const ctx = llm("over").calls[0]!;
-    expect(toolNames(ctx)).toEqual(["read", "write", "edit", "bash", "start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe"]);
+    expect(toolNames(ctx)).toEqual(["read", "write", "edit", "bash", "start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "design_list", "design_read", "design_show", "script", "mcp_search", "mcp_describe"]);
     const scriptTool = ctx.tools!.find((t) => t.name === "script")!;
     expect(scriptTool.description).toContain("MCP servers: fake (12 tools).");
     expect(ctx.systemPrompt).toContain("# MCP tools and scripts");
@@ -427,7 +427,8 @@ describe("described tools as direct tools (MCP-110)", () => {
   });
 
   test("Auto: a direct call of a described tool passes the permission check like a direct MCP call", async () => {
-    const { manager, llm } = await setup({ mode: "code" }, { permissions: new PermissionRules() });
+    // The tools' definitions alone (the drawing tools included) take most of a 4096 window: 8192, like the tests above.
+    const { manager, llm } = await setup({ mode: "code" }, { permissions: new PermissionRules(), modelFactory: (id) => localModel(id, 8192, "http://llm.test/v1") });
     llm("perm").reply(
       { toolCalls: [{ name: "mcp_describe", args: { tools: ["fake.echo", "fake.write_note"] } }] },
       {

@@ -419,7 +419,7 @@ async function sessionWithCalls(openRouter: OpenRouter, store?: SessionStore<Ses
     taskTools: false,
     planTool: false,
     chipProposalTool: false,
-    turnSummaryTool: false,
+    turnSummaryTool: false, drawingTools: false,
     compactionMethod: selectCompactionMethod(() => "jev", openRouter),
     ...(store ? { store } : {}),
   });
@@ -518,7 +518,7 @@ describe("settings and the key over the socket", () => {
     const secrets = join(root, "home", "secrets.json");
     const { store: keys } = await FileKeyStore.open(secrets);
     const openRouter = new OpenRouter(keys, { fetch: fetchFn });
-    const { manager } = { manager: new SessionManager({ streamFn: llms().streamFn, modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"), toolsFactory: () => [], taskTools: false, planTool: false, chipProposalTool: false, turnSummaryTool: false }) };
+    const { manager } = { manager: new SessionManager({ streamFn: llms().streamFn, modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"), toolsFactory: () => [], taskTools: false, planTool: false, chipProposalTool: false, turnSummaryTool: false, drawingTools: false }) };
     managers.push(manager);
     const server = startServer({ manager, port: 0, probeModels: async () => ({ online: true, models: [] }), llmUrl: "http://llm.test/v1", token: TEST_TOKEN, openRouter });
     servers.push(server);
@@ -579,7 +579,7 @@ describe("settings and the key over the socket", () => {
   test("a server without its own settings store picks jev from compaction.settings", async () => {
     const { fetchFn, seen } = fakeOpenRouter({ answer: () => 0 });
     const { main, streamFn } = llms();
-    const manager = new SessionManager({ streamFn, modelFactory: (id) => localModel(id, 100_000, "http://llm.test/v1"), toolsFactory: () => [readTool], taskTools: false, planTool: false, chipProposalTool: false, turnSummaryTool: false });
+    const manager = new SessionManager({ streamFn, modelFactory: (id) => localModel(id, 100_000, "http://llm.test/v1"), toolsFactory: () => [readTool], taskTools: false, planTool: false, chipProposalTool: false, turnSummaryTool: false, drawingTools: false });
     managers.push(manager);
     const server = startServer({ manager, port: 0, probeModels: async () => ({ online: true, models: [] }), llmUrl: "http://llm.test/v1", token: TEST_TOKEN, openRouter: openRouterWith(fetchFn) });
     servers.push(server);

@@ -77,7 +77,7 @@ function setup(opts: Partial<SessionManagerOptions> & { window?: number } = {}) 
     chapterTool: false,
     planTool: false,
     chipProposalTool: false,
-    turnSummaryTool: false,
+    turnSummaryTool: false, drawingTools: false,
     ...opts,
   });
   managers.push(manager);

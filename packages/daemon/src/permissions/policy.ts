@@ -64,15 +64,17 @@ export type Decision =
  * `script` itself only runs code in the sandbox (each call it makes is checked like a direct call), and
  * `mcp_search` / `mcp_describe` only read the session's MCP tool list. `memory_read` / `memory_write` (MEM-128) touch
  * only the daemon's own memory files, which the user sees and edits; `chats_search` / `chat_read` (MEM-129) only read
- * the user's own chats.
+ * the user's own chats. `design_list` / `design_read` (DES-142) only read the drawing knowledge embedded in the daemon;
+ * `design_write` writes only an `.html` file into the chat's own drawings folder under `GREMLIN_HOME`; `design_show`
+ * (DES-144) only opens a drawing of the session's own drawings root in the preview.
  */
-const ALWAYS_ALLOWED = new Set(["start_task", "message_task", "list_tasks", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read", "web_search"]);
+const ALWAYS_ALLOWED = new Set(["start_task", "message_task", "list_tasks", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read", "web_search", "design_list", "design_read", "design_write", "design_show"]);
 const FILE_EDIT_TOOLS = new Set(["write", "edit"]);
 
 /** Calls a turn that read web content asks about (WEB-135, layer 3): they act, or reach other sessions or memory. */
 export function taintedCall(call: Pick<CallContext, "tool" | "mcp">): boolean {
   if (call.mcp) return !call.mcp.readOnly;
-  return ["bash", "write", "edit", "start_task", "message_task", "memory_write"].includes(call.tool);
+  return ["bash", "write", "edit", "design_write", "start_task", "message_task", "memory_write"].includes(call.tool);
 }
 
 export async function decide(call: CallContext, rules: PermissionRules, home: string = homedir()): Promise<Decision> {

@@ -1,6 +1,6 @@
 // Composer of an open session or chip (screen 1): text and send / stop in the box, permission mode (a
 // menu since CONN-038) and model of the session (a menu since POLISH-085) in the row under it (GUI-031), ⌘↵ into the queue and the
-// queue bar. Goes into ChatCard's `composer`.
+// queue bar, and the preview comments waiting to go with the next message (DES-149). Goes into ChatCard's `composer`.
 import { useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { SessionStatus } from "@code-gremlin/client";
@@ -18,6 +18,9 @@ import { ComposerBar, ComposerColumn, ComposerWrap } from "./layout";
 import { ModelLoadLine } from "./ModelLoadLine";
 import { WebTaintLine } from "@/features/web/WebTaintLine";
 import { useQueue, useQueueStore } from "./queue";
+import { CommentQueue } from "@/features/html-preview/comments/CommentQueue";
+import { composeMessage, useCommentsStore, useSessionComments } from "@/features/html-preview/comments/model";
+import s from "./Composer.module.css";
 import { sendPrompt } from "./send";
 
 /** Statuses in which the agent works on the session: the send button is «stop». */
@@ -43,17 +46,27 @@ export function SessionComposer({ sessionId, showAttach = false }: SessionCompos
   const busy = session ? BUSY.includes(session.status) : false;
   // A model change on its way (POLISH-085): sent after the daemon answered it.
   const changing = useModelChange((x) => x.changing.has(sessionId));
-  const hasText = text.trim() !== "";
-  const sendState: SendState = !connected || !session ? "disabled" : busy ? "running" : changing ? "disabled" : hasText ? "ready" : "empty";
+  // Preview comments queued over the box (DES-149): they go with the next message, typed text first.
+  const commentFiles = useSessionComments(sessionId);
+  const hasContent = text.trim() !== "" || commentFiles.length > 0;
+  const sendState: SendState = !connected || !session ? "disabled" : busy ? "running" : changing ? "disabled" : hasContent ? "ready" : "empty";
 
+  /** The message of the box: the text and the queued comments; the comments it carries leave the queue with it. */
+  const outgoing = () => ({ message: composeMessage(text, commentFiles), ids: commentFiles.flatMap((f) => f.comments.map((c) => c.id)) });
+  const sent = (ids: readonly string[]) => {
+    setText("");
+    if (ids.length > 0) useCommentsStore.getState().removeIds(sessionId, ids);
+  };
   const send = () => {
-    if (!connected || !session || !hasText || changing) return;
-    if (sendPrompt(client, sessionId, text)) setText("");
+    if (!connected || !session || !hasContent || changing) return;
+    const out = outgoing();
+    if (sendPrompt(client, sessionId, out.message)) sent(out.ids);
   };
   const enqueue = () => {
-    if (!hasText) return;
-    useQueueStore.getState().add(sessionId, text);
-    setText("");
+    if (!hasContent) return;
+    const out = outgoing();
+    useQueueStore.getState().add(sessionId, out.message);
+    sent(out.ids);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -110,6 +123,7 @@ export function SessionComposer({ sessionId, showAttach = false }: SessionCompos
       {/* While a turn runs on the model its load shows in the chat instead (CONN-140). */}
       <ModelLoadLine model={session ? (session.pendingModel ?? (busy ? null : session.model)) : null} />
       <WebTaintLine sessionId={sessionId} />
+      <CommentQueue sessionId={sessionId} className={s.column} />
       <ComposerColumn
         overlay={
           <>

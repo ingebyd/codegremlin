@@ -9,3 +9,9 @@ declare module "@jitl/quickjs-wasmfile-release-sync/wasm" {
   const path: string;
   export default path;
 }
+
+// The drawing knowledge (src/drawing/kb, DES-142): styles embedded as text (`.html` is typed by Bun, see kb/index.ts).
+declare module "*.css" {
+  const text: string;
+  export default text;
+}

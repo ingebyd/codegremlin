@@ -29,7 +29,8 @@ import { ConnectedChipTab } from "@/features/chips/ChipTab";
 import { ChangesBlock, ChangesTab, useChangesAvailable, useChangesFeed } from "@/features/changes/Changes";
 import { changesActions, useChangesEntry } from "@/features/changes/store";
 import { TerminalTab } from "@/features/terminal/TerminalTab";
-import { PANEL_WIDTH, TAB_WIDTH, panelActions, panelMaxWidth, panelWidth, usePanelStore, type PanelTabId } from "./panelStore";
+import { HtmlPreviewTab } from "@/features/html-preview/HtmlPreviewTab";
+import { PANEL_WIDTH, panelActions, panelMaxWidth, panelWidth, usePanelStore, type PanelTabId } from "./panelStore";
 
 function useWindowWidth(): number {
   const [width, setWidth] = useState(() => window.innerWidth);
@@ -41,13 +42,12 @@ function useWindowWidth(): number {
   return width;
 }
 
-/** Width of the open tab in this window (DESIGN-SPEC 8 and Decisions: 320 by default, 280 to `panelMaxWidth`). */
+/** Width of the panel in this window, the same on every tab (DESIGN-SPEC 8, Decisions, DES-148: 320 by default, 280 to `panelMaxWidth`). */
 export function useRightPanelWidth(): { width: number; max: number } {
-  const tab = usePanelTab();
-  const stored = usePanelStore((x) => x.widths[tab]);
+  const stored = usePanelStore((x) => x.width);
   const windowWidth = useWindowWidth();
   const sidebarOpen = useSidebarStore((x) => !x.collapsed);
-  return { width: panelWidth(stored, windowWidth, sidebarOpen, TAB_WIDTH[tab]), max: panelMaxWidth(windowWidth, sidebarOpen) };
+  return { width: panelWidth(stored, windowWidth, sidebarOpen), max: panelMaxWidth(windowWidth, sidebarOpen) };
 }
 
 /**
@@ -58,11 +58,29 @@ function usePanelTab(): PanelTabId {
   const session = useSession(useOpenSessionId());
   const picked = usePanelStore((x) => x.tab);
   const changes = useChangesAvailable(session);
+  const preview = usePreviewTarget(session?.id ?? null);
+  // An HTML file of this session (DES-144), in any session: a chip and a chat too.
+  if (picked === "preview" && preview) return "preview";
   if (session?.parentId) return "chip";
   // A chat (POLISH-113): «Среда» alone.
   if (isChatSession(session)) return "env";
   if (picked === "terminal" && session && terminalAvailable()) return "terminal";
   return picked === "changes" && changes ? "changes" : "env";
+}
+
+/** The file of «Просмотр» (DES-144) when it belongs to the open session, else null. */
+function usePreviewTarget(sessionId: string | null) {
+  return usePanelStore((x) => (x.preview && sessionId && x.preview.sessionId === sessionId ? x.preview : null));
+}
+
+/** The «Просмотр» tab of the header (DES-144). */
+function PreviewPanelTab({ active }: { active: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <PanelTab active={active} onClick={() => panelActions.setTab("preview")}>
+      {t("htmlPreview.tab")}
+    </PanelTab>
+  );
 }
 
 /** Shells need main (Electron): not in a plain browser. */
@@ -117,14 +135,30 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
   const newChat = useSidebarStore((x) => x.mode === "chat");
   const chat = session ? isChatSession(session) : newChat;
 
-  const resize = { width, min: PANEL_WIDTH.min, max, onResize: (w: number, done: boolean) => panelActions.setWidth(tab, w, done) };
+  const preview = usePreviewTarget(session?.id ?? null);
+  const resize = { width, min: PANEL_WIDTH.min, max, onResize: (w: number, done: boolean) => panelActions.setWidth(w, done) };
   if (session?.parentId) {
     return (
-      <RightPanel offline={offline} tabs={<PanelTab active>{t("chipTab.tab")}</PanelTab>} resize={resize}>
-        <PanelBody>
-          {/* Keyed by chip: a pending merge of another chip never lands on this one. */}
-          <ConnectedChipTab key={session.id} chip={session} />
-        </PanelBody>
+      <RightPanel
+        offline={offline}
+        tabs={
+          <>
+            <PanelTab active={tab === "chip"} onClick={() => panelActions.setTab("chip")}>
+              {t("chipTab.tab")}
+            </PanelTab>
+            {preview && <PreviewPanelTab active={tab === "preview"} />}
+          </>
+        }
+        resize={resize}
+      >
+        {tab === "preview" && preview ? (
+          <HtmlPreviewTab target={preview} />
+        ) : (
+          <PanelBody>
+            {/* Keyed by chip: a pending merge of another chip never lands on this one. */}
+            <ConnectedChipTab key={session.id} chip={session} />
+          </PanelBody>
+        )}
       </RightPanel>
     );
   }
@@ -147,11 +181,14 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
               {t("terminal.tab")}
             </PanelTab>
           )}
+          {preview && <PreviewPanelTab active={tab === "preview"} />}
         </>
       }
       resize={resize}
     >
-      {tab === "terminal" && session ? (
+      {tab === "preview" && preview ? (
+        <HtmlPreviewTab target={preview} />
+      ) : tab === "terminal" && session ? (
         <TerminalTab session={session} />
       ) : tab === "changes" && session ? (
         <PanelBody>

@@ -3,8 +3,9 @@
 // window, and shows the notification here unless an app window has focus. A click brings the app up
 // and opens the session: in the window that is open at click time, or in a new one when the user
 // closed it (macOS keeps the app running in the Dock).
-import { app, BrowserWindow, Notification } from "electron";
+import { app, Notification } from "electron";
 import { IPC, type SessionNotification } from "../shared/api";
+import { appWindows } from "./appWindows";
 
 /** The parts of a BrowserWindow the notifier uses. */
 export interface NotifierWindow {
@@ -102,7 +103,7 @@ export function createElectronNotifier({ reopen, remember }: ElectronNotifierOpt
     supported: () => Notification.isSupported(),
     create: (opts) => new Notification(opts),
     focusApp: () => app.focus({ steal: true }),
-    windows: () => BrowserWindow.getAllWindows(),
+    windows: () => appWindows(),
     reopen,
     remember,
   });

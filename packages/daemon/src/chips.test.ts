@@ -176,11 +176,11 @@ describe("start_task", () => {
     // One level of nesting: the chip's LLM sees no chip tools, and its prompt says it is a task.
     await chip("Add b.txt").waitForCall(1);
     const chipCall = chip("Add b.txt").calls[0]!;
-    expect(chipCall.tools?.map((t) => t.name)).toEqual(["ask_parent", "notify_parent", "update_plan", "turn_summary"]);
+    expect(chipCall.tools?.map((t) => t.name)).toEqual(["ask_parent", "notify_parent", "update_plan", "turn_summary", "design_list", "design_read", "design_show"]);
     expect(chipCall.systemPrompt).toContain("You are a task started by another session");
     expect(chipCall.systemPrompt).not.toContain("start_task");
     const parentCall = parent.calls[0]!;
-    expect(parentCall.tools?.map((t) => t.name)).toEqual(["start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary"]);
+    expect(parentCall.tools?.map((t) => t.name)).toEqual(["start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "design_list", "design_read", "design_show"]);
     expect(parentCall.systemPrompt).toContain("`start_task` starts a task");
     await expect(manager.startTask(c!.id, { title: "x", brief: "y" })).rejects.toThrow(/cannot start tasks/);
 

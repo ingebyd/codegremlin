@@ -17,7 +17,7 @@ const WT = "/Users/me/.code-gremlin/worktrees/coding-agent/s1";
 
 beforeEach(() => {
   useOpenSessionStore.setState({ openSessionId: null });
-  usePanelStore.setState({ open: true, tab: "env", widths: {}, collapsed: [] });
+  usePanelStore.setState({ open: true, tab: "env", width: undefined, collapsed: [] });
   useSidebarStore.setState({ deletingId: null, menu: null, renamingId: null });
   useChangesStore.setState({ bySession: {} });
 });

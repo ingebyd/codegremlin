@@ -15,6 +15,9 @@ import { TurnSummaryBlock } from "@/features/turn-summary/TurnSummaryBlock";
 import { TurnChangesBlock } from "@/features/turn-changes/TurnChangesBlock";
 import { ChatFinds, MemoryNote } from "@/features/memory/MemoryParts";
 import { WebFetchNote, WebSearchFinds } from "@/features/web/WebParts";
+import { HtmlFileCard } from "@/features/html-preview/HtmlFileCard";
+import { CommentsMessage } from "@/features/html-preview/comments/CommentsMessage";
+import { parseCommentsMessage } from "@/features/html-preview/comments/model";
 import { ModelLoadRow } from "./ModelLoadRow";
 import type { TranscriptItem } from "./model";
 import type { ShownItem, StepGroupItem } from "./steps";
@@ -299,6 +302,8 @@ const Item = memo(function Item({ item, startedAt, endedAt }: { item: Transcript
       return <WebSearchFinds search={item.search} />;
     case "webFetch":
       return <WebFetchNote fetch={item.fetch} />;
+    case "htmlFile":
+      return <HtmlFileCard op={item.op} path={item.path} {...(item.bytes !== undefined ? { bytes: item.bytes } : {})} {...(item.lint !== undefined ? { lint: item.lint } : {})} />;
     case "compaction":
       return <CompactionStrip info={item.info} />;
     case "modelChange":
@@ -329,22 +334,29 @@ function Waiting({ item }: { item: Extract<TranscriptItem, { kind: "waiting" }>[
 
 /**
  * User message: on the right, raised bubble up to 520 wide. Plain text, line breaks kept. A message that
- * opens with a markdown quote (a reply to selected text, POLISH-079) shows the quote as a quote.
+ * opens with a markdown quote (a reply to selected text, POLISH-079) shows the quote as a quote; comments sent from
+ * the HTML preview (DES-146) show as a numbered list.
  */
 export function UserMessage({ text }: { text: string }) {
-  const split = splitQuote(text);
+  // Comments on the HTML preview (DES-146): the comments numbered, the anchors muted.
+  // Since DES-149 the typed text before them shows as any message's text (a quote stays a quote).
+  const comments = parseCommentsMessage(text);
   return (
     <div className={s.user}>
-      <div className={s.bubble}>
-        {split ? (
-          <>
-            <blockquote className={m.userQuote}>{split.quote}</blockquote>
-            {split.rest}
-          </>
-        ) : (
-          text
-        )}
-      </div>
+      <div className={s.bubble}>{comments ? <CommentsMessage parsed={comments} typed={comments.text ? <UserText text={comments.text} /> : null} /> : <UserText text={text} />}</div>
     </div>
+  );
+}
+
+/** A user message's own text: a leading markdown quote as a quote (POLISH-079), the rest as typed. */
+function UserText({ text }: { text: string }) {
+  const split = splitQuote(text);
+  return split ? (
+    <>
+      <blockquote className={m.userQuote}>{split.quote}</blockquote>
+      {split.rest}
+    </>
+  ) : (
+    <>{text}</>
   );
 }

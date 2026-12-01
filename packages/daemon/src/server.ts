@@ -438,14 +438,21 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
   /** The answering ports the last search was made for; null before one. */
   let answeringKey: string | null = null;
   let rechecking: Promise<void> | null = null;
+  /** `servers.recheck` came while a look was in flight: one more look after it. */
+  let recheckAgain = false;
   let recheckTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * One cheap look at the known ports; a full search only when the ports that answer changed since the
-   * last one (a server came up or went away). Quiet: a failure waits for the next look.
+   * last one (a server came up or went away). Quiet: a failure waits for the next look. `fresh`: the look
+   * must start after the call (`servers.recheck`); a look in flight may have asked before a server came up,
+   * so another one follows it instead of joining it.
    */
-  function recheckDiscovery(): Promise<void> {
+  function recheckDiscovery(fresh = false): Promise<void> {
     if (!opts.discover || !opts.discoverPing) return Promise.resolve();
-    if (rechecking) return rechecking;
+    if (rechecking) {
+      if (fresh) recheckAgain = true;
+      return rechecking;
+    }
     const run = (async () => {
       const ports = await opts.discoverPing!();
       const key = JSON.stringify(ports);
@@ -467,7 +474,10 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       .catch(() => {})
       .finally(() => {
         if (rechecking === run) rechecking = null;
-        scheduleRecheck();
+        if (recheckAgain && !closing) {
+          recheckAgain = false;
+          void recheckDiscovery().catch(() => {});
+        } else scheduleRecheck();
       });
     return run;
   }
@@ -1095,7 +1105,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       }
       case "servers.recheck": {
         // The model menu or the new session form opened (CONN-134): servers that came up show at once.
-        recheckDiscovery().catch(() => {});
+        recheckDiscovery(true).catch(() => {});
         recheckConnections();
         return;
       }

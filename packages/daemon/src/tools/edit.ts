@@ -1,6 +1,8 @@
 import { readFile, stat, writeFile } from "node:fs/promises";
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { Type } from "typebox";
+import { lintAfterWrite } from "../html-lint.ts";
+import type { HtmlLintSummary } from "../html-lint.ts";
 import { resolvePath, textResult, throwIfAborted, withFileLock, type ToolOptions } from "./common.ts";
 
 const parameters = Type.Object({
@@ -16,6 +18,8 @@ export interface EditDetails {
   match: EditMatch;
   /** 1-based line where the replaced text started. */
   line: number;
+  /** A `.html` file with design findings after the edit (DES-143); absent when clean or not HTML. */
+  lint?: HtmlLintSummary;
 }
 
 export interface EditResult {
@@ -207,7 +211,7 @@ export function createEditTool(opts: ToolOptions): AgentTool<typeof parameters, 
       if (!info.isFile()) throw new Error(`${params.path} is not a regular file`);
 
       // Read-modify-write under a per-file lock, so concurrent sessions do not lose edits.
-      const { match, line } = await withFileLock(abs, async () => {
+      const { match, line, content } = await withFileLock(abs, async () => {
         // The lock may have been held by another session while this run was stopped.
         throwIfAborted(signal);
         const bytes = await readFile(abs);
@@ -227,7 +231,10 @@ export function createEditTool(opts: ToolOptions): AgentTool<typeof parameters, 
         return result;
       }, signal);
       const how = match === "exact" ? "" : " (matched ignoring whitespace)";
-      return textResult(`Edited ${params.path} at line ${line}${how}`, { path: abs, match, line });
+      const lint = lintAfterWrite(params.path, content, "edit");
+      const details: EditDetails = { path: abs, match, line };
+      if (lint) details.lint = lint.summary;
+      return textResult(`Edited ${params.path} at line ${line}${how}${lint ? `\n\n${lint.text}` : ""}`, details);
     },
   };
 }

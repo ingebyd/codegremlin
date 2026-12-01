@@ -1,4 +1,4 @@
-// PANEL-094: the «Терминал» tab of the right panel (DESIGN-SPEC 8.3): the tab of a session, 560 wide, the first
+// PANEL-094: the «Терминал» tab of the right panel (DESIGN-SPEC 8.3): the tab of a session, as wide as the panel (one width for all tabs, DES-148), the first
 // shell opening by itself in the session's folder, «+» opening another, closing a tab, a shell that exits, the
 // line about the agent, an error that comes back. Main is a fake `window.agent.terminal`; the xterm screen is a
 // fake view (jsdom has no canvas or layout).
@@ -112,7 +112,7 @@ beforeEach(() => {
     terminal: main,
   } as unknown as AgentApi;
   useOpenSessionStore.setState({ openSessionId: null });
-  usePanelStore.setState({ open: true, tab: "env", widths: {}, collapsed: [] });
+  usePanelStore.setState({ open: true, tab: "env", width: undefined, collapsed: [] });
 });
 afterEach(() => {
   cleanup();
@@ -141,11 +141,11 @@ async function openTerminalTab(name = "Терминал") {
 
 const shellTabs = (panel: ReturnType<typeof within>) => within(panel.getByRole("tablist")).queryAllByRole("tab").map((t) => t.textContent);
 
-test("the tab opens 560 wide with one shell in the session's folder; output shows, typing goes to main", async () => {
+test("the tab opens at the panel's one width (320 on a first start) with one shell in the session's folder; output shows, typing goes to main", async () => {
   await mount(new FakeDaemon({ sessions: [session()] }));
   expect(main.opened).toEqual([]);
   const panel = await openTerminalTab();
-  expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe("560");
+  expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe("320");
   expect(main.opened).toEqual([{ sessionId: "s1", id: "t1" }]);
   expect(shellTabs(panel)).toEqual(["zsh · Code-Gremlin"]);
   expect(fakeViews[0]!.attachedTo).toBe(panel.getByTestId("terminal-screen"));
