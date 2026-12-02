@@ -259,18 +259,19 @@ test("a paste's chunk boundary never splits a character outside the BMP; the she
 });
 
 describe("POLISH-165: the shells in the panel's header", () => {
-  /** The panel's row of icons; its parent is the header row. */
+  /** The panel's row of icons: in the chat header since POLISH-168. */
   const icons = () => screen.getByRole("tablist", { name: "Вкладки правой панели" });
 
-  test("no heading «Терминал»; the strip is in the header row, left of the icons; the icon keeps its name", async () => {
+  test("no heading «Терминал»; the strip is alone in the panel's header row; the icon keeps its name", async () => {
     await mount(new FakeDaemon({ sessions: [session()] }));
     await openTerminalTab();
-    expect(within(icons().closest("section")!).queryAllByRole("heading")).toEqual([]);
     const shells = screen.getByRole("tablist", { name: "Оболочки" });
-    const header = icons().parentElement!;
-    // In the header row, before the icons: its wrapper (RightPanel's `lead`) is the icons' left neighbour.
-    expect(header.contains(shells)).toBe(true);
-    expect(shells.parentElement!.nextElementSibling).toBe(icons());
+    const header = shells.parentElement!.parentElement!;
+    expect(within(header.closest("section")!).queryAllByRole("heading")).toEqual([]);
+    // In the panel's header row, its wrapper (RightPanel's `lead`) alone there: the icons are in the chat header (POLISH-168).
+    expect(header.getAttribute("data-edge")).toBe("bottom");
+    expect(header.children).toHaveLength(1);
+    expect(header.contains(icons())).toBe(false);
     expect(screen.getByRole("tabpanel").contains(shells)).toBe(false);
     expect(shellTabs()).toEqual(["zsh · Code-Gremlin"]);
     // The full name on hover (a shrunk tab shows it cut).

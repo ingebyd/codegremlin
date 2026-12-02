@@ -15,7 +15,7 @@ import { ComposerFrame } from "@/features/composer/ComposerFrame";
 import { AttachButton, ModeLabel, ModelButton, SendButton, type SendState } from "@/features/composer/controls";
 import { ComposerBar, ComposerColumn, ComposerWrap } from "@/features/composer/layout";
 import { ComposerLift } from "./composer";
-import { PanelBody, PanelTab, RightPanel } from "@/features/right-panel/RightPanel";
+import { PanelBody, PanelTab, PanelTabRow, RightPanel } from "@/features/right-panel/RightPanel";
 import { DeleteSessionDialog } from "@/features/sidebar/DeleteSessionDialog";
 import { SessionTree } from "@/features/sidebar/SessionTree";
 import { Sidebar } from "@/features/sidebar/Sidebar";
@@ -150,7 +150,7 @@ const TAB_18: ChipTabViewProps = {
 function ChipPanel({ tab }: { tab: ChipTabViewProps }) {
   return (
     // No heading (BRW-160, not in design.pen), so the tab's content still compares with the design.
-    <RightPanel tabs={<PanelTab icon={Split} label="Чип" active />}>
+    <RightPanel>
       <PanelBody>
         <ChipTabView {...tab} />
       </PanelBody>
@@ -182,8 +182,11 @@ function ChipWindow({ stopped, children }: { stopped: boolean; children?: ReactN
                   parent={{ title: TITLE, onOpen: noop }}
                   chipAction={{ kind: stopped ? "resume" : "stop", onClick: noop }}
                   onMenu={noop}
-                  onTogglePanel={noop}
-                  panelOpen
+                  panelTabs={
+                    <PanelTabRow>
+                      <PanelTab icon={Split} label="Чип" active />
+                    </PanelTabRow>
+                  }
                 />
               }
               transcript={<TranscriptView items={chipItems(stopped)} chip />}

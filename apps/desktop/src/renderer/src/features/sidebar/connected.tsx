@@ -12,7 +12,7 @@ import { canCompact, compactSession } from "@/features/compaction/actions";
 import { connectionName } from "@/features/composer/connection";
 import { sessionDraftOf, setSessionDraft, useSessionDrafts } from "@/features/composer/draft";
 import { useLinkLost } from "@/features/connection/connected";
-import { panelActions, usePanelStore } from "@/features/right-panel/panelStore";
+import { ConnectedPanelTabs } from "@/features/right-panel/connected";
 import { afterNextFrameSettles, whenLayoutSettles } from "@/shell/motion";
 import { ConnectedDeleteDialog, leaveDeleted } from "@/features/chips/ConnectedDeleteDialog";
 import { SessionMenu, type SessionMenuAction } from "./SessionMenu";
@@ -160,15 +160,13 @@ export function ConnectedChatHeader() {
   const { t } = useTranslation();
   const session = id ? sessions.find((x) => x.id === id) : undefined;
   const parentSession = session?.parentId ? sessions.find((x) => x.id === session.parentId) : undefined;
-  const panelOpen = usePanelStore((x) => x.open);
   const action = session?.parentId ? chipActionOf(session.status) : null;
   useWatchRunErrors();
   // Without the daemon the command cannot go out: the button is inactive, like the composer.
   const offline = useLinkLost();
   return (
     <ChatHeader
-      onTogglePanel={panelActions.toggle}
-      panelOpen={panelOpen}
+      panelTabs={<ConnectedPanelTabs />}
       title={session?.title ?? null}
       branch={session?.branch ?? null}
       // A chat (POLISH-113) has no pill: no folder and no branch is what a chat is.

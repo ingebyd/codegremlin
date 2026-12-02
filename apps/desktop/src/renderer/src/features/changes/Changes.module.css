@@ -2,7 +2,8 @@
    +/- #6FBF8E / #D97C7F, rows #4CC38A14 / #E5484D14, code #BFE3CC / #F0B8BA, the hunk row #86A8FF0F; light
    #1A7F37 / #CF222E, rows #1E9E6214 / #D9303612, code #116329 / #82071E, the hunk row #3358D40F. */
 .tab,
-.blockRow {
+.blockRow,
+.summary {
   --diff-add: #6fbf8e;
   --diff-del: #d97c7f;
   --diff-add-bg: #4cc38a14;
@@ -13,7 +14,8 @@
 }
 @media (prefers-color-scheme: light) {
   .tab,
-  .blockRow {
+  .blockRow,
+  .summary {
     --diff-add: #1a7f37;
     --diff-del: #cf222e;
     --diff-add-bg: #1e9e6214;
@@ -65,13 +67,51 @@
   flex-direction: column;
   margin: -16px;
 }
-/* «Summary»: padding [12, 16], gap 8, a line under it. */
+/*
+ * «Summary» in the right panel's header, left of its icons (POLISH-167): as wide as the header leaves it (RightPanel's
+ * filling `lead`), gap 8, the buttons on the right. Narrowing, the branch gives way first, then «N файлов», then
+ * the words of «Отменить всё», then the counts, last the word of «Коммит» (`useSummaryFit`); the buttons never shrink.
+ */
 .summary {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 8px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--line);
+  min-width: 0;
+  height: 100%;
+}
+.summaryInfo {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+/*
+ * The order of giving way, strict: the branch has no width of its own (basis 0), it only takes the room left over, so
+ * it is cut first, down to nothing; then «N файлов» (the only part that shrinks); then the counts, whole or hidden
+ * (`useSummaryFit`), never half cut.
+ */
+.summaryFiles {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.counts {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+.countsCut {
+  visibility: hidden;
+}
+.summaryInfo .branch {
+  flex: 1 1 0;
+}
+.branch {
+  flex: 1 1 0;
 }
 .branch {
   flex: 1;
@@ -85,7 +125,10 @@
 }
 /* «Отменить всё»: a text button, 26 tall, text-3. */
 .ghost {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  justify-content: center;
   height: 26px;
   padding: 0 10px;
   border: 0;
@@ -105,6 +148,29 @@
 }
 .ghost:focus-visible {
   outline: var(--focus-ring);
+}
+/* Words in the header while they fit (`useSummaryFit`); then «Отменить всё», then «Коммит» too, is its icon (26). */
+.revertIcon {
+  display: none;
+}
+.summary:not([data-words="2"]) .ghost {
+  width: 26px;
+  padding: 0;
+}
+.summary:not([data-words="2"]) .revertIcon {
+  display: inline-flex;
+}
+.summary:not([data-words="2"]) .revertText,
+.summary:not([data-words="2"]) .summaryFiles,
+.summary:not([data-words="2"]) .branch {
+  display: none;
+}
+.summary[data-words="0"] .commitButton {
+  width: 26px;
+  padding: 0;
+}
+.summary[data-words="0"] .commitText {
+  display: none;
 }
 
 .commit {

@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { I18nextProvider } from "react-i18next";
 import { DaemonProvider } from "@code-gremlin/client/react";
 import type { ClientMessage, FileDiff, ServerMessage, SessionChanges } from "@code-gremlin/client";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ConnectedMainWindow } from "@/app/MainWindow";
 import { openSession, useOpenSessionStore } from "@/app/openSession";
 import { useDaemonStatusStore } from "@/app/daemonStatus";
@@ -91,6 +91,13 @@ async function answer<T extends ClientMessage["t"]>(d: FakeDaemon, t: T, reply: 
   await settle();
 }
 
+/** The tab's summary in the right panel's header (POLISH-167). */
+function summary(): HTMLElement {
+  const el = document.querySelector<HTMLElement>("[data-changes-summary]");
+  if (!el) throw new Error("no changes summary");
+  return el;
+}
+
 const changesReply = (changes: SessionChanges) => (reqId: string): ServerMessage => ({ t: "changes", reqId, id: "s1", changes });
 
 test("the block in «Среда»: «2 файла +5 −1» and «Коммит»; it folds with a summary", async () => {
@@ -114,7 +121,9 @@ test("the tab: summary with the branch, files fold, the open one shows its unifi
   fireEvent.click(screen.getByRole("tab", { name: "Изменения" }));
   await settle();
   expect(screen.getByRole("tab", { name: "Изменения" }).getAttribute("aria-selected")).toBe("true");
-  expect(within(screen.getByRole("tabpanel")).getByText("agent/daemon-protocol")).toBeTruthy();
+  // The summary is in the panel's header (POLISH-167), not in the tab's body.
+  expect(within(summary()).getByText("agent/daemon-protocol")).toBeTruthy();
+  expect(within(screen.getByRole("tabpanel")).queryByText("agent/daemon-protocol")).toBeNull();
   expect(screen.getByText("Изменения worktree относительно main. Клик по строке открывает файл в редакторе")).toBeTruthy();
   // The folder muted, the name apart; the first file is open and asks for its diff.
   expect(screen.getByText("packages/daemon/src/")).toBeTruthy();
@@ -217,7 +226,7 @@ test("«Коммит» follows changes against HEAD: off with only committed wor
   fireEvent.click(screen.getByRole("tab", { name: "Изменения" }));
   await settle();
   await answer(d, "changes", changesReply({ ...CHANGES, files: [], added: 0, deleted: 0, uncommitted: true }));
-  const panel = within(screen.getByRole("tabpanel"));
+  const panel = within(summary());
   expect((panel.getByRole("button", { name: "Коммит" }) as HTMLButtonElement).disabled).toBe(false);
   // The session's commit undone by a deletion still differs from the base's history: «Отменить всё» is there.
   expect((panel.getByRole("button", { name: "Отменить всё" }) as HTMLButtonElement).disabled).toBe(false);
@@ -251,4 +260,115 @@ test("no block and no tab: a session without a folder asks nothing, a folder out
   await settle();
   expect(screen.queryByRole("tab", { name: "Изменения" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Изменения" })).toBeNull();
+});
+
+describe("POLISH-167: the summary in the panel's header", () => {
+  /** The panel's row of icons: in the chat header since POLISH-168. */
+  const icons = () => screen.getByRole("tablist", { name: "Вкладки правой панели" });
+
+  test("only on «Изменения»: alone in the panel's header, filling it; the body starts with the files", async () => {
+    const d = new FakeDaemon({ sessions: [session({ isolation: "worktree", branch: "agent/daemon-protocol", worktree: ROOT })] });
+    await mount(d);
+    await answer(d, "changes", changesReply(CHANGES));
+    expect(document.querySelector("[data-changes-summary]")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Изменения" }));
+    await settle();
+    const lead = summary().parentElement!;
+    const header = lead.parentElement!;
+    // RightPanel's `lead`, alone in the panel's header row (no icons there since POLISH-168), taking it all (`leadFill`).
+    expect(header.getAttribute("data-edge")).toBe("bottom");
+    expect(header.children).toHaveLength(1);
+    expect(header.contains(icons())).toBe(false);
+    expect(lead.className).toContain("leadFill");
+    const s = within(summary());
+    expect(s.getByText("2 файла")).toBeTruthy();
+    expect(s.getByText("+5")).toBeTruthy();
+    expect(s.getByText("−1")).toBeTruthy();
+    expect(s.getByText("agent/daemon-protocol").getAttribute("title")).toBe("agent/daemon-protocol");
+    // The buttons keep their names when they drop their words (a narrow panel): `aria-label` and a tooltip.
+    for (const name of ["Отменить всё", "Коммит"]) {
+      const b = s.getByRole("button", { name });
+      expect(b.getAttribute("aria-label")).toBe(name);
+      expect(b.getAttribute("title")).toBe(name);
+    }
+    // Nothing of the summary is left in the body: it starts with the first file.
+    const body = screen.getByRole("tabpanel");
+    expect(within(body).queryByText("2 файла")).toBeNull();
+    expect(within(body).queryByRole("button", { name: "Коммит" })).toBeNull();
+    expect(body.firstElementChild!.firstElementChild!.getAttribute("data-path")).toBe("packages/daemon/src/handlers.ts");
+    // Other tabs: no summary.
+    fireEvent.click(screen.getByRole("tab", { name: "Среда" }));
+    expect(document.querySelector("[data-changes-summary]")).toBeNull();
+  });
+
+  test("no summary while the changes load or after a failed load (the body says why)", async () => {
+    const d = new FakeDaemon({ sessions: [session({ isolation: "worktree", branch: "agent/x", worktree: ROOT })] });
+    await mount(d);
+    await answer(d, "changes", changesReply(CHANGES));
+    fireEvent.click(screen.getByRole("tab", { name: "Изменения" }));
+    await settle();
+    expect(summary()).toBeTruthy();
+    await answer(d, "changes", (reqId) => ({ t: "error", reqId, code: "internal" }));
+    expect(document.querySelector("[data-changes-summary]")).toBeNull();
+  });
+
+  test("the header's buttons work as before: «Коммит» opens the field in the body, «Отменить всё» confirms over the window", async () => {
+    const d = new FakeDaemon({ sessions: [session({ isolation: "worktree", branch: "agent/x", worktree: ROOT })] });
+    await mount(d);
+    await answer(d, "changes", changesReply(CHANGES));
+    fireEvent.click(screen.getByRole("tab", { name: "Изменения" }));
+    await settle();
+    const s = within(summary());
+    fireEvent.click(s.getByRole("button", { name: "Коммит" }));
+    await settle();
+    const field = screen.getByRole("textbox", { name: "Сообщение коммита" });
+    expect(screen.getByRole("tabpanel").contains(field)).toBe(true);
+    expect((s.getByRole("button", { name: "Коммит" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect((s.getByRole("button", { name: "Коммит" }) as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(s.getByRole("button", { name: "Отменить всё" }));
+    const dialog = screen.getByRole("dialog");
+    // Out of the header (its containment would hold the scrim).
+    expect(summary().contains(dialog)).toBe(false);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Отменить всё" }));
+    await settle();
+    expect(d.of("changes.revert")).toHaveLength(1);
+  });
+
+  test("a session in a turn: both buttons off", async () => {
+    const d = new FakeDaemon({ sessions: [session({ isolation: "worktree", branch: "agent/x", worktree: ROOT, status: "running" })] });
+    await mount(d);
+    await answer(d, "changes", changesReply(CHANGES));
+    fireEvent.click(screen.getByRole("tab", { name: "Изменения" }));
+    await settle();
+    await answer(d, "changes", changesReply(CHANGES));
+    const s = within(summary());
+    expect((s.getByRole("button", { name: "Коммит" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((s.getByRole("button", { name: "Отменить всё" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test("a failed «Отменить всё» from the header scrolls its reason into view", async () => {
+    const d = new FakeDaemon({ sessions: [session({ isolation: "worktree", branch: "agent/x", worktree: ROOT })] });
+    await mount(d);
+    await answer(d, "changes", changesReply(CHANGES));
+    fireEvent.click(screen.getByRole("tab", { name: "Изменения" }));
+    await settle();
+    const scrolled: Element[] = [];
+    const orig = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      fireEvent.click(within(summary()).getByRole("button", { name: "Отменить всё" }));
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Отменить всё" }));
+      await settle();
+      await answer(d, "changes.revert", (reqId) => ({ t: "error", reqId, code: "internal" }));
+      const alert = screen.getByRole("alert");
+      expect(screen.getByRole("tabpanel").contains(alert)).toBe(true);
+      expect(scrolled).toContain(alert);
+    } finally {
+      Element.prototype.scrollIntoView = orig;
+    }
+  });
 });

@@ -3,9 +3,10 @@
 // traffic lights, followed by a divider; the lead unfolds as the sidebar folds (GUI-017). An open
 // chip shows the path «Parent / Chip» with the parent as a muted link and «Остановить» or
 // «Продолжить» on the right (CHIP-025, screens 17, 18). A worktree session shows its branch pill and the mono
-// note «worktree» on the right, the first to give way when the row is short (CHAT-096). The right panel button is GUI-015's.
-import type { MouseEvent } from "react";
-import { Ellipsis, Folder, PanelLeft, PanelRight, Play, Search, SquarePen } from "lucide-react";
+// note «worktree» on the right, the first to give way when the row is short (CHAT-096). The right panel's tab icons end the row (POLISH-168, in place
+// of GUI-015's panel button).
+import type { MouseEvent, ReactNode } from "react";
+import { Ellipsis, Folder, PanelLeft, Play, Search, SquarePen } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ChatTitle } from "@/features/chat/ChatCard";
 import { TrafficLights } from "@/shell/chrome";
@@ -28,9 +29,8 @@ export interface ChatHeaderProps {
   onSidebarIconHover?(over: boolean, to: EventTarget | null): void;
   onSearch?(): void;
   onNewSession?(): void;
-  /** «Правая панель» at the right end of the row (DESIGN-SPEC 8): opens and closes the panel. */
-  onTogglePanel?(): void;
-  panelOpen?: boolean;
+  /** The right panel's tab icons at the right end of the row (POLISH-168): each opens the panel on its tab. */
+  panelTabs?: ReactNode;
   /** Branch of the open session (worktree); null or absent for an in-place session: no pill. */
   branch?: string | null;
   /** The open session has no folder (POLISH-078): the pill says «Без папки» where a branch would be. */
@@ -53,8 +53,7 @@ export function ChatHeader({
   onSidebarIconHover,
   onSearch,
   onNewSession,
-  onTogglePanel,
-  panelOpen,
+  panelTabs,
   parent,
   chipAction,
   branch,
@@ -107,7 +106,7 @@ export function ChatHeader({
           <Icon icon={Ellipsis} size={16} />
         </button>
       )}
-      {(onTogglePanel || chipAction || worktree) && <span className={s.spacer} />}
+      {(panelTabs || chipAction || worktree) && <span className={s.spacer} />}
       {title !== null && worktree && (
         <span className={s.worktree}>
           <span>{t("chat096.worktree")}</span>
@@ -128,7 +127,7 @@ export function ChatHeader({
           {t(chipAction.kind === "stop" ? "chipHeader.stop" : "chipHeader.resume")}
         </Button>
       )}
-      {onTogglePanel && <IconButton icon={PanelRight} label={t("rightPanel.toggle")} aria-expanded={!!panelOpen} onClick={onTogglePanel} />}
+      {panelTabs}
     </>
   );
 }

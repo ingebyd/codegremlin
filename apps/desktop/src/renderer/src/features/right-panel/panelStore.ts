@@ -92,8 +92,12 @@ export const panelActions = {
       collapsed: p.collapsed ?? [],
     });
   },
-  toggle() {
-    usePanelStore.setState((st) => ({ open: !st.open }));
+  /**
+   * A click on a tab's icon in the chat header (POLISH-168): the panel open on that tab; on the tab it already
+   * shows (`shown`, which may differ from the picked one), closed.
+   */
+  pick(tab: PanelTabId, shown: PanelTabId) {
+    usePanelStore.setState((st) => (st.open && shown === tab ? { open: false } : { open: true, tab }));
     save();
   },
   /** The tab of a session the user picked (not remembered between launches). */

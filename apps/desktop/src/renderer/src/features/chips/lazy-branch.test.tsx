@@ -49,7 +49,8 @@ test("no branch yet: none in the header, «Среда», the menu or the delete 
   await settle();
   fireEvent.click(screen.getByRole("tab", { name: "Изменения" }));
   await settle();
-  expect(within(screen.getByRole("tabpanel")).getByText("Ветки пока нет")).toBeTruthy();
+  // In the summary, which is in the panel's header (POLISH-167).
+  expect(within(document.querySelector<HTMLElement>("[data-changes-summary]")!).getByText("Ветки пока нет")).toBeTruthy();
 
   act(() => useSidebarStore.setState({ menu: { sessionId: "s1", anchor: { kind: "pointer", x: 10, y: 10 } } }));
   await settle();

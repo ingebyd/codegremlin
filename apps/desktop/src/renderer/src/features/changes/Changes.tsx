@@ -1,9 +1,10 @@
 // The changes of a session (PANEL-093): the «Изменения» block of «Среда» (DESIGN-SPEC 8.1: «N файлов +A −D»,
 // «Коммит») and the «Изменения» tab (8.2, screens 22): the summary with the branch, «Отменить всё» (confirmed in a
 // dialog) and «Коммит» (a field with the message the session's model suggests), the files folding open to their
-// unified diff; a click on a line opens the file in the text editor.
-import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, GitCommitHorizontal } from "lucide-react";
+// unified diff; a click on a line opens the file in the text editor. POLISH-167: the summary is in the panel's header.
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ChevronDown, ChevronRight, GitCommitHorizontal, Undo2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { supportsChanges, type ChangedFile, type ClientError, type DiffLine, type FileDiff, type SessionChanges, type SessionMeta } from "@code-gremlin/client";
 import { useConnection, useDaemonClient, useDaemonState } from "@code-gremlin/client/react";
@@ -31,10 +32,10 @@ function viewable(session: SessionMeta | undefined): session is SessionMeta {
 }
 
 /**
- * Loads the changes of `session` when it opens, after every turn (its status leaves or enters a turn), and when the
- * link to the daemon comes back.
+ * Loads the changes of `session` when it opens, after every turn (its status leaves or enters a turn), when the
+ * link to the daemon comes back, and when `refresh` changes (POLISH-168: the right panel opens or closes).
  */
-export function useChangesFeed(session: SessionMeta | undefined): void {
+export function useChangesFeed(session: SessionMeta | undefined, refresh?: unknown): void {
   const client = useDaemonClient();
   const connected = useConnection().status === "connected";
   const supported = useDaemonState((st) => supportsChanges(st.protocol));
@@ -44,7 +45,7 @@ export function useChangesFeed(session: SessionMeta | undefined): void {
   const branch = session?.branch ?? null;
   useEffect(() => {
     if (id && connected && supported) void changesActions.load(client, id);
-  }, [client, id, connected, supported, active, branch]);
+  }, [client, id, connected, supported, active, branch, refresh]);
 }
 
 /** Whether `session` has the changes block and tab: a folder in git, a daemon that knows the command. */
@@ -128,18 +129,159 @@ export function ChangesBlock({ session, collapsed, onToggle, onCommit }: Changes
   );
 }
 
-/** «Изменения» tab (8.2). */
+/**
+ * The summary of the «Изменения» tab (8.2) in the right panel's header, left of its icons (POLISH-167): «N файлов»,
+ * `+A −D`, the branch, «Отменить всё» (confirmed in a dialog) and «Коммит». When the header narrows the branch gives
+ * way first, then «N файлов»; the buttons stay whole («Отменить всё», then «Коммит» down to their icons, named by a
+ * tooltip and `aria-label`).
+ */
+export function ChangesSummary({ session }: { session: SessionMeta }) {
+  const { t } = useTranslation();
+  const client = useDaemonClient();
+  const entry = useChangesEntry(session.id);
+  const [confirm, setConfirm] = useState(false);
+  const fit = useSummaryFit(`${t("changes.revert")}\n${t("changes.commit")}`);
+  const changes = entry.changes;
+  const id = session.id;
+  // The body shows why nothing is listed (a failed load, still loading); the header stays empty then.
+  if (!changes || entry.loadError) return null;
+  const busy = ACTIVE.has(session.status);
+  const empty = changes.files.length === 0;
+  const base = changes.baseLabel ?? t("changes.baseUnknown");
+  return (
+    <div className={s.summary} data-changes-summary="" data-words={fit.words} ref={fit.summary}>
+      <div className={s.summaryInfo}>
+        <span className={`${s.files} ${s.strong} ${s.summaryFiles}`}>{t("changes.files", { count: changes.files.length })}</span>
+        <span className={fit.countsShown ? s.counts : `${s.counts} ${s.countsCut}`} ref={fit.counts}>
+          <span className={s.add}>+{changes.added}</span>
+          <span className={s.del}>−{changes.deleted}</span>
+        </span>
+        <span className={s.branch} title={changes.branch ?? undefined}>
+          {changes.branch ?? t(branchPending(session) ? "changes.noBranchYet" : "changes.detached")}
+        </span>
+      </div>
+      <button
+        type="button"
+        ref={fit.revert}
+        className={s.ghost}
+        aria-label={t("changes.revert")}
+        title={t("changes.revert")}
+        disabled={(empty && !changes.uncommitted) || busy || entry.reverting}
+        onClick={() => setConfirm(true)}
+      >
+        <span className={s.revertIcon}>
+          <Icon icon={Undo2} size={14} />
+        </span>
+        <span className={s.revertText}>{t("changes.revert")}</span>
+      </button>
+      <Button
+        size="xs"
+        icon={GitCommitHorizontal}
+        ref={fit.commit}
+        className={s.commitButton}
+        aria-label={t("changes.commit")}
+        title={t("changes.commit")}
+        disabled={!canCommit(changes) || busy || !!entry.commit}
+        onClick={() => void changesActions.startCommit(client, id)}
+      >
+        <span className={s.commitText}>{t("changes.commit")}</span>
+      </Button>
+      {/* Out of the header: its containment would hold the scrim, which covers the whole window. */}
+      {confirm &&
+        createPortal(
+          <Dialog
+            title={t("changes.revertTitle")}
+            description={session.isolation === "worktree" ? t("changes.revertWorktree", { base }) : t("changes.revertFolder")}
+            onClose={() => setConfirm(false)}
+            actions={
+              <>
+                <Button onClick={() => setConfirm(false)}>{t("changes.cancel")}</Button>
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    setConfirm(false);
+                    void changesActions.revert(client, id);
+                  }}
+                >
+                  {t("changes.revertConfirm")}
+                </Button>
+              </>
+            }
+          />,
+          document.body,
+        )}
+    </div>
+  );
+}
+
+const GAP = 8;
+/** A button down to its icon: 26 square. */
+const ICON_BUTTON = 26;
+
+/**
+ * How much of the summary the header has room for: `words` 2 (both buttons with their words), 1 («Отменить всё» its
+ * icon), 0 («Коммит» too); `counts`: `+A −D` shown whole. Measured, so the order of giving way holds for any counts:
+ * the branch, «N файлов» (CSS), then the words of «Отменить всё» (the branch and «N файлов» stay gone), then the
+ * counts, last the word of «Коммит»; a narrower header never shows more than a wider one. The buttons' widths with
+ * their words are taken on a layout with them shown: the first one, and again when the words change.
+ */
+function useSummaryFit(labels: string) {
+  const summary = useRef<HTMLDivElement>(null);
+  const counts = useRef<HTMLSpanElement>(null);
+  const revert = useRef<HTMLButtonElement>(null);
+  const commit = useRef<HTMLButtonElement>(null);
+  const full = useRef<{ labels: string; revert: number; commit: number } | null>(null);
+  const [fit, setFit] = useState<`${0 | 1 | 2}:${boolean}`>("2:true");
+  const words = Number(fit[0]) as 0 | 1 | 2;
+  useLayoutEffect(() => {
+    const box = summary.current;
+    const el = counts.current;
+    if (!box || !el || !revert.current || !commit.current) return;
+    const measure = () => {
+      const width = box.clientWidth;
+      if (!width) return;
+      // New words (another language): measured again with them shown, before the next paint.
+      if (full.current?.labels !== labels) {
+        full.current = null;
+        if (words !== 2) return setFit("2:true");
+        full.current = { labels, revert: revert.current!.offsetWidth, commit: commit.current!.offsetWidth };
+      }
+      const f = full.current;
+      // With all words «N файлов» and the branch, at nothing, still keep their gaps; without them (CSS: gone once
+      // «Отменить всё» is its icon, so they never come back on a narrower header) the counts are alone.
+      const buttons = (w: 0 | 1 | 2) => (w === 2 ? f.revert : ICON_BUTTON) + (w === 0 ? ICON_BUTTON : f.commit) + 2 * GAP;
+      const next =
+        width >= el.offsetWidth + 2 * GAP + buttons(2) ? "2:true"
+        : width >= el.offsetWidth + buttons(1) ? "1:true"
+        : width >= buttons(1) ? "1:false"
+        : "0:false";
+      setFit(next);
+    };
+    measure();
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    ro?.observe(box);
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  });
+  return { summary, counts, revert, commit, words, countsShown: fit.endsWith("true") };
+}
+
+/** «Изменения» tab (8.2): the commit field, the files and the hint; its summary is in the header (`ChangesSummary`). */
 export function ChangesTab({ session }: { session: SessionMeta }) {
   const { t } = useTranslation();
   const client = useDaemonClient();
   const entry = useChangesEntry(session.id);
   const errorText = useErrorText();
-  const [confirm, setConfirm] = useState(false);
   const changes = entry.changes;
   const busy = ACTIVE.has(session.status);
   const id = session.id;
   const connected = useConnection().status === "connected";
   const supported = useDaemonState((st) => supportsChanges(st.protocol));
+  // A failed commit or «Отменить всё» (its button is in the header, over a body that may be scrolled down): in view.
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (entry.actionError) errorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [entry.actionError]);
 
   // Edits outside a turn (the «Терминал» tab, an editor) show up: a new load each time the tab opens and each time
   // the window comes back to the front while it is open (PANEL-095).
@@ -158,21 +300,9 @@ export function ChangesTab({ session }: { session: SessionMeta }) {
   const empty = changes.files.length === 0;
   return (
     <div className={s.tab}>
-      <div className={s.summary}>
-        <Counts changes={changes} strong />
-        <span className={s.branch} title={changes.branch ?? undefined}>
-          {changes.branch ?? t(branchPending(session) ? "changes.noBranchYet" : "changes.detached")}
-        </span>
-        <button type="button" className={s.ghost} disabled={(empty && !changes.uncommitted) || busy || entry.reverting} onClick={() => setConfirm(true)}>
-          {t("changes.revert")}
-        </button>
-        <Button size="xs" icon={GitCommitHorizontal} disabled={!canCommit(changes) || busy || !!entry.commit} onClick={() => void changesActions.startCommit(client, id)}>
-          {t("changes.commit")}
-        </Button>
-      </div>
       {entry.commit && <CommitField id={id} entry={entry} busy={busy} />}
       {entry.actionError && (
-        <div className={s.error} role="alert">
+        <div className={s.error} role="alert" ref={errorRef}>
           {errorText(entry.actionError)}
         </div>
       )}
@@ -200,27 +330,6 @@ export function ChangesTab({ session }: { session: SessionMeta }) {
           ? t("changes.hintWorktree", { base: changes.baseLabel ?? t("changes.baseUnknown") })
           : t("changes.hintFolder")}
       </div>
-      {confirm && (
-        <Dialog
-          title={t("changes.revertTitle")}
-          description={session.isolation === "worktree" ? t("changes.revertWorktree", { base: changes.baseLabel ?? t("changes.baseUnknown") }) : t("changes.revertFolder")}
-          onClose={() => setConfirm(false)}
-          actions={
-            <>
-              <Button onClick={() => setConfirm(false)}>{t("changes.cancel")}</Button>
-              <Button
-                variant="danger"
-                onClick={() => {
-                  setConfirm(false);
-                  void changesActions.revert(client, id);
-                }}
-              >
-                {t("changes.revertConfirm")}
-              </Button>
-            </>
-          }
-        />
-      )}
     </div>
   );
 }

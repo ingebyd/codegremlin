@@ -153,10 +153,12 @@ test("the right panel: opened from the header, «Среда» with the computer,
   mount(d);
   await settle();
   await act(async () => openSession("s1"));
-  expect(screen.queryByRole("tab")).toBeNull();
+  // Closed: the tab icons in the chat header (POLISH-168), none lit, no panel.
+  expect(screen.queryByRole("tab", { selected: true })).toBeNull();
+  expect(screen.queryByRole("tabpanel")).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: "Правая панель" }));
-  expect(screen.getByRole("tab", { name: "Среда" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "Среда" }));
+  expect(screen.getByRole("tab", { name: "Среда", selected: true })).toBeTruthy();
   const panel = within(screen.getByRole("tabpanel"));
   expect(panel.getByText("Этот компьютер")).toBeTruthy();
   expect(panel.getByText("Code-Gremlin")).toBeTruthy();

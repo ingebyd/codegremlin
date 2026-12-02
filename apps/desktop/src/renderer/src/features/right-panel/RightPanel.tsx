@@ -2,7 +2,8 @@
 // GUI-015 adds the tabs, the blocks of «Среда», collapsing and the resizable left edge. BRW-160 turns the tabs
 // into a row of icons (as the right panel of Claude Code); the open tab is named by its icon's tooltip and
 // `aria-label` (POLISH-165: no heading over any tab's content). BRW-162: the browser's tabs go in the header, left of
-// the icons (`lead`); POLISH-165: the terminal's shells too.
+// the icons (`lead`); POLISH-165: the terminal's shells too; POLISH-167: the summary of «Изменения». POLISH-168 moves
+// the row of icons into the chat header (`PanelTabRow`): the panel's header holds only `lead`, across its width.
 // Presentational: connected.tsx feeds it from the client and remembers its state.
 import { createContext, useContext, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, type LucideIcon } from "lucide-react";
@@ -14,10 +15,10 @@ import s from "./RightPanel.module.css";
 const HEADER_STYLE = { padding: "0 12px 0 16px", gap: 4 } as const;
 
 export interface RightPanelProps {
-  /** The icon tabs of the header (`PanelTab`). */
-  tabs?: ReactNode;
-  /** Left of the icons in the header (the browser's tabs, BRW-162; the shells, POLISH-165): it shrinks and scrolls, the icons stay put. */
+  /** The header (the browser's tabs, BRW-162; the shells, POLISH-165): as wide as its content, at most the header's width, then it scrolls. */
   lead?: ReactNode;
+  /** `lead` takes the whole header (the changes' summary, POLISH-167), not just its content's width. */
+  leadFill?: boolean;
   children?: ReactNode;
   /** No connection to the daemon (9.3): the panel at 0.45 opacity, as on screen 16. */
   offline?: boolean;
@@ -25,31 +26,34 @@ export interface RightPanelProps {
   resize?: PanelResizeProps;
 }
 
-export function RightPanel({ tabs, lead, children, offline, resize }: RightPanelProps) {
-  const { t } = useTranslation();
-  // The tab under the pointer: the row shows one tooltip, the hovered tab's over the focused one's.
-  const [hovered, setHovered] = useState<string | null>(null);
+export function RightPanel({ lead, leadFill, children, offline, resize }: RightPanelProps) {
   return (
     <div className={s.panel} data-offline={offline || undefined}>
       <Card
-        header={
-          tabs ? (
-            <>
-              {lead && <div className={s.lead}>{lead}</div>}
-              <TabRowContext.Provider value={{ hovered, setHovered }}>
-                <div className={s.tabs} role="tablist" aria-label={t("rightPanel.tabsLabel")} onKeyDown={onTabKey}>
-                  {tabs}
-                </div>
-              </TabRowContext.Provider>
-            </>
-          ) : null
-        }
+        // The header stays on every tab (POLISH-168), empty where the tab puts nothing in it.
+        header={lead ? <div className={leadFill ? `${s.lead} ${s.leadFill}` : s.lead}>{lead}</div> : null}
         headerStyle={HEADER_STYLE}
       >
         {children}
       </Card>
       {resize && <PanelResizeHandle {...resize} />}
     </div>
+  );
+}
+
+/**
+ * The row of the panel's tabs (BRW-160), in the chat header since POLISH-168: icon buttons, one tooltip at a time
+ * (the hovered tab's over the focused one's), the arrows move along it.
+ */
+export function PanelTabRow({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
+  const [hovered, setHovered] = useState<string | null>(null);
+  return (
+    <TabRowContext.Provider value={{ hovered, setHovered }}>
+      <div className={s.tabs} role="tablist" aria-label={t("rightPanel.tabsLabel")} onKeyDown={onTabKey}>
+        {children}
+      </div>
+    </TabRowContext.Provider>
   );
 }
 
@@ -76,15 +80,17 @@ export interface PanelTabProps {
   /** The tab's name: its `aria-label` and the tooltip under the icon. */
   label: string;
   active?: boolean;
+  /** In the Tab order: the open tab, or the row's first one while the panel is closed (no tab open). */
+  focusable?: boolean;
   onClick?(): void;
 }
 
 /**
  * A tab of the header (BRW-160): a 28 icon button, the open one on the pressed fill. The pointer over it or
- * keyboard focus shows its name in a tooltip under it (one per row: the hovered tab's wins). Only the open tab
+ * keyboard focus shows its name in a tooltip under it (one per row: the hovered tab's wins). Only one tab (`focusable`)
  * is in the Tab order; the arrows reach the others.
  */
-export function PanelTab({ icon, label, active, onClick }: PanelTabProps) {
+export function PanelTab({ icon, label, active, focusable = active, onClick }: PanelTabProps) {
   const row = useContext(TabRowContext);
   const [ownHover, setOwnHover] = useState(false);
   const [focus, setFocus] = useState(false);
@@ -102,7 +108,7 @@ export function PanelTab({ icon, label, active, onClick }: PanelTabProps) {
         role="tab"
         aria-selected={!!active}
         aria-label={label}
-        tabIndex={active ? 0 : -1}
+        tabIndex={focusable ? 0 : -1}
         data-stroke=""
         className={active ? `${s.tab} ${s.tabActive}` : s.tab}
         onClick={() => {

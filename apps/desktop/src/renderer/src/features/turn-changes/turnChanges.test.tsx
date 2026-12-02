@@ -129,8 +129,9 @@ describe("connected", () => {
   test("the block ends the turn after its summary; with the panel closed, a click on a file opens «Изменения» on it", async () => {
     const d = new FakeDaemon({ sessions: [session({ status: "done", isolation: "worktree", branch: "agent/daemon-protocol", worktree: ROOT })], messages: { s1: turn(TURN) } });
     await mount(d);
-    // The panel is closed: its changes are not loaded yet, the files can still be clicked.
-    expect(d.of("changes" as ClientMessage["t"])).toHaveLength(0);
+    // The panel is closed: the chat header's tabs load the changes all the same (POLISH-168: the «Изменения» icon shows
+    // where there are some), not answered yet; the files can still be clicked.
+    expect(d.of("changes" as ClientMessage["t"])).toHaveLength(1);
     const b = block()!;
     const summary = document.querySelector<HTMLElement>("section[aria-label='Итог хода']")!;
     expect(summary.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

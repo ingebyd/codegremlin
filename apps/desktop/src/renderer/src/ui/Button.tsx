@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { Icon, type LucideIcon } from "./Icon";
 import s from "./Button.module.css";
 
@@ -12,6 +12,8 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   icon?: LucideIcon;
   /** Trailing key hint in mono, as in «Разрешить ↵». */
   hint?: ReactNode;
+  /** The button element (a prop in React 19), for measuring. */
+  ref?: Ref<HTMLButtonElement>;
 }
 
 export function Button({ variant = "secondary", size = "md", icon, hint, className, children, type = "button", ...rest }: ButtonProps) {

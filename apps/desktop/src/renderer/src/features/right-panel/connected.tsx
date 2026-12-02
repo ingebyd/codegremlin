@@ -12,7 +12,7 @@ import { supportsConnectors } from "@code-gremlin/client";
 import { useConnection, useDaemonClient, useDaemonState, useSession } from "@code-gremlin/client/react";
 import { reconnectCount } from "@/features/settings/connectors/phase";
 import { useConnectorLogins } from "@/features/settings/connectors/starts";
-import { settingsActions } from "@/features/settings/settingsStore";
+import { settingsActions, useSettingsStore } from "@/features/settings/settingsStore";
 import { canCompact, compactSession } from "@/features/compaction/actions";
 import { useOpenSessionId } from "@/app/openSession";
 import { useModelCatalog } from "@/features/composer/catalog";
@@ -22,11 +22,11 @@ import { ToolsBlock } from "./ToolsBlock";
 import { ChaptersBlock } from "@/features/chapters/ChaptersBlock";
 import { requestChapterJump, setActiveChapter, useActiveChapter } from "@/features/chapters/jump";
 import { countToolCalls } from "./toolCounts";
-import { EnvRow, PanelBlock, PanelBody, PanelTab, RightPanel } from "./RightPanel";
+import { EnvRow, PanelBlock, PanelBody, PanelTab, PanelTabRow, RightPanel } from "./RightPanel";
 import { useSidebarStore } from "@/features/sidebar/sidebarStore";
 import { isChatSession } from "@/features/sidebar/chatMode";
 import { ConnectedChipTab } from "@/features/chips/ChipTab";
-import { ChangesBlock, ChangesTab, useChangesAvailable, useChangesFeed } from "@/features/changes/Changes";
+import { ChangesBlock, ChangesSummary, ChangesTab, useChangesAvailable, useChangesFeed } from "@/features/changes/Changes";
 import { changesActions, useChangesEntry } from "@/features/changes/store";
 import { TerminalTab, TerminalTabStrip } from "@/features/terminal/TerminalTab";
 import { HtmlPreviewTab } from "@/features/html-preview/HtmlPreviewTab";
@@ -77,7 +77,7 @@ function usePreviewTarget(sessionId: string | null) {
   return usePanelStore((x) => (x.preview && sessionId && x.preview.sessionId === sessionId ? x.preview : null));
 }
 
-/** Each tab's icon in the header and the key of its name (BRW-160): the tooltip and `aria-label` (no heading since POLISH-165). */
+/** Each tab's icon in the chat header and the key of its name (BRW-160): the tooltip and `aria-label` (no heading since POLISH-165). */
 const TABS = {
   env: { icon: List, name: "rightPanel.tabs.env" },
   changes: { icon: Diff, name: "changes.tab" },
@@ -87,16 +87,59 @@ const TABS = {
   chip: { icon: Split, name: "chipTab.tab" },
 } as const satisfies Record<PanelTabId, { icon: unknown; name: string }>;
 
-/** A tab of the header: its icon, its name, picks it on a click. */
-function Tab({ id, active }: { id: PanelTabId; active: PanelTabId }) {
-  const { t } = useTranslation();
-  return <PanelTab icon={TABS[id].icon} label={t(TABS[id].name)} active={id === active} onClick={() => panelActions.setTab(id)} />;
+/**
+ * The tabs the panel has in this context, in the row's order (BRW-160): «Чип» for an open chip; else «Среда», then
+ * «Изменения» where there are changes, «Терминал» of a session (no chat), «Просмотр» of the session's HTML file, and
+ * «Браузер» where main has the browser (not in a plain web page).
+ */
+function usePanelTabIds(): PanelTabId[] {
+  const session = useSession(useOpenSessionId());
+  const hasChanges = useChangesAvailable(session);
+  const preview = usePreviewTarget(session?.id ?? null);
+  const newChat = useSidebarStore((x) => x.mode === "chat");
+  const chat = session ? isChatSession(session) : newChat;
+  const ids: PanelTabId[] = [];
+  if (session?.parentId) ids.push("chip");
+  else {
+    ids.push("env");
+    if (hasChanges && !chat) ids.push("changes");
+    if (session && !chat && terminalAvailable()) ids.push("terminal");
+  }
+  if (preview) ids.push("preview");
+  if (browserAvailable()) ids.push("browser");
+  return ids;
 }
 
-/** The «Браузер» tab of the header (BRW-154): only where main has the browser (not in a plain web page). */
-function BrowserPanelTab({ active }: { active: PanelTabId }) {
-  if (!browserAvailable()) return null;
-  return <Tab id="browser" active={active} />;
+/**
+ * The panel's tabs at the right end of the chat header (POLISH-168, in place of the panel button): a click opens the
+ * panel on that tab, a click on the open tab closes it; none is lit while the panel is closed. Also loads the open
+ * session's changes (PANEL-093), panel open or not: the «Изменения» icon shows where there are some.
+ */
+export function ConnectedPanelTabs() {
+  const { t } = useTranslation();
+  const session = useSession(useOpenSessionId());
+  const open = usePanelStore((x) => x.open);
+  // Again when the panel shows (opened, or back from Settings, which hide it): what changed in the folder meanwhile
+  // (an editor, a branch switch) shows.
+  const settingsOpen = useSettingsStore((x) => x.open);
+  useChangesFeed(session, open && !settingsOpen);
+  const ids = usePanelTabIds();
+  const shown = usePanelTab();
+  const active = open && ids.includes(shown) ? shown : null;
+  return (
+    <PanelTabRow>
+      {ids.map((id, i) => (
+        <PanelTab
+          key={id}
+          icon={TABS[id].icon}
+          label={t(TABS[id].name)}
+          active={id === active}
+          focusable={active ? id === active : i === 0}
+          onClick={() => panelActions.pick(id, shown)}
+        />
+      ))}
+    </PanelTabRow>
+  );
 }
 
 /** The browser's page with the user's SearXNG for the address bar's searches (settings, «Web»). */
@@ -139,8 +182,7 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
   // Connectors the service no longer takes (LINK-105): a line in «Среда» leads to «Коннекторы».
   const connectorLogins = useConnectorLogins();
   const reconnect = useDaemonState((st) => (supportsConnectors(st.protocol) ? reconnectCount(st.connectors.list, st.mcp.servers, connectorLogins) : 0));
-  // The changes (PANEL-093): loaded when the session opens and after every turn, for the block and the tab.
-  useChangesFeed(session);
+  // The changes (PANEL-093): loaded by the chat header's tabs (`ConnectedPanelTabs`), for the block and the tab.
   const hasChanges = useChangesAvailable(session);
   const changesCollapsed = usePanelStore((x) => x.collapsed.includes("changes"));
   // The branch line: a worktree session's own branch; an in-place one has none in its metadata (the daemon leaves
@@ -159,22 +201,18 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
 
   const preview = usePreviewTarget(session?.id ?? null);
   const resize = { width, min: PANEL_WIDTH.min, max, onResize: (w: number, done: boolean) => panelActions.setWidth(w, done) };
-  // The browser's tabs (BRW-162) or the shells (POLISH-165) in the header, left of the icons, while their tab is open.
+  // The browser's tabs (BRW-162), the shells (POLISH-165) or the changes' summary (POLISH-167) in the header (alone
+  // there since POLISH-168), while their tab is open. The summary keyed by session: a confirmation open for one never lands on another.
+  const changesLead = tab === "changes" && !!session && !session.parentId;
   const lead =
     tab === "browser" && browserAvailable() ? <BrowserTabStrip />
     : tab === "terminal" && session && !session.parentId ? <TerminalTabStrip session={session} />
+    : tab === "changes" && session && !session.parentId ? <ChangesSummary key={session.id} session={session} />
     : undefined;
   if (session?.parentId) {
     return (
       <RightPanel
         offline={offline}
-        tabs={
-          <>
-            <Tab id="chip" active={tab} />
-            {preview && <Tab id="preview" active={tab} />}
-            <BrowserPanelTab active={tab} />
-          </>
-        }
         lead={lead}
         resize={resize}
       >
@@ -195,16 +233,8 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
   return (
     <RightPanel
       offline={offline}
-      tabs={
-        <>
-          <Tab id="env" active={tab} />
-          {hasChanges && !chat && <Tab id="changes" active={tab} />}
-          {session && !chat && terminalAvailable() && <Tab id="terminal" active={tab} />}
-          {preview && <Tab id="preview" active={tab} />}
-          <BrowserPanelTab active={tab} />
-        </>
-      }
       lead={lead}
+      leadFill={changesLead}
       resize={resize}
     >
       {tab === "preview" && preview ? (

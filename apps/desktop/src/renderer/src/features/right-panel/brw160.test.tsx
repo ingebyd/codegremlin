@@ -1,7 +1,8 @@
 // BRW-160: the right panel's tabs as a row of icons. Each tab an icon button with its name in `aria-label` and a
 // tooltip (hover, keyboard focus), the open one pressed; the tabs that appear on a condition (changes, terminal,
 // preview, browser, chip) appear as before; ru and en. POLISH-165 (after BRW-162 for the browser): no heading over
-// any tab's content, the icon alone names it.
+// any tab's content, the icon alone names it. POLISH-168: the row is in the chat header (a click on the open tab closes
+// the panel, `polish168.test.tsx`).
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { DaemonProvider } from "@code-gremlin/client/react";
@@ -111,8 +112,10 @@ async function answerChanges(d: FakeDaemon) {
 
 const tablist = () => screen.getByRole("tablist", { name: /Вкладки правой панели|Right panel tabs/ });
 const tabNames = () => within(tablist()).getAllByRole("tab").map((x) => x.getAttribute("aria-label"));
+/** The right panel's column (its card and its edge), while it is open. */
+const panel = () => screen.getByRole("separator", { name: /Ширина правой панели|Right panel width/ }).parentElement!;
 /** Headings in the right panel's card: none on any tab since POLISH-165. */
-const panelHeadings = () => within(tablist().closest("section")!).queryAllByRole("heading");
+const panelHeadings = () => within(panel()).queryAllByRole("heading");
 
 test("icons, no text: each tab names itself in aria-label; the open one is selected; no heading", async () => {
   const d = new FakeDaemon({ sessions: [session()] });
@@ -245,7 +248,10 @@ test("BRW-162: the browser's tabs sit in the header left of the icons while «Б
   expect(strip()).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: "Браузер" }));
   await settle();
-  expect(strip()!.parentElement!.nextElementSibling).toBe(tablist());
+  // In the panel's header (alone there since POLISH-168), not in the tab's body; the icons are in the chat header.
+  expect(panel().contains(strip())).toBe(true);
+  expect(screen.getByRole("tabpanel").contains(strip())).toBe(false);
+  expect(panel().contains(tablist())).toBe(false);
   expect(within(strip()!).getByRole("button", { name: "Новая вкладка" })).toBeTruthy();
   // The address bar comes first in the tab's body.
   expect(screen.getByRole("tabpanel").querySelector("input")?.getAttribute("aria-label")).toBe("Адрес");
@@ -260,6 +266,8 @@ test("POLISH-165: no tab of the panel shows a heading; each icon keeps its name 
   await answerChanges(d);
   const names = tabNames();
   expect(names).toEqual(["Среда", "Изменения", "Терминал", "Просмотр", "Браузер"]);
+  // Closed first: a click on the open tab («Среда») would close the panel (POLISH-168).
+  act(() => usePanelStore.setState({ open: false }));
   for (const name of names) {
     const tab = screen.getByRole("tab", { name: name! });
     fireEvent.click(tab);

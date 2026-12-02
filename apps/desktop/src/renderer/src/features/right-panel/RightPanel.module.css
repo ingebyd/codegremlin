@@ -11,8 +11,8 @@
 }
 
 /*
- * Left of the icons (BRW-162: the browser's tabs): as wide as its content, shrinking to nothing before the icons do,
- * at least 16 from them. Not a window drag area, so its tabs scroll and click; the gap and the rest still drag.
+ * The panel's header (BRW-162: the browser's tabs; POLISH-168: no icons beside it any more): as wide as its content,
+ * at most the header's width. Not a window drag area, so its tabs scroll and click; the rest of the header still drags.
  */
 .lead {
   display: flex;
@@ -20,21 +20,26 @@
   align-items: center;
   min-width: 0;
   height: 100%;
-  margin-right: 16px;
   -webkit-app-region: no-drag;
+}
+/*
+ * The changes' summary (POLISH-167): the whole header, its buttons at the right end. It holds no scrolling strip,
+ * so it stays a drag area of the window (its buttons are not: Card's header rule).
+ */
+.leadFill {
+  flex: 1 1 0;
+  -webkit-app-region: drag;
 }
 
 /*
- * The row of tabs (BRW-160): icon buttons at the right end of the header, as the right panel of Claude Code.
- * At most five, so they fit the narrowest panel (280). It never shrinks below them (BRW-162: `lead` gives way).
+ * The row of tabs (BRW-160): icon buttons at the right end of the chat header since POLISH-168, as the right panel of
+ * Claude Code. It never shrinks: the session's title gives way (ellipsis).
  */
 .tabs {
   display: flex;
-  flex: 1 0 auto;
+  flex: none;
   align-items: center;
-  justify-content: flex-end;
   gap: 4px;
-  min-width: 0;
 }
 
 /* «Tab»: a 28 icon button (IconButton's size and fills), the open one on the pressed fill, text-1. */

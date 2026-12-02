@@ -13,7 +13,7 @@ import { AttachButton, ModeLabel, ModelButton, SendButton, type SendState } from
 import { ComposerBar, ComposerColumn, ComposerWrap } from "@/features/composer/layout";
 import { ComposerLift } from "./composer";
 import { DaemonBanner } from "@/features/connection/DaemonBanner";
-import { EnvRow, PanelBlock, PanelBody, PanelTab, RightPanel } from "@/features/right-panel/RightPanel";
+import { EnvRow, PanelBlock, PanelBody, PanelTab, PanelTabRow, RightPanel } from "@/features/right-panel/RightPanel";
 import { SessionTree } from "@/features/sidebar/SessionTree";
 import { Sidebar } from "@/features/sidebar/Sidebar";
 import { groupProjects } from "@/features/sidebar/tree";
@@ -35,15 +35,7 @@ const noop = () => {};
 function EnvPanel({ offline }: { offline?: boolean }) {
   const { t } = useTranslation();
   return (
-    <RightPanel
-      offline={offline}
-      tabs={
-        <>
-          <PanelTab icon={List} label={t("rightPanel.tabs.env")} active />
-          {/* «Изменения» and «Терминал» (M3/M4) are not drawn: their place is left out of the check. */}
-        </>
-      }
-    >
+    <RightPanel offline={offline}>
       <PanelBody>
         <PanelBlock title={t("rightPanel.blocks.env")}>
           <EnvRow icon={Laptop} label={t("rightPanel.env.computer")} />
@@ -96,8 +88,21 @@ function Composer({ placeholder, online, send, dimmed }: { placeholder: string; 
 const COMPOSER_16 = previewRect([312, 791, 760, 85], 2);
 const COMPOSER_15 = previewRect([476, 791, 760, 85], 2);
 
+/**
+ * The panel's tab icons at the end of the chat header (POLISH-168): «Среда», lit while the panel is open. «Изменения» and
+ * «Терминал» (M3/M4) are not drawn.
+ */
+function EnvTabIcon({ open }: { open?: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <PanelTabRow>
+      <PanelTab icon={List} label={t("rightPanel.tabs.env")} active={open} focusable />
+    </PanelTabRow>
+  );
+}
+
 function header(title: string): ReactNode {
-  return <ChatHeader title={title} branch={DAEMON_BRANCH} onMenu={noop} onTogglePanel={noop} panelOpen />;
+  return <ChatHeader title={title} branch={DAEMON_BRANCH} onMenu={noop} panelTabs={<EnvTabIcon open />} />;
 }
 
 // ---- Screen 1: the right panel and the header's panel button. ----
@@ -233,7 +238,7 @@ function Screen15() {
         }
         chat={
           <ChatCard
-            header={<ChatHeader title={TITLE} branch={DAEMON_BRANCH} onMenu={noop} onTogglePanel={noop} />}
+            header={<ChatHeader title={TITLE} branch={DAEMON_BRANCH} onMenu={noop} panelTabs={<EnvTabIcon />} />}
             transcript={<TranscriptView items={screen15Items} />}
             composer={<Composer placeholder="Ответить или поставить задачу" online={false} send="disabled" />}
           />
@@ -275,7 +280,7 @@ export const modelDownApp: StandScreen = {
       sidebar={<Sidebar tree={<SessionTree projects={groupProjects(SESSIONS_15, HOME)} activeId={ACTIVE} />} />}
       chat={
         <ChatCard
-          header={<ChatHeader title={TITLE} branch={DAEMON_BRANCH} onMenu={noop} onTogglePanel={noop} />}
+          header={<ChatHeader title={TITLE} branch={DAEMON_BRANCH} onMenu={noop} panelTabs={<EnvTabIcon />} />}
           transcript={
             <TurnErrorContext.Provider value={{ itemKey: "m1-error", onRetry: noop, onChangeModel: noop, onOpenConnections: noop }}>
               <TranscriptView items={transcriptItems(state(screen15Messages, Object.values(screen1.toolCalls)))} />
