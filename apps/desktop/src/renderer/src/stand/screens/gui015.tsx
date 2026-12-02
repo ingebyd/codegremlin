@@ -43,8 +43,6 @@ function EnvPanel({ offline }: { offline?: boolean }) {
           {/* «Изменения» and «Терминал» (M3/M4) are not drawn: their place is left out of the check. */}
         </>
       }
-      // No heading: BRW-160 (the user's decision, not in design.pen) adds it; left out so the block still
-      // compares with the design.
     >
       <PanelBody>
         <PanelBlock title={t("rightPanel.blocks.env")}>

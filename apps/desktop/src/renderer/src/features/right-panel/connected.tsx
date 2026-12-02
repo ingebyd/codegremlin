@@ -28,7 +28,7 @@ import { isChatSession } from "@/features/sidebar/chatMode";
 import { ConnectedChipTab } from "@/features/chips/ChipTab";
 import { ChangesBlock, ChangesTab, useChangesAvailable, useChangesFeed } from "@/features/changes/Changes";
 import { changesActions, useChangesEntry } from "@/features/changes/store";
-import { TerminalTab } from "@/features/terminal/TerminalTab";
+import { TerminalTab, TerminalTabStrip } from "@/features/terminal/TerminalTab";
 import { HtmlPreviewTab } from "@/features/html-preview/HtmlPreviewTab";
 import { BrowserTab, BrowserTabStrip } from "@/features/browser/BrowserTab";
 import { browserAvailable } from "@/features/browser/store";
@@ -77,7 +77,7 @@ function usePreviewTarget(sessionId: string | null) {
   return usePanelStore((x) => (x.preview && sessionId && x.preview.sessionId === sessionId ? x.preview : null));
 }
 
-/** Each tab's icon in the header and the key of its name (BRW-160): the tooltip, `aria-label` and the heading. */
+/** Each tab's icon in the header and the key of its name (BRW-160): the tooltip and `aria-label` (no heading since POLISH-165). */
 const TABS = {
   env: { icon: List, name: "rightPanel.tabs.env" },
   changes: { icon: Diff, name: "changes.tab" },
@@ -159,11 +159,11 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
 
   const preview = usePreviewTarget(session?.id ?? null);
   const resize = { width, min: PANEL_WIDTH.min, max, onResize: (w: number, done: boolean) => panelActions.setWidth(w, done) };
-  // The open tab's name over its content (BRW-160); none over the browser (BRW-162): its page takes the room, the
-  // icon's tooltip and `aria-label` still name it.
-  const title = tab === "browser" ? undefined : t(TABS[tab].name);
-  // The browser's tabs in the header, left of the icons, while «Браузер» is open (BRW-162).
-  const lead = tab === "browser" && browserAvailable() ? <BrowserTabStrip /> : undefined;
+  // The browser's tabs (BRW-162) or the shells (POLISH-165) in the header, left of the icons, while their tab is open.
+  const lead =
+    tab === "browser" && browserAvailable() ? <BrowserTabStrip />
+    : tab === "terminal" && session && !session.parentId ? <TerminalTabStrip session={session} />
+    : undefined;
   if (session?.parentId) {
     return (
       <RightPanel
@@ -175,7 +175,6 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
             <BrowserPanelTab active={tab} />
           </>
         }
-        title={title}
         lead={lead}
         resize={resize}
       >
@@ -205,7 +204,6 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
           <BrowserPanelTab active={tab} />
         </>
       }
-      title={title}
       lead={lead}
       resize={resize}
     >

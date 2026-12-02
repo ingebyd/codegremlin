@@ -1,11 +1,11 @@
 // PANEL-094: the «Терминал» tab of the right panel (DESIGN-SPEC 8.3): the tab of a session, as wide as the panel (one width for all tabs, DES-148), the first
 // shell opening by itself in the session's folder, «+» opening another, closing a tab, a shell that exits, the
 // line about the agent, an error that comes back. Main is a fake `window.agent.terminal`; the xterm screen is a
-// fake view (jsdom has no canvas or layout).
+// fake view (jsdom has no canvas or layout). POLISH-165: no heading, the shells' strip in the panel's header.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { DaemonProvider } from "@code-gremlin/client/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ConnectedMainWindow } from "@/app/MainWindow";
 import { openSession, useOpenSessionStore } from "@/app/openSession";
 import { useDaemonStatusStore } from "@/app/daemonStatus";
@@ -17,6 +17,7 @@ import { resetTerminals } from "./store";
 
 interface FakeView {
   written: string;
+  fits: number;
   attachedTo: HTMLElement | null;
   disposed: boolean;
   input(data: string): void;
@@ -27,6 +28,7 @@ vi.mock("./xtermView", () => ({
   createTerminalView: ({ onInput }: { onInput(d: string): void }) => {
     const v: FakeView & Record<string, unknown> = {
       written: "",
+      fits: 0,
       attachedTo: null,
       disposed: false,
       input: onInput,
@@ -36,7 +38,9 @@ vi.mock("./xtermView", () => ({
       detach() {
         v.attachedTo = null;
       },
-      fit() {},
+      fit() {
+        v.fits++;
+      },
       focus() {},
       retheme() {},
       write(d: string, done?: () => void) {
@@ -139,7 +143,9 @@ async function openTerminalTab(name = "Терминал") {
   return within(screen.getByRole("tabpanel"));
 }
 
-const shellTabs = (panel: ReturnType<typeof within>) => within(panel.getByRole("tablist")).queryAllByRole("tab").map((t) => t.textContent);
+/** The shells' strip, in the panel's header since POLISH-165. */
+const strip = () => within(screen.getByRole("tablist", { name: /^(Оболочки|Shells)$/ }));
+const shellTabs = () => strip().queryAllByRole("tab").map((t) => t.textContent);
 
 test("the tab opens at the panel's one width (320 on a first start) with one shell in the session's folder; output shows, typing goes to main", async () => {
   await mount(new FakeDaemon({ sessions: [session()] }));
@@ -147,7 +153,7 @@ test("the tab opens at the panel's one width (320 on a first start) with one she
   const panel = await openTerminalTab();
   expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe("320");
   expect(main.opened).toEqual([{ sessionId: "s1", id: "t1" }]);
-  expect(shellTabs(panel)).toEqual(["zsh · Code-Gremlin"]);
+  expect(shellTabs()).toEqual(["zsh · Code-Gremlin"]);
   expect(fakeViews[0]!.attachedTo).toBe(panel.getByTestId("terminal-screen"));
   await main.data("t1", "~/dev/Code-Gremlin $ ");
   expect(fakeViews[0]!.written).toBe("~/dev/Code-Gremlin $ ");
@@ -161,28 +167,28 @@ test("the tab opens at the panel's one width (320 on a first start) with one she
 test("«+» opens another shell and shows it; a click on a tab switches; × closes it", async () => {
   await mount(new FakeDaemon({ sessions: [session()] }));
   const panel = await openTerminalTab();
-  await act(async () => fireEvent.click(panel.getByRole("button", { name: "Новая оболочка" })));
+  await act(async () => fireEvent.click(strip().getByRole("button", { name: "Новая оболочка" })));
   expect(main.opened.map((o) => o.id)).toEqual(["t1", "t2"]);
-  expect(shellTabs(panel)).toHaveLength(2);
-  expect(panel.getAllByRole("tab")[1]!.getAttribute("aria-selected")).toBe("true");
+  expect(shellTabs()).toHaveLength(2);
+  expect(strip().getAllByRole("tab")[1]!.getAttribute("aria-selected")).toBe("true");
   expect(fakeViews[1]!.attachedTo).not.toBeNull();
   expect(fakeViews[0]!.attachedTo).toBeNull();
 
-  fireEvent.click(panel.getAllByRole("tab")[0]!);
+  fireEvent.click(strip().getAllByRole("tab")[0]!);
   expect(fakeViews[0]!.attachedTo).not.toBeNull();
 
-  fireEvent.click(panel.getAllByRole("button", { name: "Закрыть zsh" })[0]!);
+  fireEvent.click(strip().getAllByRole("button", { name: "Закрыть zsh" })[0]!);
   expect(main.closed).toEqual(["t1"]);
   expect(fakeViews[0]!.disposed).toBe(true);
-  expect(shellTabs(panel)).toHaveLength(1);
-  expect(panel.getAllByRole("tab")[0]!.getAttribute("aria-selected")).toBe("true");
+  expect(shellTabs()).toHaveLength(1);
+  expect(strip().getAllByRole("tab")[0]!.getAttribute("aria-selected")).toBe("true");
 });
 
 test("a shell that exits drops its tab; with none left the tab says so and does not reopen one by itself", async () => {
   await mount(new FakeDaemon({ sessions: [session()] }));
   const panel = await openTerminalTab();
   await main.exit("t1");
-  expect(shellTabs(panel)).toEqual([]);
+  expect(shellTabs()).toEqual([]);
   expect(panel.getByText("Оболочек нет. «+» откроет новую")).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "Среда" }));
   await openTerminalTab();
@@ -207,9 +213,9 @@ test("an error opening a shell is shown; «+» tries again", async () => {
   const panel = await openTerminalTab("Terminal");
   expect(panel.getByRole("alert").textContent).toBe("The shell did not open: the session's folder is missing (/w/s1)");
   expect(panel.getByText("Your shell in the session's worktree. The agent does not see it or work in it")).toBeTruthy();
-  await act(async () => fireEvent.click(panel.getByRole("button", { name: "New shell" })));
+  await act(async () => fireEvent.click(strip().getByRole("button", { name: "New shell" })));
   expect(panel.queryByRole("alert")).toBeNull();
-  expect(shellTabs(panel)).toEqual(["zsh · Code-Gremlin"]);
+  expect(shellTabs()).toEqual(["zsh · Code-Gremlin"]);
 });
 
 test("no tab outside Electron (no shells there)", async () => {
@@ -250,4 +256,93 @@ test("a paste's chunk boundary never splits a character outside the BMP; the she
   const enc = new TextEncoder();
   const bytes = pieces.flatMap((d) => [...enc.encode(d)]);
   expect(bytes).toEqual([...enc.encode(paste)]);
+});
+
+describe("POLISH-165: the shells in the panel's header", () => {
+  /** The panel's row of icons; its parent is the header row. */
+  const icons = () => screen.getByRole("tablist", { name: "Вкладки правой панели" });
+
+  test("no heading «Терминал»; the strip is in the header row, left of the icons; the icon keeps its name", async () => {
+    await mount(new FakeDaemon({ sessions: [session()] }));
+    await openTerminalTab();
+    expect(within(icons().closest("section")!).queryAllByRole("heading")).toEqual([]);
+    const shells = screen.getByRole("tablist", { name: "Оболочки" });
+    const header = icons().parentElement!;
+    // In the header row, before the icons: its wrapper (RightPanel's `lead`) is the icons' left neighbour.
+    expect(header.contains(shells)).toBe(true);
+    expect(shells.parentElement!.nextElementSibling).toBe(icons());
+    expect(screen.getByRole("tabpanel").contains(shells)).toBe(false);
+    expect(shellTabs()).toEqual(["zsh · Code-Gremlin"]);
+    // The full name on hover (a shrunk tab shows it cut).
+    expect(strip().getByRole("tab").parentElement!.getAttribute("title")).toBe("zsh · Code-Gremlin");
+    const icon = within(icons()).getByRole("tab", { name: "Терминал" });
+    expect(icon.getAttribute("aria-selected")).toBe("true");
+    // The tab's body starts with the shell's screen.
+    expect(screen.getByRole("tabpanel").firstElementChild!.contains(screen.getByTestId("terminal-screen"))).toBe(true);
+  });
+
+  test("the strip shows only while «Терминал» is open", async () => {
+    await mount(new FakeDaemon({ sessions: [session()] }));
+    expect(screen.queryByRole("tablist", { name: "Оболочки" })).toBeNull();
+    await openTerminalTab();
+    expect(screen.getByRole("tablist", { name: "Оболочки" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Среда" }));
+    expect(screen.queryByRole("tablist", { name: "Оболочки" })).toBeNull();
+    // The shells keep running: back on the tab, the same one.
+    await openTerminalTab();
+    expect(shellTabs()).toEqual(["zsh · Code-Gremlin"]);
+    expect(main.opened).toHaveLength(1);
+  });
+
+  test("the shell's screen refits when its area changes (the freed heading row, the panel's edge)", async () => {
+    const observers: { cb: () => void; targets: Element[] }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        targets: Element[] = [];
+        constructor(cb: () => void) {
+          observers.push({ cb, targets: this.targets });
+        }
+        observe(el: Element) {
+          this.targets.push(el);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    try {
+      await mount(new FakeDaemon({ sessions: [session()] }));
+      await openTerminalTab();
+      const el = screen.getByTestId("terminal-screen");
+      const watching = observers.filter((o) => o.targets.includes(el));
+      expect(watching).toHaveLength(1);
+      const before = fakeViews[0]!.fits;
+      act(() => watching[0]!.cb());
+      expect(fakeViews[0]!.fits).toBe(before + 1);
+      // The strip watches its own width too (the open tab kept in view).
+      const shells = screen.getByRole("tablist", { name: "Оболочки" });
+      expect(observers.some((o) => o.targets.includes(shells))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("the open shell is scrolled into view in a strip too narrow for all", async () => {
+    await mount(new FakeDaemon({ sessions: [session()] }));
+    await openTerminalTab();
+    for (let i = 0; i < 4; i++) await act(async () => fireEvent.click(strip().getByRole("button", { name: "Новая оболочка" })));
+    const shells = screen.getByRole("tablist", { name: "Оболочки" });
+    // jsdom has no layout: give the strip a width and each tab a place, then pick the last one.
+    Object.defineProperty(shells, "clientWidth", { configurable: true, value: 140 });
+    const tabs = strip().getAllByRole("tab");
+    tabs.forEach((t, i) => {
+      Object.defineProperty(t.parentElement!, "offsetLeft", { configurable: true, value: i * 70 });
+      Object.defineProperty(t.parentElement!, "offsetWidth", { configurable: true, value: 64 });
+    });
+    fireEvent.click(tabs[0]!);
+    await act(async () => fireEvent.click(tabs[4]!));
+    expect(shells.scrollLeft).toBe(4 * 70 + 64 - 140);
+    await act(async () => fireEvent.click(tabs[0]!));
+    expect(shells.scrollLeft).toBe(0);
+  });
 });

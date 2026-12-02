@@ -1,11 +1,13 @@
 // The «Терминал» tab of the right panel (PANEL-094, DESIGN-SPEC 8.3, screens 23): the shell tabs (`zsh · s_7f3a`,
-// «+» opens another), the open shell's screen, and the line at the bottom saying the agent does not see this
-// shell. The first shell opens by itself the first time the tab shows for a session.
+// «+» opens another; in the panel's header since POLISH-165, `TerminalTabStrip`), the open shell's screen, and the
+// line at the bottom saying the agent does not see this shell. The first shell opens by itself the first time the tab
+// shows for a session.
 import { useEffect, useRef } from "react";
-import { Plus, SquareTerminal, X } from "lucide-react";
+import { SquareTerminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { SessionMeta } from "@code-gremlin/client";
 import { Icon } from "@/ui";
+import { HeaderTabStrip } from "@/features/right-panel/HeaderTabStrip";
 import { terminalActions, terminalView, useSessionShells } from "./store";
 import s from "./Terminal.module.css";
 
@@ -51,24 +53,6 @@ export function TerminalTab({ session }: { session: SessionMeta }) {
   const error = shells.error;
   return (
     <div className={s.root} role="tabpanel">
-      <div className={s.tabs} role="tablist" aria-label={t("terminal.shells")}>
-        {shells.tabs.map((tab) => (
-          <div key={tab.id} className={tab.id === active ? `${s.tab} ${s.tabActive}` : s.tab}>
-            <button type="button" role="tab" aria-selected={tab.id === active} className={s.tabButton} onClick={() => terminalActions.select(session.id, tab.id)}>
-              <Icon icon={SquareTerminal} size={13} className={s.tabIcon} />
-              <span className={s.tabLabel}>
-                {tab.shell} · {lastPart(tab.folder)}
-              </span>
-            </button>
-            <button type="button" className={s.close} aria-label={t("terminal.close", { name: tab.shell })} onClick={() => terminalActions.close(tab.id)}>
-              <Icon icon={X} size={12} />
-            </button>
-          </div>
-        ))}
-        <button type="button" className={s.add} aria-label={t("terminal.new")} title={t("terminal.new")} disabled={shells.opening} onClick={() => void terminalActions.open(session.id)}>
-          <Icon icon={Plus} size={13} />
-        </button>
-      </div>
       <div className={s.screenWrap}>
         {active ? (
           // The shell owns its keys: ↵ and esc there never answer a permission card (xterm's input is an empty textarea).
@@ -94,5 +78,31 @@ export function TerminalTab({ session }: { session: SessionMeta }) {
       )}
       <div className={s.hint}>{t(session.worktree ? "terminal.hintWorktree" : "terminal.hintFolder")}</div>
     </div>
+  );
+}
+
+/**
+ * The session's shells and «+» (POLISH-165): in the right panel's header, left of its icons, while «Терминал» is open,
+ * as the browser's tabs (BRW-162). The tabs shrink to their least width, then the strip scrolls; the open one stays
+ * in view.
+ */
+export function TerminalTabStrip({ session }: { session: SessionMeta }) {
+  const { t } = useTranslation();
+  const shells = useSessionShells(session.id);
+  return (
+    <HeaderTabStrip
+      label={t("terminal.shells")}
+      data={{ "data-terminal-strip": "" }}
+      tabs={shells.tabs.map((tab) => {
+        const label = `${tab.shell} · ${lastPart(tab.folder)}`;
+        return { id: tab.id, label, icon: <Icon icon={SquareTerminal} size={13} />, title: label, closeLabel: t("terminal.close", { name: tab.shell }) };
+      })}
+      activeId={shells.active}
+      onSelect={(id) => terminalActions.select(session.id, id)}
+      onClose={(id) => terminalActions.close(id)}
+      addLabel={t("terminal.new")}
+      onAdd={() => void terminalActions.open(session.id)}
+      addDisabled={shells.opening}
+    />
   );
 }

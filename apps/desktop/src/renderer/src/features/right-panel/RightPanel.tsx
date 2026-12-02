@@ -1,7 +1,8 @@
 // Right panel (DESIGN-SPEC 8, 8.1). GUI-009 gives the card and the header row ([0,12,0,16], gap 4);
 // GUI-015 adds the tabs, the blocks of «Среда», collapsing and the resizable left edge. BRW-160 turns the tabs
-// into a row of icons (as the right panel of Claude Code) and names the open one in a heading over its content.
-// BRW-162: no heading over «Браузер»; its tabs go in the header, left of the icons (`lead`).
+// into a row of icons (as the right panel of Claude Code); the open tab is named by its icon's tooltip and
+// `aria-label` (POLISH-165: no heading over any tab's content). BRW-162: the browser's tabs go in the header, left of
+// the icons (`lead`); POLISH-165: the terminal's shells too.
 // Presentational: connected.tsx feeds it from the client and remembers its state.
 import { createContext, useContext, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, type LucideIcon } from "lucide-react";
@@ -15,9 +16,7 @@ const HEADER_STYLE = { padding: "0 12px 0 16px", gap: 4 } as const;
 export interface RightPanelProps {
   /** The icon tabs of the header (`PanelTab`). */
   tabs?: ReactNode;
-  /** The open tab's name, the heading at the top of the content (BRW-160). */
-  title?: string;
-  /** Left of the icons in the header (BRW-162: the browser's tabs): it shrinks and scrolls, the icons stay put. */
+  /** Left of the icons in the header (the browser's tabs, BRW-162; the shells, POLISH-165): it shrinks and scrolls, the icons stay put. */
   lead?: ReactNode;
   children?: ReactNode;
   /** No connection to the daemon (9.3): the panel at 0.45 opacity, as on screen 16. */
@@ -26,7 +25,7 @@ export interface RightPanelProps {
   resize?: PanelResizeProps;
 }
 
-export function RightPanel({ tabs, title, lead, children, offline, resize }: RightPanelProps) {
+export function RightPanel({ tabs, lead, children, offline, resize }: RightPanelProps) {
   const { t } = useTranslation();
   // The tab under the pointer: the row shows one tooltip, the hovered tab's over the focused one's.
   const [hovered, setHovered] = useState<string | null>(null);
@@ -47,7 +46,6 @@ export function RightPanel({ tabs, title, lead, children, offline, resize }: Rig
         }
         headerStyle={HEADER_STYLE}
       >
-        {title && <h2 className={s.title}>{title}</h2>}
         {children}
       </Card>
       {resize && <PanelResizeHandle {...resize} />}

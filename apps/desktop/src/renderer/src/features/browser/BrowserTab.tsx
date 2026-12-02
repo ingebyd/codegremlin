@@ -5,12 +5,13 @@
 // only reports where the area is, every frame it moves or resizes (the panel's edge, the window, fullscreen), and
 // hides it when the tab goes away or a dialog opens over the window. Under the page, the area shows what to do when
 // there is nothing to show (an empty tab, a failed load).
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject, type WheelEvent } from "react";
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, Plus, RotateCw, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { BrowserBounds, BrowserTabState } from "../../../../shared/api";
 import { Icon, IconButton } from "@/ui";
 import { useOverlayOpen } from "@/ui/overlays";
+import { HeaderTabStrip } from "@/features/right-panel/HeaderTabStrip";
 import { webUrl } from "../../../../shared/webUrl";
 import { displayAddress, resolveAddress, tabName } from "./address";
 import { startBrowser, useBrowserStore } from "./store";
@@ -59,54 +60,32 @@ export function BrowserTab({ searxngUrl }: BrowserTabProps) {
 
 /**
  * The browser's tabs and «+» (BRW-162): in the right panel's header, left of its icons, while «Браузер» is open. The
- * tabs shrink to their least width, then the strip scrolls sideways (the wheel too); the open tab is kept in view.
+ * tabs shrink to their least width, then the strip scrolls sideways (the wheel too); the open tab is kept in view
+ * (`HeaderTabStrip`, shared with the terminal's shells since POLISH-165).
  */
 export function BrowserTabStrip() {
   const { t } = useTranslation();
   const api = window.agent?.browser;
   useEffect(() => startBrowser(), []);
   const { tabs, activeId } = useBrowserStore((x) => x.state);
-  const strip = useRef<HTMLDivElement>(null);
-  // The open tab in view: when it changes, a tab comes or goes, or the strip narrows (the panel's edge). Only the
-  // strip scrolls (scrollIntoView would move the card's clipped ancestors too).
-  useEffect(() => {
-    const box = strip.current;
-    if (!box) return;
-    const reveal = () => {
-      const tab = box.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.parentElement;
-      if (!tab) return;
-      const left = tab.offsetLeft - box.offsetLeft;
-      if (left < box.scrollLeft) box.scrollLeft = left;
-      else if (left + tab.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = left + tab.offsetWidth - box.clientWidth;
-    };
-    reveal();
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
-    ro?.observe(box);
-    return () => ro?.disconnect();
-  }, [activeId, tabs.length]);
-  const onWheel = (e: WheelEvent<HTMLDivElement>) => {
-    const el = e.currentTarget;
-    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || el.scrollWidth <= el.clientWidth) return;
-    el.scrollLeft += e.deltaY;
-  };
   const name = (tab: BrowserTabState) => tab.title || (tab.url ? tabName(tab.url) : t("browser.untitled"));
   return (
-    <div ref={strip} className={s.tabs} role="tablist" aria-label={t("browser.tabs")} data-browser-strip="" onWheel={onWheel}>
-      {tabs.map((tab) => (
-        <div key={tab.id} className={tab.id === activeId ? `${s.tab} ${s.tabActive}` : s.tab} title={tab.url || undefined}>
-          <button type="button" role="tab" aria-selected={tab.id === activeId} className={s.tabButton} onClick={() => api?.selectTab(tab.id)}>
-            {tab.favicon ? <img className={s.favicon} src={tab.favicon} alt="" width={13} height={13} /> : <Icon icon={Globe} size={13} className={s.tabIcon} />}
-            <span className={s.tabLabel}>{name(tab)}</span>
-          </button>
-          <button type="button" className={s.close} aria-label={t("browser.close", { name: name(tab) })} onClick={() => api?.closeTab(tab.id)}>
-            <Icon icon={X} size={12} />
-          </button>
-        </div>
-      ))}
-      <button type="button" className={s.add} aria-label={t("browser.newTab")} title={t("browser.newTab")} onClick={() => api?.newTab()}>
-        <Icon icon={Plus} size={13} />
-      </button>
-    </div>
+    <HeaderTabStrip
+      label={t("browser.tabs")}
+      data={{ "data-browser-strip": "" }}
+      tabs={tabs.map((tab) => ({
+        id: tab.id,
+        label: name(tab),
+        icon: tab.favicon ? <img src={tab.favicon} alt="" width={13} height={13} /> : <Icon icon={Globe} size={13} />,
+        title: tab.url || undefined,
+        closeLabel: t("browser.close", { name: name(tab) }),
+      }))}
+      activeId={activeId}
+      onSelect={(id) => api?.selectTab(id)}
+      onClose={(id) => api?.closeTab(id)}
+      addLabel={t("browser.newTab")}
+      onAdd={() => api?.newTab()}
+    />
   );
 }
 

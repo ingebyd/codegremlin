@@ -82,18 +82,6 @@
   z-index: 3;
 }
 
-/* The open tab's name (BRW-160): 13 / 500 text-1 at the top of the content, as «Среда» on Claude Code's panel. */
-.title {
-  flex: none;
-  margin: 0;
-  padding: 14px 16px 0;
-  color: var(--text-1);
-  font-family: var(--font);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-}
-
 /*
  * «Body»: padding 16, gap 20 between the blocks. The bar's gutter (POLISH-089) is kept at all times and
  * comes out of the right padding, so the rows keep their width when a section opens and it overflows.
