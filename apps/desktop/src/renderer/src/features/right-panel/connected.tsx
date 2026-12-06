@@ -4,11 +4,12 @@
 // without it (an older daemon). «Инструменты» (PANEL-091): calls by tool from the open transcript.
 // «Изменения» (PANEL-093): a block and a tab of their own. «Терминал» (PANEL-094): the user's shells in the
 // session's folder. «Главы» (PANEL-092): the session's chapters, from the first one on (an older daemon has none);
-// a click scrolls the transcript to the chapter's start.
+// a click scrolls the transcript to the chapter's start. «Группы инструментов» (TOOL-173): the tool groups on in the
+// session with their cost in tokens, hidden without any.
 import { useEffect, useMemo, useState } from "react";
-import { Cable, Cpu, Diff, FileCode2, Folder, FolderGit2, GitBranch, Globe, Laptop, List, Split, Terminal } from "lucide-react";
+import { Cable, Cpu, Diff, FileCode2, Folder, FolderGit2, GitBranch, Globe, Laptop, List, Split, Terminal, Workflow } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { supportsConnectors } from "@code-gremlin/client";
+import { supportsCanvas, supportsConnectors, type SessionMeta } from "@code-gremlin/client";
 import { useConnection, useDaemonClient, useDaemonState, useSession } from "@code-gremlin/client/react";
 import { reconnectCount } from "@/features/settings/connectors/phase";
 import { useConnectorLogins } from "@/features/settings/connectors/starts";
@@ -19,6 +20,8 @@ import { useModelCatalog } from "@/features/composer/catalog";
 import { projectKey, splitPath, tildify } from "@/features/sidebar/tree";
 import { ContextBlock } from "./ContextBlock";
 import { ToolsBlock } from "./ToolsBlock";
+import { ToolGroupsBlock } from "./ToolGroupsBlock";
+import { sessionToolGroups } from "@/features/tool-groups/groups";
 import { ChaptersBlock } from "@/features/chapters/ChaptersBlock";
 import { requestChapterJump, setActiveChapter, useActiveChapter } from "@/features/chapters/jump";
 import { countToolCalls } from "./toolCounts";
@@ -30,6 +33,7 @@ import { ChangesBlock, ChangesSummary, ChangesTab, useChangesAvailable, useChang
 import { changesActions, useChangesEntry } from "@/features/changes/store";
 import { TerminalTab, TerminalTabStrip } from "@/features/terminal/TerminalTab";
 import { HtmlPreviewTab } from "@/features/html-preview/HtmlPreviewTab";
+import { CanvasTab } from "@/features/canvas/CanvasTab";
 import { BrowserTab, BrowserTabStrip } from "@/features/browser/BrowserTab";
 import { browserAvailable } from "@/features/browser/store";
 import { PANEL_WIDTH, panelActions, panelMaxWidth, panelWidth, usePanelStore, type PanelTabId } from "./panelStore";
@@ -61,15 +65,24 @@ function usePanelTab(): PanelTabId {
   const picked = usePanelStore((x) => x.tab);
   const changes = useChangesAvailable(session);
   const preview = usePreviewTarget(session?.id ?? null);
+  const canvas = useCanvasAvailable(session);
   // An HTML file of this session (DES-144), in any session: a chip and a chat too.
   if (picked === "preview" && preview) return "preview";
   // The browser (BRW-154): one per window, so in any session, the new session screen too.
   if (picked === "browser" && browserAvailable()) return "browser";
+  // The canvas (CNV-169): of any session, a chip and a chat too.
+  if (picked === "canvas" && canvas) return "canvas";
   if (session?.parentId) return "chip";
   // A chat (POLISH-113): «Среда» alone.
   if (isChatSession(session)) return "env";
   if (picked === "terminal" && session && terminalAvailable()) return "terminal";
   return picked === "changes" && changes ? "changes" : "env";
+}
+
+/** Whether «Холст» (CNV-169) is there: an open session and a daemon that keeps canvases. */
+function useCanvasAvailable(session: SessionMeta | undefined | null): boolean {
+  const supported = useDaemonState((st) => supportsCanvas(st.protocol));
+  return !!session && supported;
 }
 
 /** The file of «Просмотр» (DES-144) when it belongs to the open session, else null. */
@@ -84,6 +97,7 @@ const TABS = {
   terminal: { icon: Terminal, name: "terminal.tab" },
   preview: { icon: FileCode2, name: "htmlPreview.tab" },
   browser: { icon: Globe, name: "browser.tab" },
+  canvas: { icon: Workflow, name: "canvas.tab" },
   chip: { icon: Split, name: "chipTab.tab" },
 } as const satisfies Record<PanelTabId, { icon: unknown; name: string }>;
 
@@ -96,6 +110,7 @@ function usePanelTabIds(): PanelTabId[] {
   const session = useSession(useOpenSessionId());
   const hasChanges = useChangesAvailable(session);
   const preview = usePreviewTarget(session?.id ?? null);
+  const canvas = useCanvasAvailable(session);
   const newChat = useSidebarStore((x) => x.mode === "chat");
   const chat = session ? isChatSession(session) : newChat;
   const ids: PanelTabId[] = [];
@@ -106,6 +121,7 @@ function usePanelTabIds(): PanelTabId[] {
     if (session && !chat && terminalAvailable()) ids.push("terminal");
   }
   if (preview) ids.push("preview");
+  if (canvas) ids.push("canvas");
   if (browserAvailable()) ids.push("browser");
   return ids;
 }
@@ -168,6 +184,7 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
   const contextCollapsed = usePanelStore((x) => x.collapsed.includes("context"));
   const toolsCollapsed = usePanelStore((x) => x.collapsed.includes("tools"));
   const chaptersCollapsed = usePanelStore((x) => x.collapsed.includes("chapters"));
+  const toolGroupsCollapsed = usePanelStore((x) => x.collapsed.includes("toolGroups"));
   // The chapter the reader is in (POLISH-127): the transcript reports it as it scrolls, a click sets it.
   const activeChapter = useActiveChapter((x) => (x.active && x.active.sessionId === openId ? x.active.n : undefined));
   // The open session's tool calls only (another transcript, still loading the switch, never counts here). Selected
@@ -200,6 +217,7 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
   const chat = session ? isChatSession(session) : newChat;
 
   const preview = usePreviewTarget(session?.id ?? null);
+  const toolGroups = useMemo(() => sessionToolGroups(session?.toolGroups, session?.context), [session?.toolGroups, session?.context]);
   const resize = { width, min: PANEL_WIDTH.min, max, onResize: (w: number, done: boolean) => panelActions.setWidth(w, done) };
   // The browser's tabs (BRW-162), the shells (POLISH-165) or the changes' summary (POLISH-167) in the header (alone
   // there since POLISH-168), while their tab is open. The summary keyed by session: a confirmation open for one never lands on another.
@@ -218,6 +236,8 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
       >
         {tab === "preview" && preview ? (
           <HtmlPreviewTab target={preview} />
+        ) : tab === "canvas" ? (
+          <CanvasTab key={session.id} sessionId={session.id} />
         ) : tab === "browser" ? (
           <ConnectedBrowserTab />
         ) : (
@@ -239,6 +259,8 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
     >
       {tab === "preview" && preview ? (
         <HtmlPreviewTab target={preview} />
+      ) : tab === "canvas" && session ? (
+        <CanvasTab key={session.id} sessionId={session.id} />
       ) : tab === "browser" ? (
         <ConnectedBrowserTab />
       ) : tab === "terminal" && session ? (
@@ -292,6 +314,9 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
             canCompact={canCompact(session, connected, compactionSupported)}
             onCompact={() => void compactSession(client, session.id)}
           />
+        )}
+        {toolGroups.length > 0 && (
+          <ToolGroupsBlock groups={toolGroups} collapsed={toolGroupsCollapsed} onToggle={() => panelActions.toggleBlock("toolGroups")} />
         )}
         {/* No block before the session's first call. */}
         {toolCounts && toolCounts.total > 0 && (

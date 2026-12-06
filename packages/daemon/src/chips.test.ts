@@ -92,7 +92,7 @@ function setup(opts: Partial<SessionManagerOptions> = {}) {
   const llms = routedLlm();
   const manager = new SessionManager({
     streamFn: llms.streamFn,
-    modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+    modelFactory: (id) => localModel(id, 8192, "http://llm.test/v1"),
     worktreesDir: worktrees,
     systemPrompt: systemPromptBuilder(),
     maxConcurrent: 10,
@@ -176,11 +176,11 @@ describe("start_task", () => {
     // One level of nesting: the chip's LLM sees no chip tools, and its prompt says it is a task.
     await chip("Add b.txt").waitForCall(1);
     const chipCall = chip("Add b.txt").calls[0]!;
-    expect(chipCall.tools?.map((t) => t.name)).toEqual(["ask_parent", "notify_parent", "update_plan", "turn_summary", "design_list", "design_read", "design_show", "dev_server"]);
+    expect(chipCall.tools?.map((t) => t.name)).toEqual(["ask_parent", "notify_parent", "update_plan", "turn_summary", "design_list", "design_read", "design_edit", "design_insert", "design_remove", "design_show", "dev_server"]);
     expect(chipCall.systemPrompt).toContain("You are a task started by another session");
     expect(chipCall.systemPrompt).not.toContain("start_task");
     const parentCall = parent.calls[0]!;
-    expect(parentCall.tools?.map((t) => t.name)).toEqual(["start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "design_list", "design_read", "design_show", "dev_server"]);
+    expect(parentCall.tools?.map((t) => t.name)).toEqual(["start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "design_list", "design_read", "design_edit", "design_insert", "design_remove", "design_show", "dev_server"]);
     expect(parentCall.systemPrompt).toContain("`start_task` starts a task");
     await expect(manager.startTask(c!.id, { title: "x", brief: "y" })).rejects.toThrow(/cannot start tasks/);
 
@@ -418,7 +418,7 @@ describe("message_task and list_tasks", () => {
 async function startDaemon(llms: ReturnType<typeof routedLlm>, store: SessionStore<SessionRecord>) {
   const manager = new SessionManager({
     streamFn: llms.streamFn,
-    modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+    modelFactory: (id) => localModel(id, 8192, "http://llm.test/v1"),
     worktreesDir: worktrees,
     systemPrompt: systemPromptBuilder(),
     maxConcurrent: 10,
@@ -428,7 +428,7 @@ async function startDaemon(llms: ReturnType<typeof routedLlm>, store: SessionSto
   const server = startServer({
     manager,
     port: 0,
-    probeModels: async () => ({ online: true, models: [{ id: "m", contextWindow: 4096 }] }),
+    probeModels: async () => ({ online: true, models: [{ id: "m", contextWindow: 8192 }] }),
     llmUrl: "http://llm.test/v1",
     token: TEST_TOKEN,
   });
@@ -1062,7 +1062,7 @@ describe("CHIP-030: set-wide unmerged commits, stop reasons, report of a deleted
     }
     expect(saved.find((x) => x.id === a.id)!.status).toBe("running");
     expect(saved.find((x) => x.id === b.id)!.stop).toMatchObject({ reason: "user" });
-    const second = new SessionManager({ store, worktreesDir: worktrees, modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1") });
+    const second = new SessionManager({ store, worktreesDir: worktrees, modelFactory: (id) => localModel(id, 8192, "http://llm.test/v1") });
     managers.push(second);
     const before = Date.now();
     await second.restore();
@@ -1270,7 +1270,7 @@ describe("CHIP-030 review fixes", () => {
     await statusIs(manager, a.id, "running");
     for (let i = 0; i < 200 && (await store.load()).find((x) => x.id === a.id)?.status !== "running"; i++) await Bun.sleep(5);
     const restart = () => {
-      const m = new SessionManager({ store, worktreesDir: worktrees, modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1") });
+      const m = new SessionManager({ store, worktreesDir: worktrees, modelFactory: (id) => localModel(id, 8192, "http://llm.test/v1") });
       managers.push(m);
       return m;
     };
@@ -1342,7 +1342,7 @@ describe("CHIP-030 review fixes, round 2", () => {
     const store = new SessionStore<SessionRecord>(join(root, "home", "sessions"));
     const llms = routedLlm();
     llms.parent.reply({ hang: true });
-    const manager = new SessionManager({ streamFn: llms.streamFn, modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"), worktreesDir: worktrees, store, maxConcurrent: 1 });
+    const manager = new SessionManager({ streamFn: llms.streamFn, modelFactory: (id) => localModel(id, 8192, "http://llm.test/v1"), worktreesDir: worktrees, store, maxConcurrent: 1 });
     managers.push(manager);
     const a = await manager.create({ cwd: repo, prompt: "first", model: "m" });
     await statusIs(manager, a.id, "running");
@@ -1355,7 +1355,7 @@ describe("CHIP-030 review fixes, round 2", () => {
     expect(saved.stop!.reason).toBe("restart");
     expect(saved.stop!.at).toBeGreaterThanOrEqual(before);
     expect(saved.messages.map((m) => m.role)).toEqual(["user"]);
-    const again = new SessionManager({ store, worktreesDir: worktrees, modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1") });
+    const again = new SessionManager({ store, worktreesDir: worktrees, modelFactory: (id) => localModel(id, 8192, "http://llm.test/v1") });
     managers.push(again);
     await Bun.sleep(5);
     await again.restore();
@@ -1371,7 +1371,7 @@ describe("TALK-120: source of messages between sessions", () => {
     llms.parent.reply({ toolCalls: [start("Docs", "write the docs")] }, { text: ["Started."] }, { text: ["Seen."] });
     const m1 = new SessionManager({
       streamFn: llms.streamFn,
-      modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+      modelFactory: (id) => localModel(id, 8192, "http://llm.test/v1"),
       worktreesDir: worktrees,
       systemPrompt: systemPromptBuilder(),
       maxConcurrent: 10,
@@ -1410,7 +1410,7 @@ describe("TALK-120: source of messages between sessions", () => {
 
     const m2 = new SessionManager({
       streamFn: llms.streamFn,
-      modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+      modelFactory: (id) => localModel(id, 8192, "http://llm.test/v1"),
       worktreesDir: worktrees,
       systemPrompt: systemPromptBuilder(),
       maxConcurrent: 10,

@@ -167,6 +167,60 @@ describe("lazy session branch (CHIP-112)", () => {
     expect(await readFile(join(meta.cwd, "a.txt"), "utf8")).toBe("edited\n");
   });
 
+  test("a point edit of a drawing (CNV-170) makes the branch before it runs, like write and edit", async () => {
+    const { llm, manager, create } = setup();
+    // The file is not there: the tool fails and changes nothing, yet the branch was made before it ran.
+    llm.reply({ toolCalls: [{ name: "design_remove", args: { file: "page.html", selector: "p" } }] }, { text: ["done"] });
+    const meta = await create({ title: "Drawing edit" });
+    const done = await settle(manager, meta.id);
+    expect(done.branch).toBe("agent/drawing-edit");
+    expect(await currentBranch(meta.cwd)).toBe("agent/drawing-edit");
+  });
+
+  test("a canvas change (CNV-171) makes the branch before it writes; a canvas read does not", async () => {
+    const { llm, manager, create } = setup({ canvasTools: true });
+    llm.reply({ toolCalls: [{ name: "canvas_read", args: {} }] }, { text: ["nothing there"] });
+    const looked = await settle(manager, (await create({ title: "Canvas look" })).id);
+    expect(looked.branch ?? null).toBeNull();
+    llm.reply({ toolCalls: [{ name: "canvas_add_node", args: { kind: "box", label: "API" } }] }, { text: ["done"] });
+    const meta = await create({ title: "Canvas edit" });
+    const done = await settle(manager, meta.id);
+    expect(done.branch).toBe("agent/canvas-edit");
+    expect(await currentBranch(meta.cwd)).toBe("agent/canvas-edit");
+    expect(await readFile(join(meta.cwd, "canvas.canvas.json"), "utf8")).toContain('"label": "API"');
+  });
+
+  test("a canvas edit from «Холст» (canvas.update) makes the branch before it writes; a refused one does not (REL-193)", async () => {
+    const { manager, create } = setup();
+    const meta = await settle(manager, (await create({ title: "Canvas by hand" })).id);
+    expect(meta.branch).toBeNull();
+    const box = { id: "a", kind: "block", shape: "box", x: 0, y: 0, w: 200, h: 80, label: "API" };
+    // An edit that fails before the write: no branch.
+    await expect(manager.canvases.update(meta.id, "flow.canvas.json", [{ op: "nope" }], { create: true })).rejects.toThrow();
+    expect(manager.get(meta.id)?.branch).toBeNull();
+    expect(await currentBranch(meta.cwd)).toBeNull();
+    await manager.canvases.update(meta.id, "flow.canvas.json", [{ op: "add", node: box }], { create: true });
+    expect(manager.get(meta.id)?.branch).toBe("agent/canvas-by-hand");
+    expect(await currentBranch(meta.cwd)).toBe("agent/canvas-by-hand");
+    expect(await readFile(join(meta.cwd, "flow.canvas.json"), "utf8")).toContain('"label": "API"');
+  });
+
+  test("a canvas edit from «Холст» applies to the canvas as the branch's checkout left it (REL-193, codex round 1)", async () => {
+    const { manager, create } = setup();
+    const meta = await settle(manager, (await create({ title: "Canvas race" })).id);
+    // A post-checkout hook changes the canvas while the branch is made.
+    const theirs = { version: 1, nodes: [{ id: "b", kind: "block", shape: "box", x: 400, y: 0, w: 200, h: 80, label: "Hook" }], edges: [] };
+    await writeFile(join(root, "theirs.json"), JSON.stringify(theirs));
+    await writeFile(join(repo, ".git", "hooks", "post-checkout"), `#!/bin/sh\ncp ${join(root, "theirs.json")} "$PWD/flow.canvas.json"\n`, { mode: 0o755 });
+    const box = { id: "a", kind: "block", shape: "box", x: 0, y: 0, w: 200, h: 80, label: "Mine" };
+    const r = await manager.canvases.update(meta.id, "flow.canvas.json", [{ op: "add", node: box }], { create: true });
+    expect(manager.get(meta.id)?.branch).toBe("agent/canvas-race");
+    expect(r.doc.nodes.map((n) => n.id).sort()).toEqual(["a", "b"]);
+    const text = await readFile(join(meta.cwd, "flow.canvas.json"), "utf8");
+    expect(text).toContain('"label": "Hook"');
+    expect(text).toContain('"label": "Mine"');
+  });
+
   test("a file changed another way (bash) makes the branch at the end of the turn", async () => {
     const { llm, manager, create } = setup();
     llm.reply({ toolCalls: [{ name: "shell", args: { path: "s.txt", content: "s\n" } }] }, { text: ["done"] });

@@ -11,7 +11,7 @@ export const DEFAULT_CLOUD_RUNS = 8;
 
 export type ConnectionKind = "local" | "cloud";
 
-export const CONNECTION_TYPES: readonly ConnectionType[] = ["llama.app", "lmstudio", "openai-compatible", "anthropic", "openai"];
+export const CONNECTION_TYPES: readonly ConnectionType[] = ["llama.app", "lmstudio", "omlx", "openai-compatible", "anthropic", "openai"];
 
 /** Where the cloud providers answer when the connection sets no URL (pi-ai's catalog has the same). */
 export const CLOUD_URLS: Record<"anthropic" | "openai", string> = {
@@ -109,6 +109,8 @@ export function connectionLimit(c: ConnectionConfig | undefined, fallback?: numb
 /** The name clients show for a connection. */
 export function connectionName(id: string, c: ConnectionConfig | undefined): string {
   if (c?.name) return c.name;
+  // oMLX is named, not addressed (CONN-169): its URL is a port number shared by many programs.
+  if (c && typeOf(c) === "omlx") return "oMLX";
   const url = c ? urlOf(c) : "";
   if (url) {
     try {

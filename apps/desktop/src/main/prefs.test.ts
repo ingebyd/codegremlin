@@ -96,6 +96,21 @@ test("right panel state: open, widths per tab, collapsed blocks; junk dropped", 
   expect(PrefsFile.in(dir).load()).toEqual({ lastSessionId: "s1", rightPanel: { open: true, widths: { env: 360 }, collapsed: [] } });
 });
 
+test("draft pictures (POLISH-176): well-formed ones kept per draft, at most four, junk dropped", () => {
+  const ok = { name: "a.png", mimeType: "image/png", data: "iVBORw0KGgo=" };
+  expect(
+    sanitizePrefs({
+      drafts: {
+        images: {
+          newSession: [ok, { ...ok, mimeType: "image/svg+xml" }, { ...ok, data: "not base64!" }, { ...ok, data: "AAA" }, { ...ok, name: 4 }],
+          sessions: { s1: [ok, ok, ok, ok, ok], s2: [], s3: "x" },
+        },
+      },
+    }),
+  ).toEqual({ drafts: { images: { newSession: [ok], sessions: { s1: [ok, ok, ok, ok] } } } });
+  expect(sanitizePrefs({ drafts: { images: { sessions: { s1: [{ ...ok, mimeType: "text/plain" }] } } } })).toEqual({ drafts: {} });
+});
+
 test("composer drafts (GUI-019): kept per session and for the new session, junk dropped, read back", async () => {
   expect(
     sanitizePrefs({ drafts: { newSession: "новая", sessions: { s1: "текст\nещё", s2: "", s3: 4, ["x".repeat(129)]: "long id" } } }),
@@ -157,4 +172,35 @@ test("«Проверять автоматически» (REL-129): on by default
   expect(PrefsFile.in(dir).load().autoUpdate).toBe(false);
   file.save({ autoUpdate: true });
   expect(PrefsFile.in(dir).load().autoUpdate).toBeUndefined();
+});
+
+test("draft pictures (POLISH-176) live in their own file, written only when they change; an older state's move there", async () => {
+  dir = await mkdtemp(join(tmpdir(), "prefs-"));
+  const pic = { name: "a.png", mimeType: "image/png", data: "iVBORw0KGgo=" };
+  const images = { sessions: { s1: [pic] } };
+  const main = join(dir, "ui-state.json");
+  const side = join(dir, "ui-state-draft-images.json");
+  const f = PrefsFile.in(dir);
+  f.save({ drafts: { sessions: { s1: "hi" } }, draftImages: images });
+  expect(JSON.parse(await readFile(main, "utf8"))).toEqual({ drafts: { sessions: { s1: "hi" } } });
+  expect(JSON.parse(await readFile(side, "utf8"))).toEqual(images);
+  // A text change does not write the pictures again, and keeps them.
+  await writeFile(side, JSON.stringify({ sessions: { s1: [{ ...pic, name: "marker.png" }] } }));
+  f.save({ drafts: { sessions: { s1: "hi there" } } });
+  expect(JSON.parse(await readFile(side, "utf8")).sessions.s1[0].name).toBe("marker.png");
+  expect(f.load().drafts).toEqual({ sessions: { s1: "hi there" }, images });
+  expect(PrefsFile.in(dir).load().drafts).toEqual({ sessions: { s1: "hi there" }, images: { sessions: { s1: [{ ...pic, name: "marker.png" }] } } });
+  f.save({ draftImages: null });
+  expect(existsSync(side)).toBe(false);
+  expect(f.load().drafts).toEqual({ sessions: { s1: "hi there" } });
+
+  // An older ui-state.json with the pictures in it: they load, and move to their own file at the next save.
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  await writeFile(main, JSON.stringify({ drafts: { sessions: { s1: "x" }, images } }));
+  const old = PrefsFile.in(dir);
+  expect(old.load().drafts).toEqual({ sessions: { s1: "x" }, images });
+  old.save({ theme: "dark" });
+  expect(JSON.parse(await readFile(main, "utf8")).drafts).toEqual({ sessions: { s1: "x" } });
+  expect(JSON.parse(await readFile(side, "utf8"))).toEqual(images);
 });

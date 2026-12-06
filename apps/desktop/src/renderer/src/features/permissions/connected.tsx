@@ -91,6 +91,8 @@ export function usePermissionKeys(request: Pick<PermissionRequest, "dangerous"> 
       // A box with keys of its own (the reply to selected text, POLISH-079): its ↵ and esc are its. While the
       // bar over selected text is up the user works with the selection, wherever the focus is: no keys either.
       if (target?.closest("[data-own-keys]") || document.querySelector("[data-selection-menu]")) return;
+      // An open tooltip that Esc closes (the web shield, POLISH-184) takes Esc first.
+      if (e.key === "Escape" && document.querySelector("[data-escape-first]")) return;
       // A focused button or menu gets its own Enter; Esc of a menu or dialog closes it.
       if (target?.closest("button, a, [role=button], [role=menu], [role=dialog], [role=listbox]") && !(target instanceof HTMLTextAreaElement)) return;
       if (e.key === "Enter" && r.dangerous) return;

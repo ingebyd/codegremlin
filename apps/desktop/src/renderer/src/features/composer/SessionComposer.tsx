@@ -1,9 +1,10 @@
 // Composer of an open session or chip (screen 1): text and send / stop in the box, permission mode (a
 // menu since CONN-038) and model of the session (a menu since POLISH-085) in the row under it (GUI-031), ⌘↵ into the queue and the
-// queue bar, and the preview comments waiting to go with the next message (DES-149). Goes into ChatCard's `composer`.
+// queue bar, the preview comments waiting to go with the next message (DES-149), and the draft's pictures (POLISH-176:
+// ⌘V, a drop onto the box, «+»). Goes into ChatCard's `composer`.
 import { useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
-import type { SessionStatus } from "@code-gremlin/client";
+import { MAX_PROMPT_IMAGES, type SessionStatus } from "@code-gremlin/client";
 import { useConnection, useDaemonClient, useSession } from "@code-gremlin/client/react";
 import { RunErrorLine } from "@/features/chat-header/RunErrorLine";
 import { ModelChangeErrorLine, useSessionModel } from "@/features/model-change/SessionModel";
@@ -16,23 +17,24 @@ import { sessionDraftOf, setSessionDraft, useSessionDraft, useSessionDrafts } fr
 import { enterAction } from "./keys";
 import { ComposerBar, ComposerColumn, ComposerWrap } from "./layout";
 import { ModelLoadLine } from "./ModelLoadLine";
-import { WebTaintLine } from "@/features/web/WebTaintLine";
+import { WebTaintMark } from "@/features/web/WebTaintMark";
+import { RoleErrorLine, useRoleChange, useSessionRole } from "@/features/roles/SessionRole";
 import { useQueue, useQueueStore } from "./queue";
 import { CommentQueue } from "@/features/html-preview/comments/CommentQueue";
 import { composeMessage, useCommentsStore, useSessionComments } from "@/features/html-preview/comments/model";
 import s from "./Composer.module.css";
 import { sendPrompt } from "./send";
+import { addAttachments, attachmentsOf, preparingOf, promptImages, setAttachments, useAttachmentsStore } from "./attachments";
+import { AttachmentStrip, useImageAttach, useImagesSupported, useModelSeesImages } from "./ImageAttach";
 
 /** Statuses in which the agent works on the session: the send button is «stop». */
 const BUSY: readonly SessionStatus[] = ["queued", "running", "waiting"];
 
 export interface SessionComposerProps {
   sessionId: string;
-  /** «+» for attachments (M4). */
-  showAttach?: boolean;
 }
 
-export function SessionComposer({ sessionId, showAttach = false }: SessionComposerProps) {
+export function SessionComposer({ sessionId }: SessionComposerProps) {
   const { t } = useTranslation();
   const client = useDaemonClient();
   const session = useSession(sessionId);
@@ -45,27 +47,43 @@ export function SessionComposer({ sessionId, showAttach = false }: SessionCompos
 
   const busy = session ? BUSY.includes(session.status) : false;
   // A model change on its way (POLISH-085): sent after the daemon answered it.
-  const changing = useModelChange((x) => x.changing.has(sessionId));
+  // So does a role change (ROLE-187): a turn must not run in the old role after the change was refused.
+  const modelChanging = useModelChange((x) => x.changing.has(sessionId));
+  const roleChanging = useRoleChange((x) => x.changing.has(sessionId));
+  const changing = modelChanging || roleChanging;
   // Preview comments queued over the box (DES-149): they go with the next message, typed text first.
   const commentFiles = useSessionComments(sessionId);
-  const hasContent = text.trim() !== "" || commentFiles.length > 0;
-  const sendState: SendState = !connected || !session ? "disabled" : busy ? "running" : changing ? "disabled" : hasContent ? "ready" : "empty";
+  // Pictures (POLISH-176): «+» once the daemon takes them; the mark when the session's model does not see them.
+  const imagesOk = useImagesSupported();
+  const attach = useImageAttach(sessionId, imagesOk);
+  const sees = useModelSeesImages(session ? (session.pendingModel ?? session.model) : null);
+  const hasContent = text.trim() !== "" || commentFiles.length > 0 || attach.attachments.length > 0;
+  // A picture still being prepared (POLISH-176) goes with the message: send waits for it.
+  const sendState: SendState = !connected || !session ? "disabled" : busy ? "running" : changing || attach.preparing ? "disabled" : hasContent ? "ready" : "empty";
 
-  /** The message of the box: the text and the queued comments; the comments it carries leave the queue with it. */
-  const outgoing = () => ({ message: composeMessage(text, commentFiles), ids: commentFiles.flatMap((f) => f.comments.map((c) => c.id)) });
+  /**
+   * The message of the box: the text, the queued comments and the pictures; the comments it carries leave the queue
+   * with it, the pictures leave the draft.
+   */
+  const outgoing = () => ({
+    message: composeMessage(text, commentFiles),
+    ids: commentFiles.flatMap((f) => f.comments.map((c) => c.id)),
+    images: promptImages(attach.attachments),
+  });
   const sent = (ids: readonly string[]) => {
     setText("");
+    setAttachments(sessionId, []);
     if (ids.length > 0) useCommentsStore.getState().removeIds(sessionId, ids);
   };
   const send = () => {
-    if (!connected || !session || !hasContent || changing) return;
+    if (!connected || !session || !hasContent || changing || attach.preparing) return;
     const out = outgoing();
-    if (sendPrompt(client, sessionId, out.message)) sent(out.ids);
+    if (sendPrompt(client, sessionId, out.message, out.images)) sent(out.ids);
   };
   const enqueue = () => {
-    if (!hasContent) return;
+    if (!hasContent || attach.preparing) return;
     const out = outgoing();
-    useQueueStore.getState().add(sessionId, out.message);
+    useQueueStore.getState().add(sessionId, out.message, out.images);
     sent(out.ids);
   };
 
@@ -81,13 +99,26 @@ export function SessionComposer({ sessionId, showAttach = false }: SessionCompos
   const first = queue[0];
   const sendNow = () => {
     const msg = useQueueStore.getState().queues[sessionId]?.[0];
-    if (connected && !changing && msg && sendPrompt(client, sessionId, msg.text)) useQueueStore.getState().shift(sessionId);
+    if (connected && !changing && msg && sendPrompt(client, sessionId, msg.text, msg.images)) useQueueStore.getState().shift(sessionId);
   };
   const edit = () => {
+    const queued = useQueueStore.getState().queues[sessionId]?.[0];
+    if (!queued) return;
+    // Its pictures and the draft's must fit together (POLISH-176): else it stays queued and the draft says why.
+    if ((queued.images?.length ?? 0) + attachmentsOf(useAttachmentsStore.getState(), sessionId).length + preparingOf(sessionId) > MAX_PROMPT_IMAGES) {
+      attach.report("count");
+      return;
+    }
     const msg = useQueueStore.getState().shift(sessionId);
     if (!msg) return;
     const cur = sessionDraftOf(useSessionDrafts.getState().drafts, sessionId);
     setText(cur.trim() ? `${msg.text}\n${cur}` : msg.text);
+    // Its pictures come back before the draft's own (POLISH-176), as its text does.
+    if (msg.images?.length) {
+      const own = promptImages(attachmentsOf(useAttachmentsStore.getState(), sessionId));
+      setAttachments(sessionId, []);
+      addAttachments(sessionId, [...msg.images, ...own]);
+    }
     frame.current?.focus();
   };
   const remove = () => {
@@ -99,12 +130,15 @@ export function SessionComposer({ sessionId, showAttach = false }: SessionCompos
   const isChip = !!session?.parentId;
   // A daemon without modes runs every session in Bypass (POLISH-065): it shows so, with no choice.
   const knowsModes = useDaemonKnowsModes();
-  const mode = useModeControl(knowsModes ? (session?.permissionMode ?? "auto") : "bypass", isChip || !connected || !knowsModes ? undefined : changeMode, {
+  const shownMode = knowsModes ? (session?.permissionMode ?? "auto") : "bypass";
+  const mode = useModeControl(shownMode, isChip || !connected || !knowsModes ? undefined : changeMode, {
     title: !knowsModes ? t("modeMenu.unsupported") : isChip ? t("modeMenu.inherited") : undefined,
   });
 
   // The model, changed from its menu on a daemon of protocol 6 (POLISH-085); an older one only shows it.
   const model = useSessionModel(sessionId);
+  // The role (ROLE-187): next to the mode; none with an old daemon or one role for the session's kind.
+  const role = useSessionRole(sessionId);
 
   // After a turn error the agent waits for word on how to go on (DESIGN-SPEC 5.6, CHAT-096); the model
   // server block keeps the usual text (screen 15).
@@ -119,16 +153,24 @@ export function SessionComposer({ sessionId, showAttach = false }: SessionCompos
 
   return (
     <ComposerWrap>
-      {first && <QueueBar count={queue.length} first={first.text} onSendNow={sendNow} onEdit={edit} onRemove={remove} />}
+      {first && (
+        <QueueBar
+          count={queue.length}
+          first={first.text.trim() || (first.images?.length ? t("images.queued", { count: first.images.length }) : first.text)}
+          onSendNow={sendNow}
+          onEdit={edit}
+          onRemove={remove}
+        />
+      )}
       {/* While a turn runs on the model its load shows in the chat instead (CONN-140). */}
       <ModelLoadLine model={session ? (session.pendingModel ?? (busy ? null : session.model)) : null} />
-      <WebTaintLine sessionId={sessionId} />
       <CommentQueue sessionId={sessionId} className={s.column} />
       <ComposerColumn
         overlay={
           <>
             {model.menu}
             {mode.menu}
+            {role?.menu}
           </>
         }
       >
@@ -139,18 +181,39 @@ export function SessionComposer({ sessionId, showAttach = false }: SessionCompos
           placeholder={placeholder}
           onKeyDown={onKeyDown}
           dimmed={!connected}
-          leading={showAttach ? <AttachButton /> : undefined}
+          top={<AttachmentStrip attach={attach} noVision={sees === false} />}
+          onPaste={attach.onPaste}
+          dropHandlers={attach.dropHandlers}
+          dragging={attach.dragging}
+          leading={
+            imagesOk ? (
+              <>
+                <AttachButton onClick={attach.pick} disabled={!connected} />
+                {attach.input}
+              </>
+            ) : undefined
+          }
           send={<SendButton state={sendState} onSend={send} onStop={() => client.abort(sessionId)} />}
         />
         <ComposerBar
           dimmed={!connected}
-          left={session && mode.button}
+          left={
+            session && (
+              <>
+                {mode.button}
+                {/* Web data in the context (POLISH-184): a shield next to the mode, its tooltip says what it means. */}
+                <WebTaintMark sessionId={sessionId} bypass={shownMode === "bypass"} />
+                {role?.button}
+              </>
+            )
+          }
           right={model.button}
         />
       </ComposerColumn>
       <RunErrorLine sessionId={sessionId} />
       <PermissionErrorLine sessionId={sessionId} />
       <ModelChangeErrorLine sessionId={sessionId} />
+      <RoleErrorLine sessionId={sessionId} />
     </ComposerWrap>
   );
 }

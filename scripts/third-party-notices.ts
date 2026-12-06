@@ -299,6 +299,169 @@ entries.set("open-design comment bridge", {
   files: new Set(),
 });
 
+// Role texts and skills of PM and Designer (ROLE-189): text adapted from these sources into
+// packages/daemon/src/prompts/roles/skills/{pm,designer}-*.md, embedded in the daemon. Each file's header comment names
+// its sources and says it was changed. Not packages, so listed here.
+{
+  const lic = (name: string) => text(join(ROOT, "scripts/licenses", name));
+  const SKILL_FILES = "packages/daemon/src/prompts/roles/skills";
+  const changed = (files: string) =>
+    `Changed by Code Gremlin: rewritten and shortened for small local models and the app's tools, in ${files} ` +
+    `(under ${SKILL_FILES}); each file's header says what it is adapted from.`;
+  const role189: [string, Entry][] = [
+    ["spec-kit (PM skills, ROLE-189)", {
+      name: "spec-kit (PM skills: clarify, write the spec)",
+      version: "be0c8d65066b576ddf734ea7a58db0b45c0e0b0f",
+      license: "MIT",
+      url: "https://github.com/github/spec-kit/tree/be0c8d65066b576ddf734ea7a58db0b45c0e0b0f/templates",
+      parts: new Set(["daemon"]),
+      note: `Copyright GitHub, Inc. Adapted: templates/commands/clarify.md, templates/spec-template.md. ${changed("pm-clarify.md, pm-write-spec.md")}`,
+      texts: [lic("spec-kit-LICENSE")],
+      files: new Set(),
+    }],
+    ["agent-skills (PM and Designer skills, ROLE-189)", {
+      name: "agent-skills (PM and Designer skills: interview, spec, task breakdown, accessibility)",
+      version: "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      license: "MIT",
+      url: "https://github.com/addyosmani/agent-skills",
+      parts: new Set(["daemon"]),
+      note:
+        "Copyright (c) 2025 Addy Osmani. Adapted: skills/interview-me, skills/spec-driven-development, " +
+        `skills/planning-and-task-breakdown, references/accessibility-checklist.md. ${changed("pm-*.md, designer-a11y-check.md")}`,
+      texts: [lic("agent-skills-LICENSE")],
+      files: new Set(),
+    }],
+    ["superpowers (PM skill, ROLE-189)", {
+      name: "superpowers (PM skill: task breakdown)",
+      version: "22f0b463e7a5e579904dd6211a520321035526f7",
+      license: "MIT",
+      url: "https://github.com/obra/superpowers",
+      parts: new Set(["daemon"]),
+      note: `Copyright (c) 2025 Jesse Vincent. Adapted: skills/writing-plans. ${changed("pm-task-breakdown.md")}`,
+      texts: [lic("superpowers-LICENSE")],
+      files: new Set(),
+    }],
+    ["anthropics/skills frontend-design (Designer skill, ROLE-189)", {
+      name: "anthropics/skills frontend-design (Designer skill: design workflow)",
+      version: "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      license: "Apache-2.0",
+      url: "https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/frontend-design",
+      parts: new Set(["daemon"]),
+      note: `By Anthropic. Adapted: skills/frontend-design/SKILL.md. ${changed("designer-design-workflow.md")}`,
+      texts: [lic("anthropic-skills-frontend-design-LICENSE")],
+      files: new Set(),
+    }],
+    ["open-design (Designer skills, ROLE-189)", {
+      name: "Open Design (Designer skills: direction, self-check, accessibility, screen states)",
+      version: "de4359c6ee6b4f36f9585b7d6c146e26ccb7f2bf",
+      license: "Apache-2.0",
+      url: "https://github.com/nexu-io/open-design/tree/de4359c6ee6b4f36f9585b7d6c146e26ccb7f2bf",
+      parts: new Set(["daemon"]),
+      note:
+        "Copyright 2026 Open Design contributors. Adapted: plugins/_official/atoms/direction-picker, " +
+        "plugins/_official/atoms/critique-theater, craft/accessibility-baseline.md, craft/state-coverage.md. " +
+        changed("designer-design-workflow.md, designer-a11y-check.md"),
+      texts: [lic("open-design-74c02fa-LICENSE")],
+      files: new Set(),
+    }],
+    ["refero_skill (Designer skills, ROLE-189)", {
+      name: "refero_skill (via Open Design: Designer skills)",
+      version: "89174b88275f271584e65c6ee121252de818e5a8",
+      license: "MIT",
+      url: "https://github.com/referodesign/refero_skill",
+      parts: new Set(["daemon"]),
+      note: "Copyright (c) 2026 Refero. Open Design's craft rules are adapted from it; see the Open Design entry for the Designer skills.",
+      texts: [lic("refero_skill-LICENSE")],
+      files: new Set(),
+    }],
+    ["web-interface-guidelines (Designer skill, ROLE-189)", {
+      name: "web-interface-guidelines (Designer skill: UI checklist)",
+      version: "434b7f91364665f2f733b310ec54809bf8f37937",
+      license: "MIT",
+      url: "https://github.com/vercel-labs/web-interface-guidelines/blob/434b7f91364665f2f733b310ec54809bf8f37937/command.md",
+      parts: new Set(["daemon"]),
+      note: `Copyright (c) 2025 Vercel Labs. Adapted: command.md. ${changed("designer-ui-checklist.md")} React, hydration and performance rules dropped.`,
+      texts: [lic("web-interface-guidelines-LICENSE")],
+      files: new Set(),
+    }],
+  ];
+  for (const [key, entry] of role189) entries.set(key, entry);
+}
+
+// Role texts and skills of Orchestrator and Reviewer (ROLE-188): text adapted from these sources into
+// packages/daemon/src/prompts/roles/{orchestrator,reviewer}.md and skills/{orchestrator,reviewer}-*.md, embedded in the
+// daemon. Each file's header comment names its sources and says it was changed. Not packages, so listed here.
+{
+  const lic = (name: string) => text(join(ROOT, "scripts/licenses", name));
+  const ROLE_FILES = "packages/daemon/src/prompts/roles";
+  const changed = (files: string) =>
+    `Changed by Code Gremlin: rewritten and shortened for small local models and the app's tools, in ${files} ` +
+    `(under ${ROLE_FILES}); each file's header says what it is adapted from.`;
+  const role188: [string, Entry][] = [
+    ["superpowers (role texts and skills, ROLE-188)", {
+      name: "superpowers (Orchestrator and Reviewer role texts and skills)",
+      version: "22f0b463e7a5e579904dd6211a520321035526f7",
+      license: "MIT",
+      url: "https://github.com/obra/superpowers",
+      parts: new Set(["daemon"]),
+      note: `Copyright (c) 2025 Jesse Vincent. Adapted: subagent-driven-development, handling-reports, verification-before-completion, requesting-code-review/code-reviewer.md. ${changed("orchestrator.md, reviewer.md, skills/orchestrator-*.md, skills/reviewer-report.md")}`,
+      texts: [lic("superpowers-LICENSE")],
+      files: new Set(),
+    }],
+    ["agent-skills (Orchestrator skill, ROLE-188)", {
+      name: "agent-skills (Orchestrator role text and skill: planning and task breakdown)",
+      version: "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      license: "MIT",
+      url: "https://github.com/addyosmani/agent-skills",
+      parts: new Set(["daemon"]),
+      note: `Copyright (c) 2025 Addy Osmani. Adapted: skills/planning-and-task-breakdown. ${changed("orchestrator.md, skills/orchestrator-plan.md")}`,
+      texts: [lic("agent-skills-LICENSE")],
+      files: new Set(),
+    }],
+    ["OpenAI Codex (Reviewer, ROLE-188)", {
+      name: "OpenAI Codex (Reviewer role text and skills: review rubric)",
+      version: "4a7cc49a2350e06aed1fcda8125a043bc18ed36b",
+      license: "Apache-2.0",
+      url: "https://github.com/openai/codex/blob/4a7cc49a2350e06aed1fcda8125a043bc18ed36b/codex-rs/prompts/templates/review/rubric.md",
+      parts: new Set(["daemon"]),
+      note: `Copyright 2025 OpenAI. Adapted: codex-rs/prompts/templates/review/rubric.md. ${changed("reviewer.md, skills/reviewer-report.md, skills/reviewer-checklist.md")} The project's NOTICE file and license:`,
+      texts: [lic("openai-codex-NOTICE"), lic("openai-codex-LICENSE")],
+      files: new Set(),
+    }],
+    ["open-code-review (Reviewer, ROLE-188)", {
+      name: "open-code-review (Reviewer skill: checklists by language)",
+      version: "22cfc246eec3436e19716c3f2af8a3d7a4bbbf38",
+      license: "Apache-2.0",
+      url: "https://github.com/alibaba/open-code-review/tree/22cfc246eec3436e19716c3f2af8a3d7a4bbbf38/internal/config/rules/rule_docs",
+      parts: new Set(["daemon"]),
+      note: `Copyright 2026 alibaba/open-code-review Contributors. Adapted: internal/config/rules/rule_docs/default.md and ts_js_tsx_jsx.md. ${changed("skills/reviewer-checklist.md")} Style rules dropped.`,
+      texts: [lic("open-code-review-LICENSE")],
+      files: new Set(),
+    }],
+    ["claude-code-security-review (Reviewer, ROLE-188)", {
+      name: "claude-code-security-review (Reviewer skill: security review)",
+      version: "0c6a49f1fa56a1d472575da86a94dbc1edb78eda",
+      license: "MIT",
+      url: "https://github.com/anthropics/claude-code-security-review",
+      parts: new Set(["daemon"]),
+      note: `Copyright (c) 2025 Anthropic. Adapted: .claude/commands/security-review.md. ${changed("skills/reviewer-security.md")}`,
+      texts: [lic("claude-code-security-review-LICENSE")],
+      files: new Set(),
+    }],
+    ["security-audit-skill (Reviewer, ROLE-188)", {
+      name: "security-audit-skill (Reviewer skills: security review, agents and local apps)",
+      version: "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
+      license: "MIT",
+      url: "https://github.com/cloudflare/security-audit-skill",
+      parts: new Set(["daemon"]),
+      note: `Copyright (c) 2025-2026 Cloudflare, Inc. Adapted: skills/security-audit/SKILL.md (core principles, severity, anti-patterns), AI-AND-LLM.md, DESKTOP-MOBILE-AND-LOCAL-IPC.md. ${changed("skills/reviewer-security.md, skills/reviewer-security-agents.md")}`,
+      texts: [lic("security-audit-skill-LICENSE")],
+      files: new Set(),
+    }],
+  ];
+  for (const [key, entry] of role188) entries.set(key, entry);
+}
+
 // The daemon is a Bun executable: the Bun runtime is inside it. Its version is the one that built it, and
 // its LICENSE.md (Bun's own license and those of the libraries it links) must be kept for that version.
 const bunLicense = join(ROOT, "scripts/licenses", `bun-${Bun.version}-LICENSE.md`);

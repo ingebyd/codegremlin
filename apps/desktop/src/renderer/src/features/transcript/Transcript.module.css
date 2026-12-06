@@ -699,3 +699,72 @@ ul.list > .li::before {
 .modelLoadFailed {
   color: var(--error-text);
 }
+
+/* POLISH-175: the model writes a tool call; its card comes when the call is whole. */
+.toolProgress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.toolProgress > span[role="status"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.toolProgressSize {
+  flex: none;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * The pictures of a user message (POLISH-176): thumbnails up to 160 x 120 over the bubble, on the right; a click opens
+ * one in the viewer (`ui/ImageViewer`). Not in design.pen.
+ */
+.userWithImages {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.userImages {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: min(520px, 100%);
+}
+.userImageButton {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: var(--raised);
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.userImageButton:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.userImageThumb {
+  display: block;
+  max-width: 160px;
+  max-height: 120px;
+  object-fit: contain;
+}
+.userImageLoading,
+.userImageMissing {
+  display: block;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+.userImageMissing {
+  border-radius: 10px;
+  background: var(--raised);
+}

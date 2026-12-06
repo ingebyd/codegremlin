@@ -20,7 +20,7 @@ export const settingsRu = {
     },
   },
   settingsConnections: {
-    subtitle: "Автопоиск проверяет порты 9931, 1234, 11434 и 8080 на 127.0.0.1",
+    subtitle: "Автопоиск проверяет порты 9931, 1234, 11434, 8080 и 8000 на 127.0.0.1",
     addManual: "Добавить вручную",
     findServers: "Найти серверы",
     findingServers: "Ищем серверы…",
@@ -53,6 +53,7 @@ export const settingsRu = {
     servers: {
       "llama.app": "llama.app",
       lmstudio: "LM Studio",
+      omlx: "oMLX",
       ollama: "Ollama",
       "llama-server": "llama-server",
       "openai-compatible": "OpenAI-совместимый",
@@ -67,7 +68,7 @@ export const settingsRu = {
     },
     context: {
       k: "{{value}}k",
-      guess: "сервер не сообщил размер контекста, взято 32k",
+      guess: "сервер не сообщил размер контекста, это оценка",
     },
     model: {
       loaded: "загружена",
@@ -117,6 +118,7 @@ export const settingsRu = {
       types: {
         "llama.app": "llama.app",
         lmstudio: "LM Studio",
+        omlx: "oMLX",
         "openai-compatible": "OpenAI-совместимый",
         anthropic: "Anthropic",
         openai: "OpenAI",
@@ -224,7 +226,7 @@ export const settingsEn = {
     },
   },
   settingsConnections: {
-    subtitle: "Auto-discovery checks ports 9931, 1234, 11434 and 8080 on 127.0.0.1",
+    subtitle: "Auto-discovery checks ports 9931, 1234, 11434, 8080 and 8000 on 127.0.0.1",
     addManual: "Add manually",
     findServers: "Find servers",
     findingServers: "Looking for servers…",
@@ -253,6 +255,7 @@ export const settingsEn = {
     servers: {
       "llama.app": "llama.app",
       lmstudio: "LM Studio",
+      omlx: "oMLX",
       ollama: "Ollama",
       "llama-server": "llama-server",
       "openai-compatible": "OpenAI-compatible",
@@ -267,7 +270,7 @@ export const settingsEn = {
     },
     context: {
       k: "{{value}}k",
-      guess: "the server did not report the context size, 32k assumed",
+      guess: "the server did not report the context size, this is an estimate",
     },
     model: {
       loaded: "loaded",
@@ -317,6 +320,7 @@ export const settingsEn = {
       types: {
         "llama.app": "llama.app",
         lmstudio: "LM Studio",
+        omlx: "oMLX",
         "openai-compatible": "OpenAI-compatible",
         anthropic: "Anthropic",
         openai: "OpenAI",

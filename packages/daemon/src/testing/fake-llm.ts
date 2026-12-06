@@ -1,6 +1,6 @@
 // Scripted stand-in for the LLM: a pi `streamFn` that never touches the network.
 import type { StreamFn } from "@mariozechner/pi-agent-core";
-import { createAssistantMessageEventStream, type AssistantMessage, type Context } from "@mariozechner/pi-ai";
+import { createAssistantMessageEventStream, parseStreamingJson, type AssistantMessage, type Context } from "@mariozechner/pi-ai";
 
 export interface FakeReply {
   /** Text chunks, each streamed as one `text_delta`. */
@@ -8,7 +8,17 @@ export interface FakeReply {
   /** Thinking chunks, streamed before the text. */
   thinking?: string[];
   /** Tool calls after the text; the reply then stops with `toolUse`. */
-  toolCalls?: { name: string; args: Record<string, unknown> }[];
+  toolCalls?: {
+    name: string;
+    args: Record<string, unknown>;
+    /**
+     * The arguments' JSON as the model writes it (POLISH-175): each piece one `toolcall_delta`, `chunkDelayMs` apart,
+     * the partial call's `arguments` parsed from what came so far. Absent: the call comes whole.
+     */
+    chunks?: string[];
+    /** The call stalls after this many `chunks` until the run is aborted. */
+    hangAfter?: number;
+  }[];
   /** Tool call ids as some servers send them: all "" (default: `call-<n>-<i>`). */
   blankIds?: boolean;
   /** Tool call ids in order, e.g. one id repeated (wins over `blankIds`). */
@@ -138,6 +148,25 @@ export function createFakeLlm(): FakeLlm {
       }
       for (const [i, call] of (script.toolCalls ?? []).entries()) {
         const toolCall = { type: "toolCall" as const, id: script.ids?.[i] ?? (script.blankIds ? "" : `call-${calls.length}-${i}`), name: call.name, arguments: call.args };
+        if (call.chunks) {
+          const idx = partial.content.push({ ...toolCall, arguments: {} }) - 1;
+          stream.push({ type: "toolcall_start", contentIndex: idx, partial: snap() });
+          let json = "";
+          for (const [n, chunk] of call.chunks.entries()) {
+            if (n === call.hangAfter) await untilAbort();
+            if (n > 0 && script.chunkDelayMs) await new Promise((r) => setTimeout(r, script.chunkDelayMs));
+            await Promise.resolve();
+            if (aborted()) return;
+            json += chunk;
+            (partial.content[idx] as { arguments: Record<string, unknown> }).arguments = parseStreamingJson(json);
+            stream.push({ type: "toolcall_delta", contentIndex: idx, delta: chunk, partial: snap() });
+          }
+          if (call.hangAfter === call.chunks.length) await untilAbort();
+          if (aborted()) return;
+          partial.content[idx] = toolCall;
+          stream.push({ type: "toolcall_end", contentIndex: idx, toolCall, partial: snap() });
+          continue;
+        }
         const idx = partial.content.push(toolCall) - 1;
         stream.push({ type: "toolcall_start", contentIndex: idx, partial: snap() });
         stream.push({ type: "toolcall_end", contentIndex: idx, toolCall, partial: snap() });

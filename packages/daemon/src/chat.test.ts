@@ -85,7 +85,7 @@ describe("chat session", () => {
     expect(existsSync(join(scratchDir, id))).toBe(false);
     expect(existsSync(scratchDir)).toBe(false);
     const call = llm.calls[0]!;
-    expect(call.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_show"]);
+    expect(call.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_edit", "design_insert", "design_remove", "design_show"]);
     for (const word of ["Working folder", "`read`", "`write`", "`bash`", "start_task", "worktree", "branch", "repository", "{{"]) {
       expect(call.systemPrompt).not.toContain(word);
     }
@@ -113,7 +113,7 @@ describe("chat session", () => {
     expect(d2.manager.get(meta.id)!.worktree).toBeUndefined();
     d2.manager.prompt(meta.id, "again");
     await d2.client.waitFor("session", (m) => m.session.id === meta.id && m.session.status === "done");
-    expect(llm.calls[1]!.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_show"]);
+    expect(llm.calls[1]!.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_edit", "design_insert", "design_remove", "design_show"]);
     await stopDaemon(d2);
   });
 
@@ -265,9 +265,30 @@ describe("chat session", () => {
     await d.client.waitFor("session", (m) => m.session.id === id && m.session.status === "done");
     expect(JSON.stringify(llm.calls[1]!.messages.at(-1))).toContain("<html-lint");
     // A chat has no `edit`: the text names `design_write` with the same name (DES-150).
-    expect(JSON.stringify(llm.calls[1]!.messages.at(-1))).toContain('Fix them in the same file with design_write (the same name: \\"slop.html\\")');
+    expect(JSON.stringify(llm.calls[1]!.messages.at(-1))).toContain('Fix them in the same file with design_edit, or design_write (the same name: \\"slop.html\\")');
     expect(JSON.stringify(llm.calls[1]!.messages.at(-1))).not.toContain("with edit");
     const lint = d.manager.snapshot(id).flatMap((m) => ("htmlLint" in m && m.htmlLint ? [m.htmlLint] : []))[0];
     expect(lint?.count).toBeGreaterThanOrEqual(1);
+  });
+
+  test("design_edit (CNV-170): a chat changes one element of its drawing in place, the linter runs after it", async () => {
+    const llm = createFakeLlm();
+    const html = '<!doctype html><html lang="en"><body><h1>Hello</h1>\n<p class="x">Keep me</p></body></html>';
+    llm.reply(
+      { toolCalls: [{ name: "design_write", args: { name: "card", html } }] },
+      { toolCalls: [{ name: "design_edit", args: { file: "card", selector: "h1", text: "Lorem ipsum dolor sit amet" } }] },
+      { text: ["Changed."] },
+    );
+    const d = await startDaemon(llm);
+    d.client.send({ t: "create", reqId: "r1", cwd: "", chat: true, prompt: "draw, then change the title" });
+    const { id } = await d.client.waitFor("created");
+    await d.client.waitFor("session", (m) => m.session.id === id && m.session.status === "done");
+    const file = join(root, "home", "designs", id, "card.html");
+    expect(readFileSync(file, "utf8")).toBe(html.replace("Hello", "Lorem ipsum dolor sit amet"));
+    const result = JSON.stringify(llm.calls[2]!.messages.at(-1));
+    expect(result).toContain(`Edited h1 in ${file}`);
+    expect(result).toContain("<html-lint");
+    const edit = d.manager.snapshot(id).find((m) => m.role === "toolResult" && m.toolName === "design_edit");
+    expect(edit && "htmlLint" in edit ? edit.htmlLint?.count : 0).toBeGreaterThanOrEqual(1);
   });
 });

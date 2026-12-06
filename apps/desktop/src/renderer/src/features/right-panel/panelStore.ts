@@ -7,9 +7,9 @@ import type { RightPanelPrefs } from "../../../../shared/api";
 /**
  * Tabs: «Среда» of a session, «Изменения» of a session with a folder in git (PANEL-093, DESIGN-SPEC 8.2),
  * «Чип» of an open chip (CHIP-026, DESIGN-SPEC 8.4), «Терминал» of a root session (PANEL-094, DESIGN-SPEC 8.3),
- * «Браузер» of the window, whatever session is open (BRW-154).
+ * «Браузер» of the window, whatever session is open (BRW-154), «Холст» of a session (CNV-169).
  */
-export type PanelTabId = "env" | "chip" | "changes" | "terminal" | "preview" | "browser";
+export type PanelTabId = "env" | "chip" | "changes" | "terminal" | "preview" | "browser" | "canvas";
 
 /** DESIGN-SPEC 8: 320 by default, at least 280, at most half the window. */
 export const PANEL_WIDTH = { default: 320, min: 280 } as const;
@@ -22,6 +22,12 @@ export const PANEL_WIDTH_KEY = "panel";
 
 /** The HTML file the «Просмотр» tab shows (DES-144): the tool's path in a session, until another card is clicked. */
 export interface PreviewTarget {
+  sessionId: string;
+  path: string;
+}
+
+/** The canvas file «Холст» shows (CNV-169): picked by the user, later opened by the agent (`canvas_show`, CNV-171). */
+export interface CanvasTarget {
   sessionId: string;
   path: string;
 }
@@ -43,9 +49,11 @@ interface PanelState {
   collapsed: readonly string[];
   /** The file of the «Просмотр» tab (DES-144), not remembered between launches. */
   preview: PreviewTarget | null;
+  /** The canvas of «Холст» (CNV-169), not remembered between launches; none: the first of the session's folder. */
+  canvas: CanvasTarget | null;
 }
 
-export const usePanelStore = create<PanelState>(() => ({ open: false, tab: "env", width: undefined, collapsed: [], preview: null }));
+export const usePanelStore = create<PanelState>(() => ({ open: false, tab: "env", width: undefined, collapsed: [], preview: null, canvas: null }));
 
 function save() {
   const { open, width, collapsed } = usePanelStore.getState();
@@ -117,6 +125,15 @@ export const panelActions = {
   /** The agent opened a page, or its browser call was clicked (BRW-157): the panel open on «Браузер». */
   showBrowser() {
     usePanelStore.setState({ open: true, tab: "browser" });
+    save();
+  },
+  /** The canvas «Холст» shows (CNV-169): the picker, a new canvas. */
+  pickCanvas(target: CanvasTarget) {
+    usePanelStore.setState({ canvas: { ...target } });
+  },
+  /** The panel open on «Холст», on `target` when given (CNV-169; the agent's `canvas_show` later, CNV-171). */
+  showCanvas(target?: CanvasTarget) {
+    usePanelStore.setState(target ? { open: true, tab: "canvas", canvas: { ...target } } : { open: true, tab: "canvas" });
     save();
   },
   /** «×» of the «Просмотр» tab: back to «Среда». */

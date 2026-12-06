@@ -559,7 +559,8 @@ describe("mode and model under the box (GUI-031)", () => {
     await settle();
     const send = screen.getByRole("button", { name: "Отправить" });
     expect(box().contains(send)).toBe(true);
-    expect([...box().querySelectorAll("textarea, button")]).toEqual([textbox(), send]);
+    // «+» for pictures before the text (POLISH-176).
+    expect([...box().querySelectorAll("textarea, button")]).toEqual([screen.getByRole("button", { name: "Прикрепить картинку" }), textbox(), send]);
     const mode = screen.getByText("Bypass");
     const model = screen.getByText("qwen3.8-27b");
     expect(box().contains(mode)).toBe(false);

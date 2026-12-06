@@ -264,3 +264,79 @@ div[role="row"] > .cDescription {
   min-width: 0;
   padding-bottom: 6px;
 }
+
+/* MCP-181: who gets a server. The label after a server's name, in text-3 like the address; limited ones in text-2. */
+.access {
+  flex: none;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.access[data-limited] {
+  color: var(--text-2);
+}
+/* The switch with its word, then the projects' value with its chevron. */
+.accessLine {
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  padding-bottom: 6px;
+}
+.accessSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.accessSwitchLabel {
+  color: var(--text-1);
+  font-size: 13.5px;
+  line-height: 18px;
+}
+.accessValue {
+  font-size: 13.5px;
+  line-height: 18px;
+}
+.accessValue[data-invalid] {
+  color: var(--error-text);
+}
+
+/* «Редактировать JSON» (MCP-182): the editor, mono, the form fields' card and stroke. */
+.jsonBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.jsonArea {
+  box-sizing: border-box;
+  width: 100%;
+  /* The window can be 640 tall: the editor gives way so the actions stay on screen (codex round 1). */
+  height: min(360px, calc(100vh - 380px));
+  min-height: 120px;
+  max-height: calc(100vh - 340px);
+  padding: 8px 10px;
+  resize: vertical;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 18px;
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+}
+.jsonArea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.jsonArea[aria-invalid="true"] {
+  border-color: var(--error-text);
+}
+/* A long list of servers to remove scrolls: the actions stay on screen (codex round 2). */
+.jsonRemoving {
+  max-height: 72px;
+  overflow: auto;
+}

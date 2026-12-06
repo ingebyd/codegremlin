@@ -4,13 +4,15 @@
 // only, MCP-055), which the main process hands to the system browser (shell.openExternal, src/main/window.ts).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CommandError, mcpStatusKey, type ClientError, type McpServerInfo, type McpServerInput, type McpServerList, type McpStatusEntry } from "@code-gremlin/client";
+import { CommandError, mcpStatusKey, supportsMcpJson, supportsMcpProjects, type ClientError, type McpServerInfo, type McpServerInput, type McpServerList, type McpStatusEntry } from "@code-gremlin/client";
 import { useConnection, useDaemonClient, useDaemonState, useSession, useSessions } from "@code-gremlin/client/react";
 import { create } from "zustand";
 import { useOpenSessionId } from "@/app/openSession";
 import { homeDir, tildePath } from "@/features/composer/models";
+import { projectPath } from "./Access";
 import { Button, Dialog } from "@/ui";
 import { mcpErrorText } from "./errors";
+import { McpJsonDialog } from "./McpJsonDialog";
 import { McpServerForm } from "./McpServerForm";
 import { McpView, serverKey, type LoginView, type ServerBusy, type ToolsEntry } from "./McpView";
 import c from "../connections/Connections.module.css";
@@ -55,6 +57,19 @@ export function isWebUrl(url: string): boolean {
   }
 }
 
+/**
+ * The projects «Доступ» offers (MCP-181): the folders sessions were made in (not chats, not sessions without a
+ * folder), each once.
+ */
+export function projectChoices(sessions: readonly { repoRoot: string; chat?: boolean; scratch?: boolean }[]): string[] {
+  return [...new Set(sessions.filter((x) => !x.chat && !x.scratch && x.repoRoot).map((x) => projectPath(x.repoRoot)))];
+}
+
+/** «Выбрать папку…»: the system's folder dialog; null when cancelled or not there. */
+export async function pickProjectFolder(): Promise<string | null> {
+  return (await window.agent?.pickFolder(undefined)) ?? null;
+}
+
 /** Opens a sign-in page in the system browser (the main process hands `window.open` to it); false when refused. */
 function openLogin(url: string): boolean {
   if (!isWebUrl(url)) return false;
@@ -74,6 +89,9 @@ export function ConnectedMcp() {
   const cwd = session?.cwd || null;
   const configCwd = cwd !== null && parent && parent.cwd !== cwd ? parent.cwd : undefined;
   const home = homeDir();
+  const choices = useMemo(() => projectChoices(sessions), [sessions]);
+  const access = useDaemonState((x) => supportsMcpProjects(x.protocol));
+  const jsonSupported = useDaemonState((x) => supportsMcpJson(x.protocol));
 
   // ---- the list ----
   const [listing, setListing] = useState<Listing | null>(null);
@@ -127,15 +145,26 @@ export function ConnectedMcp() {
     if (staleProject) refresh();
   }, [staleProject, refresh]);
 
+  /**
+   * The root of a server's instance for this folder: none for a global HTTP one, and none for a global one limited to
+   * other projects (MCP-181: the daemon runs it without a folder for the settings).
+   */
+  const rootOf = useCallback(
+    (x: McpServerInfo): string | null => {
+      if (x.scope === "global" && (x.transport !== "stdio" || (x.projects && !(listed?.list.project && x.projects.includes(listed.list.project))))) return null;
+      return listed?.list.root ?? null;
+    },
+    [listed],
+  );
   /** A server with the newest state: an `mcpStatus` that came after the list wins. */
   const live = useCallback(
     (x: McpServerInfo): McpServerInfo => {
-      const root = x.scope === "global" && x.transport !== "stdio" ? null : (listed?.list.root ?? null);
+      const root = rootOf(x);
       const key = mcpStatusKey(x.name, x.scope, root);
       const now = mcp.status[key];
       return now && now !== listed?.seen[key] ? { ...x, state: now.state } : x;
     },
-    [mcp.status, listed],
+    [mcp.status, listed, rootOf],
   );
   // A connector's server shows in «Коннекторы» (LINK-105), not here: only one a card of the catalog manages (its
   // name is the connector's id). A marked entry no card shows (renamed by hand) stays here, so it can be removed.
@@ -195,11 +224,11 @@ export function ConnectedMcp() {
   // the signature is the last `mcpStatus` entry itself, a new object each time.
   const [tools, setTools] = useState<Record<string, ToolsEntry & { sig?: unknown; conf?: string }>>({});
   /** What a server runs or asks: a changed entry has other tools. */
-  const confOf = (x: McpServerInfo) => JSON.stringify([x.transport, x.command, x.args, x.url, x.configHash, x.env, x.headers, x.secretEnv, x.secretHeaders]);
+  const confOf = (x: McpServerInfo) => JSON.stringify([x.transport, x.command, x.args, x.url, x.configHash, x.env, x.headers, x.secretEnv, x.secretHeaders, x.projects]);
   const all = useMemo(() => [...globals, ...(projectServers ?? [])], [globals, projectServers]);
   const statusOf = useCallback(
-    (x: McpServerInfo) => mcp.status[mcpStatusKey(x.name, x.scope, x.scope === "global" && x.transport !== "stdio" ? null : (listed?.list.root ?? null))] ?? null,
-    [mcp.status, listed],
+    (x: McpServerInfo) => mcp.status[mcpStatusKey(x.name, x.scope, rootOf(x))] ?? null,
+    [mcp.status, rootOf],
   );
   const sigOf = statusOf;
   const sigs = useRef<Record<string, unknown>>({});
@@ -372,6 +401,57 @@ export function ConnectedMcp() {
     });
   };
 
+  // ---- «Редактировать JSON» (MCP-182) ----
+  /** The open editor: the text, the version it was made from, connectors left out, a removal waiting for «Удалить и сохранить». */
+  const [json, setJson] = useState<{ text: string | null; version: string; connectors: string[]; removing: string[] | null } | null>(null);
+  const [jsonBusy, setJsonBusy] = useState(false);
+  const [jsonError, setJsonError] = useState<ClientError | null>(null);
+  const jsonToken = useRef(0);
+  const openJson = () => {
+    const token = ++jsonToken.current;
+    setJson({ text: null, version: "", connectors: [], removing: null });
+    setJsonBusy(false);
+    setJsonError(null);
+    client.mcpJson().then(
+      (r) => token === jsonToken.current && setJson({ text: r.text, version: r.version, connectors: r.connectors, removing: null }),
+      (err) => token === jsonToken.current && setJsonError(toError(err)),
+    );
+  };
+  const closeJson = () => {
+    jsonToken.current += 1;
+    setJson(null);
+  };
+  /** A save: checked first (dryRun); servers it would remove wait for the confirmation. */
+  const saveJson = (confirmed: boolean) => {
+    if (!json || json.text === null || jsonBusy) return;
+    const { text, version } = json;
+    const token = jsonToken.current;
+    setJsonBusy(true);
+    setJsonError(null);
+    const fail = (err: unknown) => {
+      if (token !== jsonToken.current) return;
+      setJsonBusy(false);
+      setJson((j) => j && { ...j, removing: null });
+      setJsonError(toError(err));
+    };
+    const save = () =>
+      client.saveMcpJson(text, version).then((done) => {
+        if (token !== jsonToken.current) return;
+        setJsonBusy(false);
+        closeJson();
+        // Only an edit form of a server that changed or went closes; another draft stays (codex round 2).
+        if (form?.kind === "edit" && (done.changed.includes(form.name) || done.removed.includes(form.name))) openForm(null);
+        refresh();
+      }, fail);
+    if (confirmed) return void save();
+    client.saveMcpJson(text, version, true).then((plan) => {
+      if (token !== jsonToken.current) return;
+      if (plan.removed.length === 0) return void save();
+      setJsonBusy(false);
+      setJson((j) => j && { ...j, removing: plan.removed });
+    }, fail);
+  };
+
   // ---- how tools reach the model ----
   const settings = mcp.settings;
   const [settingsError, setSettingsError] = useState<ClientError | null>(null);
@@ -410,6 +490,7 @@ export function ConnectedMcp() {
         logins={logins}
         settings={settings}
         settingsError={settingsError}
+        access={access}
         onToggle={toggle}
         onRestart={(x) =>
           void run(x, "restart", async () => {
@@ -432,6 +513,7 @@ export function ConnectedMcp() {
         }}
         onRevoke={revoke}
         onAdd={() => openForm(form?.kind === "add" ? null : { kind: "add" })}
+        {...(jsonSupported ? { onEditJson: openJson } : {})}
         onMode={(mode) => changeSettings({ mode })}
         onThreshold={(threshold) => {
           if (threshold === null) setSettingsError({ code: "mcp_settings_invalid", params: { field: "threshold" } });
@@ -439,7 +521,11 @@ export function ConnectedMcp() {
           else if (threshold === settings?.threshold) setSettingsError(null);
           else changeSettings({ threshold });
         }}
-        addForm={form?.kind === "add" ? <McpServerForm busy={formBusy} error={formError} onSubmit={submit} onCancel={() => openForm(null)} /> : undefined}
+        addForm={
+          form?.kind === "add" ? (
+            <McpServerForm busy={formBusy} error={formError} onSubmit={submit} onCancel={() => openForm(null)} projectChoices={choices} onPickFolder={pickProjectFolder} access={access} />
+          ) : undefined
+        }
         editForm={(name) => {
           if (form?.kind !== "edit" || form.name !== name) return null;
           const sv = globals.find((x) => x.name === name);
@@ -453,6 +539,9 @@ export function ConnectedMcp() {
                 error={formError}
                 onSubmit={submit}
                 onCancel={() => openForm(null)}
+                projectChoices={choices}
+                onPickFolder={pickProjectFolder}
+                access={access}
                 onRemove={() => {
                   setRemoveError(null);
                   setRemoveBusy(false);
@@ -463,6 +552,25 @@ export function ConnectedMcp() {
           );
         }}
       />
+      {json && (
+        <McpJsonDialog
+          text={json.text}
+          connectors={json.connectors}
+          busy={jsonBusy}
+          error={jsonError}
+          removing={json.removing}
+          onChange={(text) => {
+            setJson((j) => j && { ...j, text });
+            // An error of the old text no longer says where the problem is; a stale one still holds.
+            setJsonError((e) => (e?.code === "mcp_json_stale" ? e : null));
+          }}
+          onSave={() => saveJson(false)}
+          onConfirm={() => saveJson(true)}
+          onBack={() => setJson((j) => j && { ...j, removing: null })}
+          // A save in flight is not cancelled by closing: the dialog stays until it answers (codex round 2).
+          onClose={() => !jsonBusy && closeJson()}
+        />
+      )}
       {removing && <RemoveDialog server={removing} busy={removeBusy} error={removeError} onConfirm={remove} onClose={() => setRemoving(null)} />}
       {approveTarget && <ApproveDialog server={approveTarget} busy={approveBusy} error={approveError} onConfirm={approve} onClose={() => setApproving(null)} />}
     </>

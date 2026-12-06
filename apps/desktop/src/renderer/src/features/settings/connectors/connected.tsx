@@ -1,12 +1,12 @@
 // «Коннекторы» wired to the daemon client (LINK-105). The catalog with its states is the client's `connectors`
 // (every change comes as a broadcast); a sign-in started here is followed in `mcp.logins` by its id, as in «MCP».
 // Pages open with `window.open` (http and https only), which the main process hands to the system browser.
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CommandError, type ClientError, type ConnectorInfo } from "@code-gremlin/client";
-import { useConnection, useDaemonClient, useDaemonState } from "@code-gremlin/client/react";
+import { CommandError, supportsMcpProjects, type ClientError, type ConnectorInfo } from "@code-gremlin/client";
+import { useConnection, useDaemonClient, useDaemonState, useSessions } from "@code-gremlin/client/react";
 import { Button, Dialog } from "@/ui";
-import { isWebUrl } from "../mcp/connected";
+import { isWebUrl, pickProjectFolder, projectChoices } from "../mcp/connected";
 import { settingsActions } from "../settingsStore";
 import { connectorErrorText } from "./errors";
 import { ConnectorsView, type ConnectorBusy, type ConnectorCard } from "./ConnectorsView";
@@ -41,6 +41,10 @@ export function ConnectedConnectors() {
   const starts = useStarts((x) => x.starts);
   const logins = useConnectorLogins();
   const connected = useConnection().status === "connected";
+  const sessions = useSessions();
+  const choices = useMemo(() => projectChoices(sessions), [sessions]);
+  // A daemon before protocol 44 cannot limit a server (MCP-181): no «Доступ».
+  const access = useDaemonState((x) => supportsMcpProjects(x.protocol));
 
   // The tool counts of idle connected connectors come after a list (the daemon starts them then).
   useEffect(() => {
@@ -189,6 +193,20 @@ export function ConnectedConnectors() {
         }}
         onOpenUrl={(url) => void openPage(url)}
         onCopyCode={copyCode}
+        projectChoices={choices}
+        onPickFolder={pickProjectFolder}
+        // MCP-181: who gets the connector's server; the daemon's broadcast of the catalog shows the change.
+        onAccess={
+          access
+            ? async (id, projects) => {
+                let saved: string[] | null = null;
+                const ok = await run(id, "access", async () => {
+                  saved = (await client.updateMcpServer(id, { projects })).projects ?? null;
+                });
+                return ok ? saved : false;
+              }
+            : undefined
+        }
       />
       {disconnectTarget && (
         <DisconnectDialog

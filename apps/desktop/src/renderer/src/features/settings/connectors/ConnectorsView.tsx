@@ -3,18 +3,19 @@
 // the browser, sign in with a personal token, disconnect. No service logos: names and one common icon.
 // Presentational: data and actions come through props (connected.tsx).
 import { useEffect, useState, type FormEvent } from "react";
-import { Cable } from "lucide-react";
+import { Cable, KeyRound, Unplug } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ClientError, ConnectorInfo } from "@code-gremlin/client";
-import { Button, Icon } from "@/ui";
+import { Button, Icon, IconButton } from "@/ui";
 import { SettingsBlock, SettingsInput, SettingsPage } from "../SettingsRows";
+import { AccessControl, AccessLabel } from "../mcp/Access";
 import c from "../connections/Connections.module.css";
 import m from "../mcp/Mcp.module.css";
 import { connectorErrorText } from "./errors";
 import type { ConnectorLoginView, ConnectorPhase, DeviceCode } from "./phase";
 import s from "./Connectors.module.css";
 
-export type ConnectorBusy = "connect" | "token" | "disconnect" | "cancel";
+export type ConnectorBusy = "connect" | "token" | "disconnect" | "cancel" | "access";
 
 export interface ConnectorCard {
   info: ConnectorInfo;
@@ -49,6 +50,12 @@ export interface ConnectorsViewProps {
   onOpenUrl(url: string): void;
   /** Copies a device flow's code (LINK-107): whether it worked. */
   onCopyCode(code: string): Promise<boolean>;
+  /** Projects «Доступ» offers (MCP-181). */
+  projectChoices?: readonly string[];
+  /** «Выбрать папку…» of «Доступ»: the folder picked, null when cancelled. */
+  onPickFolder?(): Promise<string | null>;
+  /** «Доступ» changed (MCP-181): null global, else the projects. The list as stored (null: global), false when refused. */
+  onAccess?(id: string, projects: string[] | null): Promise<string[] | null | false>;
 }
 
 const KNOWN = ["github", "linear"] as const;
@@ -104,6 +111,8 @@ function Card({ card, ...p }: ConnectorsViewProps & { card: ConnectorCard }) {
     stateText = parts.join(" · ");
   }
   const warn = phase === "unfinished" || phase === "reconnect" || phase === "error";
+  // Who gets its server (MCP-181): for the connector's own entry only (not a name another server holds).
+  const hasEntry = info.status !== "not_connected" && info.error?.code !== "connector_name_taken" && info.error?.code !== "connector_url_mismatch";
 
   const head =
     phase === "idle" && oauth ? (
@@ -142,16 +151,15 @@ function Card({ card, ...p }: ConnectorsViewProps & { card: ConnectorCard }) {
   // A device flow's own ends (LINK-107): the code ended, or access was refused on the service's page.
   const deviceEnd = login?.device && (loginError?.code === "mcp_oauth_timeout" || loginError?.code === "mcp_oauth_denied") ? loginError.code : null;
 
-  const links: { key: string; label: string; onClick(): void; quiet?: boolean; disabled?: boolean }[] = [];
-  if (oauth && !tokenShown && (phase === "idle" || phase === "unfinished" || phase === "reconnect" || phase === "error"))
-    links.push({ key: "token", label: t("settingsConnectors.actions.useToken"), onClick: () => p.onTokenOpen(id, true) });
-  if (phase === "connected" && info.signedInWith === "token" && !tokenShown)
-    links.push({ key: "replace", label: t("settingsConnectors.actions.replaceToken"), onClick: () => p.onTokenOpen(id, true) });
+  // The row's other actions (POLISH-185): in the head after the state, never a line of their own. Words as compact
+  // buttons, «Заменить токен» and «Отключить» (always last) as icons with a tooltip.
+  const useToken = oauth && !tokenShown && (phase === "idle" || phase === "unfinished" || phase === "reconnect" || phase === "error");
+  const replaceToken = phase === "connected" && info.signedInWith === "token" && !tokenShown;
   // The user's own server holds the connector's name: nothing of the connector's to disconnect, the fix is in «MCP».
   const nameTaken = info.error?.code === "connector_name_taken";
-  if (nameTaken) links.push({ key: "mcp", label: t("settingsConnectors.actions.openMcp"), onClick: p.onOpenMcp });
-  else if (phase === "connected" || phase === "connecting" || phase === "reconnect" || phase === "error")
-    links.push({ key: "disconnect", label: t("settingsConnectors.actions.disconnect"), onClick: () => p.onDisconnect(id), quiet: true, disabled: busy === "disconnect" });
+  const disconnect = !nameTaken && (phase === "connected" || phase === "connecting" || phase === "reconnect" || phase === "error");
+  const replaceLabel = t("settingsConnectors.actions.replaceToken");
+  const disconnectLabel = t("settingsConnectors.actions.disconnect");
 
   return (
     <section className={c.server} data-stroke="line" data-edge="top" role="listitem" aria-label={info.name}>
@@ -159,11 +167,26 @@ function Card({ card, ...p }: ConnectorsViewProps & { card: ConnectorCard }) {
         <Icon icon={Cable} size={14} className={c.chevron} />
         <span className={`${c.dot} ${m.dot}`} data-dot={DOTS[phase]} />
         <span className={c.name}>{info.name}</span>
+        {hasEntry && p.onAccess && <AccessLabel projects={info.projects} />}
         <span className={s.about}>{service ? t(`settingsConnectors.about.${service}`) : ""}</span>
         <span className={c.state} data-warn={warn || undefined}>
           {stateText}
         </span>
         {head}
+        {useToken && (
+          <Button size="xs" className={c.addFound} onClick={() => p.onTokenOpen(id, true)}>
+            {t("settingsConnectors.actions.useToken")}
+          </Button>
+        )}
+        {nameTaken && (
+          <Button size="xs" className={c.addFound} onClick={p.onOpenMcp}>
+            {t("settingsConnectors.actions.openMcp")}
+          </Button>
+        )}
+        {replaceToken && <IconButton icon={KeyRound} size={22} className={s.rowIcon} label={replaceLabel} title={replaceLabel} onClick={() => p.onTokenOpen(id, true)} />}
+        {disconnect && (
+          <IconButton icon={Unplug} size={22} className={s.rowIcon} label={disconnectLabel} title={disconnectLabel} disabled={busy === "disconnect"} onClick={() => p.onDisconnect(id)} />
+        )}
       </div>
       {device && <DeviceBlock name={info.name} device={device} onOpen={() => p.onOpenLogin(id)} onCopy={p.onCopyCode} />}
       {phase === "waiting" && !device && (
@@ -187,14 +210,15 @@ function Card({ card, ...p }: ConnectorsViewProps & { card: ConnectorCard }) {
           onOpenUrl={p.onOpenUrl}
         />
       )}
-      {links.length > 0 && (
-        <div className={`${c.footer} ${s.footer}`}>
-          {links.map((l) => (
-            <button key={l.key} type="button" className={l.quiet ? c.link2 : c.link} disabled={l.disabled} onClick={l.onClick}>
-              {l.label}
-            </button>
-          ))}
-        </div>
+      {hasEntry && p.onAccess && (
+        <AccessRow
+          name={info.name}
+          projects={info.projects ?? null}
+          choices={p.projectChoices ?? []}
+          busy={busy === "access"}
+          onPickFolder={p.onPickFolder ?? (async () => null)}
+          onSave={(projects) => p.onAccess!(id, projects)}
+        />
       )}
       {stateError && (
         <div className={m.stateError}>
@@ -217,6 +241,40 @@ function Card({ card, ...p }: ConnectorsViewProps & { card: ConnectorCard }) {
         </p>
       )}
     </section>
+  );
+}
+
+/**
+ * «Доступ» of a connected connector (MCP-181): saved at each change. Off with no project chosen yet is only here (the
+ * daemon takes no empty list) until a project is picked.
+ */
+function AccessRow({ name, projects, choices, busy, onPickFolder, onSave }: { name: string; projects: string[] | null; choices: readonly string[]; busy: boolean; onPickFolder(): Promise<string | null>; onSave(projects: string[] | null): Promise<string[] | null | false> }) {
+  const { t } = useTranslation();
+  // What the user set and is not in the daemon's answer yet (or cannot be: none chosen).
+  const [draft, setDraft] = useState<string[] | null | undefined>(undefined);
+  const stored = JSON.stringify(projects);
+  useEffect(() => setDraft((d) => (d !== undefined && d !== null && d.length === 0 ? d : undefined)), [stored]);
+  const value = draft !== undefined ? draft : projects;
+  return (
+    <div className={s.access} role="group" aria-label={t("mcpAccess.row")}>
+      <span className={s.accessLabel}>{t("mcpAccess.row")}</span>
+      <AccessControl
+        projects={value}
+        choices={choices}
+        disabled={busy}
+        invalid={value !== null && value.length === 0}
+        onPickFolder={onPickFolder}
+        onChange={(next) => {
+          setDraft(next);
+          if (next !== null && next.length === 0) return;
+          // Saved: what the daemon stored (a path may become its repository's main folder) until the catalog says it;
+          // refused: what the catalog has.
+          void onSave(next).then((saved) => setDraft(saved === false ? undefined : saved));
+        }}
+      />
+      {value !== null && value.length === 0 && <p className={s.accessHint}>{t("mcpAccess.required")}</p>}
+      <p className={s.accessHint}>{t("mcpAccess.connectorHint", { name })}</p>
+    </div>
   );
 }
 

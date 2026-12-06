@@ -99,13 +99,13 @@ test("«Среда» of an in-place session on a detached HEAD: no branch line",
   expect(envRows()).toEqual(["Этот компьютер", "Code-Gremlin~/dev", "qwen3.8-27bllama.app"]);
 });
 
-test("«Среда» of a chat (POLISH-113), and of a session without a folder (now a chat): the model alone, no other tab", async () => {
+test("«Среда» of a chat (POLISH-113), and of a session without a folder (now a chat): the model alone, no other tab but «Холст»", async () => {
   const dir = "/Users/me/.code-gremlin/scratch/s1";
   for (const s of [session({ scratch: true, repoRoot: dir, cwd: dir }), session({ chat: true, repoRoot: "", cwd: "" })]) {
     const panel = await mount(new FakeDaemon({ sessions: [s] }));
     expect(envRows()).toEqual(["qwen3.8-27bllama.app"]);
     expect(panel.queryByText("worktree")).toBeNull();
-    expect(screen.getAllByRole("tab").map((x) => x.getAttribute("aria-label"))).toEqual(["Среда"]);
+    expect(screen.getAllByRole("tab").map((x) => x.getAttribute("aria-label"))).toEqual(["Среда", "Холст"]);
     cleanup();
   }
 });

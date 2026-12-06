@@ -6,7 +6,8 @@ import { updateConfig } from "../config-file.ts";
 import { DaemonError } from "../errors.ts";
 import type { KeyStore } from "../keystore.ts";
 import type { McpServerInput, McpToolSettings } from "../protocol.ts";
-import { APPROVALS_KEY, SERVERS_KEY, TOOLS_KEY, parseToolSettings, applyInput, isConnectorId, isServerName, parseGlobalEntry, serializeEntry, type McpServerConfig } from "./config.ts";
+import { MAX_JSON_TEXT, jsonVersion, parseServersJson, renderServersJson } from "./json-config.ts";
+import { APPROVALS_KEY, SERVERS_KEY, TOOLS_KEY, parseToolSettings, applyInput, entryHash, entryKey, isConnectorId, isServerName, parseGlobalEntry, serializeEntry, type McpServerConfig } from "./config.ts";
 
 const NO_KEYS: KeyStore = {
   get: async () => null,
@@ -21,10 +22,25 @@ export interface McpRegistryOptions {
   path?: string;
   /** Where secret values live. Default: none (storing one fails with `keychain_failed`). */
   keys?: KeyStore;
+  /**
+   * The project of a path in `projects` (MCP-181): its repository's main folder. Default: the path as it is. A
+   * failure keeps the path.
+   */
+  projectOf?: (path: string) => Promise<string>;
 }
 
-/** What changed: a global server (`name`, `undefined` entry when removed) or an approval. */
-export type McpRegistryChange = { kind: "server"; name: string } | { kind: "approval"; project: string; name: string } | { kind: "settings" };
+/**
+ * What changed: a global server (`name`, `undefined` entry when removed; `access`: only its `projects`, MCP-181) or
+ * an approval.
+ */
+/** What `saveJson` changed (or would change, with `dryRun`): server names. */
+export interface McpJsonChanges {
+  added: string[];
+  changed: string[];
+  removed: string[];
+}
+
+export type McpRegistryChange = { kind: "server"; name: string; access?: true } | { kind: "approval"; project: string; name: string } | { kind: "settings" };
 
 /** Approved versions of one project server's entry kept per project. */
 const MAX_APPROVED = 20;
@@ -107,6 +123,10 @@ export class McpRegistry {
         if (map.size) registry.approvals.set(project, map);
       }
     }
+    // Paths written by hand (MCP-181): each as its repository's main folder, as a change through the daemon stores them.
+    // One lookup per path (servers often share a list), so a long config does not hold the start (codex round 2).
+    const seen = new Map<string, Promise<string>>();
+    for (const c of registry.servers.values()) if (c.projects !== undefined) c.projects = await registry.projectsOf(c.projects, seen);
     for (const [name, c] of registry.servers) {
       for (const ref of refsOf(c)) if (registry.keys.has?.(ref) === false) warnings.push(`MCP server ${name}: a secret value is not in the key store; it starts without it`);
     }
@@ -176,9 +196,12 @@ export class McpRegistry {
     return this.serial(async () => {
       const base = this.servers.get(name);
       if (!base) throw new DaemonError("unknown_mcp_server", { name });
-      if (base.connector !== undefined && !opts.managed) throw new DaemonError("connector_managed", { name });
+      const accessOnly = !!input && typeof input === "object" && Object.keys(input).every((k) => k === "projects");
+      if (base.connector !== undefined && !opts.managed && !accessOnly) throw new DaemonError("connector_managed", { name });
       if (opts.expect !== undefined && JSON.stringify(serializeEntry(opts.expect)) !== JSON.stringify(serializeEntry(base))) throw new DaemonError("mcp_config_changed", { name });
-      return this.save(name, base, input);
+      // `projects` alone: the rest of the entry as it is, a connector's mark included (`applyInput` drops it from a
+      // stdio entry, which a broken connector's may be: it must stay refused, codex round 1).
+      return this.save(name, base, input, undefined, accessOnly);
     });
   }
 
@@ -247,8 +270,10 @@ export class McpRegistry {
     });
   }
 
-  private async save(name: string, base: McpServerConfig | undefined, input: McpServerInput, connector?: string): Promise<McpServerConfig> {
+  private async save(name: string, base: McpServerConfig | undefined, input: McpServerInput, connector?: string, accessOnly = false): Promise<McpServerConfig> {
     const { entry, secrets } = applyInput(base, input);
+    if (accessOnly && base?.connector !== undefined) entry.connector = base.connector;
+    if (entry.projects !== undefined) entry.projects = await this.projectsOf(entry.projects);
     if (connector !== undefined) {
       if (!isConnectorId(connector) || entry.type === "stdio") throw new DaemonError("mcp_server_invalid", { field: "connector" });
       entry.connector = connector;
@@ -283,8 +308,150 @@ export class McpRegistry {
     // References the entry no longer names (replaced, deleted, or of the transport it left).
     const kept = refsOf(entry);
     await this.dropRefs(new Set([...refsOf(base)].filter((r) => !kept.has(r))));
-    this.emit({ kind: "server", name });
+    // Only who may use it changed (MCP-181): running instances stay where they are still allowed.
+    const access = base !== undefined && entryKey(base) === entryKey(entry);
+    this.emit(access ? { kind: "server", name, access: true } : { kind: "server", name });
     return structuredClone(entry);
+  }
+
+  /** The entries the JSON text shows (MCP-182): all but connectors' (LINK-104), in the registry's order. */
+  private editable(): [string, McpServerConfig][] {
+    return [...this.servers].filter(([, c]) => c.connector === undefined);
+  }
+
+  /**
+   * The settings servers as one JSON text (MCP-182, `json-config.ts`): stored secrets as placeholders. `version`
+   * goes back with `saveJson`; `connectors`: names of the entries left out (a connector's).
+   */
+  json(): { text: string; version: string; connectors: string[] } {
+    const entries = this.editable();
+    return {
+      text: renderServersJson(entries),
+      version: jsonVersion(entries),
+      connectors: [...this.servers].filter(([, c]) => c.connector !== undefined).map(([name]) => name),
+    };
+  }
+
+  /**
+   * Makes the editable entries what `text` says (MCP-182), if they are still those of `version` (else
+   * `mcp_json_stale`): new servers added, changed ones replaced, those the text lacks removed; one write of
+   * `config.json`. A placeholder keeps its stored secret (also under a new name); a placeholder used twice gets a
+   * copy of the value, so each entry owns its own. Each changed server's instances stop as after `update`; an
+   * unchanged one keeps running. `dryRun`: only checks and says what would change. Errors: `mcp_json_invalid`,
+   * `mcp_json_stale`, the key store's, `config_write_failed`.
+   */
+  saveJson(text: string, version: string, dryRun = false): Promise<McpJsonChanges> {
+    return this.serial(async () => {
+      if (typeof text !== "string" || Buffer.byteLength(text) > MAX_JSON_TEXT) throw new DaemonError("mcp_json_invalid", { line: 1, column: 1, reason: "size" });
+      const before = this.editable();
+      if (version !== jsonVersion(before)) throw new DaemonError("mcp_json_stale");
+      const old = new Map(before);
+      // The stored references whose value the key store has (one read each where it cannot tell otherwise, codex round 2).
+      const present = new Set<string>();
+      for (const [, c] of before) for (const ref of refsOf(c)) if (this.keys.has?.(ref) ?? (await this.keys.get(ref)) !== null) present.add(ref);
+      const next = parseServersJson(text, {
+        // A placeholder names a stored value: one whose value the key store lost names none (codex round 1).
+        secretRef: (server, name) => {
+          const c = old.get(server);
+          const ref = (c?.secretEnv && Object.hasOwn(c.secretEnv, name) ? c.secretEnv[name] : undefined) ?? (c?.secretHeaders && Object.hasOwn(c.secretHeaders, name) ? c.secretHeaders[name] : undefined);
+          return ref !== undefined && present.has(ref) ? ref : undefined;
+        },
+        reserved: (name) => this.servers.get(name)?.connector !== undefined,
+      });
+      // One lookup per path for the whole text (servers often share a list).
+      const seenProjects = new Map<string, Promise<string>>();
+      for (const c of next.values()) if (c.projects !== undefined) c.projects = await this.projectsOf(c.projects, seenProjects);
+      if (Buffer.byteLength(renderServersJson([...next])) > MAX_JSON_TEXT) throw new DaemonError("mcp_json_invalid", { line: 1, column: 1, reason: "size" });
+      // A reference named more than once: its owner keeps it (the entry and name that had it, if they still do; else the
+      // first in the text), every other place gets a copy of the value under a new reference (codex round 1).
+      const owners = new Map<string, string>();
+      const at = (name: string, map: "secretEnv" | "secretHeaders", k: string) => JSON.stringify([name, map, k]);
+      for (const [name, c] of old)
+        for (const map of ["secretEnv", "secretHeaders"] as const)
+          for (const [k, ref] of Object.entries(c[map] ?? {})) if (next.get(name)?.[map]?.[k] === ref) owners.set(ref, at(name, map, k));
+      const copies: { name: string; map: "secretEnv" | "secretHeaders"; key: string; ref: string }[] = [];
+      for (const [name, c] of next)
+        for (const map of ["secretEnv", "secretHeaders"] as const)
+          for (const [k, ref] of Object.entries(c[map] ?? {})) {
+            if (!owners.has(ref)) owners.set(ref, at(name, map, k));
+            else if (owners.get(ref) !== at(name, map, k)) copies.push({ name, map, key: k, ref });
+          }
+      // A copy is a new reference: its entry changes. Marked so before the comparison, filled in when saved.
+      for (const x of copies) next.get(x.name)![x.map]![x.key] = `copy:${x.ref}`;
+      const changes: McpJsonChanges = { added: [], changed: [], removed: [] };
+      for (const name of old.keys()) if (!next.has(name)) changes.removed.push(name);
+      for (const [name, c] of next) {
+        const was = old.get(name);
+        if (!was) changes.added.push(name);
+        else if (!sameEntry(was, c)) changes.changed.push(name);
+      }
+      if (dryRun) return changes;
+      // Only `projects` changed: the old entry with the new list, so what runs keeps its key (codex round 2).
+      for (const name of changes.changed) {
+        const was = old.get(name)!;
+        const now = next.get(name)!;
+        if (!sameEntry(was, now, true)) continue;
+        const kept: McpServerConfig = { ...was };
+        if (now.projects === undefined) delete kept.projects;
+        else kept.projects = now.projects;
+        next.set(name, kept);
+      }
+      const stored: string[] = [];
+      try {
+        for (const x of copies) {
+          const value = await this.keys.get(x.ref);
+          const entry = next.get(x.name)!;
+          if (value === null) {
+            delete entry[x.map]![x.key];
+            continue;
+          }
+          const copy = newRef(x.name);
+          await this.keys.set(copy, value);
+          stored.push(copy);
+          entry[x.map]![x.key] = copy;
+        }
+        const touched = [...changes.added, ...changes.changed];
+        if (changes.removed.length || touched.length) {
+          await this.write((all) => {
+            for (const name of changes.removed) delete all[name];
+            for (const name of touched) all[name] = serializeEntry(next.get(name)!);
+          });
+        }
+      } catch (err) {
+        await this.dropRefs(new Set(stored));
+        throw err;
+      }
+      // The registry's order: entries in place, new ones last. An unchanged entry stays the same object (what runs
+      // with it is not restarted).
+      const changed = new Set(changes.changed);
+      const servers = [...this.servers].filter(([name, c]) => c.connector !== undefined || next.has(name)).map(([name, c]): [string, McpServerConfig] => [name, changed.has(name) ? next.get(name)! : c]);
+      for (const name of changes.added) servers.push([name, next.get(name)!]);
+      this.servers.clear();
+      for (const [name, c] of servers) this.servers.set(name, c);
+      const kept = new Set([...this.servers.values()].flatMap((c) => [...refsOf(c)]));
+      await this.dropRefs(new Set(before.flatMap(([, c]) => [...refsOf(c)]).filter((r) => !kept.has(r))));
+      for (const name of changes.removed) this.emit({ kind: "server", name });
+      for (const name of changes.added) this.emit({ kind: "server", name });
+      for (const name of changes.changed) {
+        const access = sameEntry(old.get(name)!, next.get(name)!, true);
+        this.emit(access ? { kind: "server", name, access: true } : { kind: "server", name });
+      }
+      return changes;
+    });
+  }
+
+  /** `projects` as main folders of their repositories (MCP-181), duplicates dropped. */
+  private async projectsOf(paths: string[], seen = new Map<string, Promise<string>>()): Promise<string[]> {
+    const of = this.opts.projectOf;
+    if (!of) return paths;
+    const out: string[] = [];
+    // Each path's lookup started at once (side by side), each once.
+    for (const p of paths) if (!seen.has(p)) seen.set(p, of(p).catch(() => p));
+    for (const p of paths) {
+      const project = await seen.get(p)!;
+      if (!out.includes(project)) out.push(project);
+    }
+    return out;
   }
 
   private async dropRefs(refs: Set<string>): Promise<void> {
@@ -384,6 +551,16 @@ export class McpRegistry {
     this.tail = run;
     return run;
   }
+}
+
+/** Whether two entries are the same whatever the order of their fields and map keys; `run`: what runs only (no `projects`). */
+function sameEntry(a: McpServerConfig, b: McpServerConfig, run = false): boolean {
+  const strip = (c: McpServerConfig) => {
+    const out = serializeEntry(c);
+    if (run) delete out.projects;
+    return out;
+  };
+  return entryHash(strip(a)) === entryHash(strip(b));
 }
 
 function checkSettings(v: Record<string, unknown>): McpToolSettings {

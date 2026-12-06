@@ -84,6 +84,8 @@ function setup(opts: Partial<SessionManagerOptions> = {}) {
   const manager = new SessionManager({
     streamFn: llms.streamFn,
     modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+    // Groups on demand (TOOL-173): the start fits a 4K window again.
+    toolGroups: {},
     toolsFactory: createTools,
     worktreesDir: worktrees,
     maxConcurrent: 10,

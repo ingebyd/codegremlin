@@ -19,7 +19,10 @@ import {
   type QuestionAnsweredBy,
   type SessionMeta,
   type SessionModelRef,
+  type RoleChangeReason,
+  type RoleId,
   type StopInfo,
+  type ToolCallProgress,
   type ToolCallState,
   type ToolResultImage,
   type ToolResultTruncation,
@@ -32,6 +35,7 @@ import {
   type WebFetchResult,
   type WebSearchResult,
   type BrowserCallInfo,
+  type UserImage,
 } from "@code-gremlin/client";
 
 export type ToolStatus = "running" | "done" | "error";
@@ -118,7 +122,8 @@ export interface ToolDetail {
 export type HtmlFileOp = "write" | "edit" | "overwrite" | "save";
 
 export type TranscriptItem =
-  | { kind: "user"; key: string; text: string }
+  /** `images` (POLISH-176): the user's pictures with the message, absent when none. */
+  | { kind: "user"; key: string; text: string; images?: readonly UserImage[] }
   /** Reasoning of a reply. `live` while it is being streamed. */
   | { kind: "thinking"; key: string; text: string; live: boolean }
   /** Markdown text of a reply. `live`: the reply is being streamed, the caret ends it. */
@@ -252,6 +257,8 @@ export type TranscriptItem =
   | { kind: "compaction"; key: string; info: CompactionInfo }
   /** The session's model changed here (POLISH-085): the thin bar «Модель: A → B». */
   | { kind: "modelChange"; key: string; from: SessionModelRef; to: SessionModelRef; at: number }
+  /** The session's role changed here (ROLE-187): the thin bar «Роль: <name>». */
+  | { kind: "roleChange"; key: string; from: RoleId; to: RoleId; reason: RoleChangeReason; at: number }
   /** A compaction of the session's context is under way (`SessionMeta.compacting`). */
   | { kind: "compacting"; key: string; trigger: CompactionTrigger; method: CompactionMethodId; startedAt: number; queued?: boolean }
   /** The last compaction of the session failed (or the `compact` command did), until the next one starts. */
@@ -268,7 +275,12 @@ export type TranscriptItem =
    * The session's model is loading (or its load failed) while the turn waits for the reply (CONN-140): «Загрузка
    * модели… 12 с» in place of the reply's caret. `since`: when the load started (the daemon's, else first seen).
    */
-  | { kind: "modelLoad"; key: string; modelId: string; status: "loading" | "failed"; since: number; error?: ModelLoadState["error"] };
+  | { kind: "modelLoad"; key: string; modelId: string; status: "loading" | "failed"; since: number; error?: ModelLoadState["error"] }
+  /**
+   * The tool call the streamed reply is writing (POLISH-175): «Пишет diagram.html… 4,2 КБ» where its card will be.
+   * The reply's message replaces it with the card.
+   */
+  | { kind: "toolProgress"; key: string; call: ToolCallProgress };
 
 /**
  * A failed compaction as the transcript shows it: from the daemon's `compactionEnd` (the client's
@@ -308,6 +320,7 @@ export function transcriptItems(t: Pick<TranscriptState, "messages" | "streaming
     if (!failurePlaced && failure && m.timestamp > failure.at) placeFailure();
     if (m.role === "compaction") items.push({ kind: "compaction", key: `m${i}`, info: m.compaction });
     else if (m.role === "modelChange") items.push({ kind: "modelChange", key: `m${i}`, from: m.from, to: m.to, at: m.timestamp });
+    else if (m.role === "roleChange") items.push({ kind: "roleChange", key: `m${i}`, from: m.from, to: m.to, reason: m.reason, at: m.timestamp });
     else if (m.role === "user") {
       const origin = m.origin;
       const source = m.source ? { source: m.source } : {};
@@ -316,7 +329,7 @@ export function transcriptItems(t: Pick<TranscriptState, "messages" | "streaming
       else if (origin?.kind === "taskQuestion") items.push({ kind: "taskQuestion", key: `m${i}`, question: origin, at: m.timestamp, ...source });
       else if (origin?.kind === "taskNote") items.push({ kind: "taskNote", key: `m${i}`, note: origin, at: m.timestamp, ...source });
       else if (origin?.kind === "resume") items.push({ kind: "resumed", key: `m${i}`, at: m.timestamp });
-      else items.push({ kind: "user", key: `m${i}`, text: m.text });
+      else items.push({ kind: "user", key: `m${i}`, text: m.text, ...(m.images?.length ? { images: m.images } : {}) });
     } else if (m.role === "assistant") pushAssistant(items, m, i, t.toolCalls, options);
     // toolResult: shown in its call. notice: the daemon produces none in M2, and there is no text
     // for unknown codes; GUI tasks that add notices add their items here.
@@ -556,13 +569,25 @@ export function designWriteOp(result: string | undefined): HtmlFileOp {
   return "save";
 }
 
+/** Point edits of a drawing (CNV-170): `design_edit`, `design_insert`, `design_remove`, each with a `file` argument. */
+export const DESIGN_EDIT_TOOLS: ReadonlySet<string> = new Set(["design_edit", "design_insert", "design_remove"]);
+
 /**
- * The card of a `write` / `edit` of a `.html` file, or of a `design_write`, that did not fail (DES-144); null: a tool
- * row.
+ * The card of a `write` / `edit` of a `.html` file, of a `design_write`, or of a point edit of a drawing (CNV-170, an
+ * «Изменён» card like `edit`), that did not fail (DES-144); null: a tool row.
  */
 function htmlFileItem(key: string, state: ToolCallState): TranscriptItem | null {
-  if ((state.name !== "write" && state.name !== "edit" && state.name !== DESIGN_WRITE) || state.status !== "done" || state.truncated) return null;
+  const known = state.name === "write" || state.name === "edit" || state.name === DESIGN_WRITE || DESIGN_EDIT_TOOLS.has(state.name);
+  if (!known || state.status !== "done" || state.truncated) return null;
   const args = isRecord(state.args) ? state.args : {};
+  if (DESIGN_EDIT_TOOLS.has(state.name)) {
+    const file = typeof args.file === "string" ? args.file.trim() : "";
+    // A chat names a drawing like `design_write` (`card` is `card.html`); a path of another kind is no card.
+    const path = file && !/[/\\]/.test(file) && !/\.[^.\s]+$/u.test(file) ? `${file}.html` : file;
+    if (!path || !isHtmlPath(path)) return null;
+    const lint = lintCount(state);
+    return { kind: "htmlFile", key, callId: state.id, op: "edit", path, ...(lint !== undefined ? { lint } : {}) };
+  }
   if (state.name === DESIGN_WRITE) {
     const name = typeof args.name === "string" ? args.name.trim() : "";
     if (!name) return null;
@@ -585,7 +610,7 @@ function htmlFileItem(key: string, state: ToolCallState): TranscriptItem | null 
     kind: "htmlFile",
     key,
     callId: state.id,
-    op: state.name,
+    op: state.name === "write" ? "write" : "edit",
     path,
     ...(content !== undefined ? { bytes: utf8Length(content) } : {}),
     ...(lint !== undefined ? { lint } : {}),
@@ -713,7 +738,7 @@ const RUN_END: readonly TranscriptItem["kind"][] = ["turnStats", "turnError", "s
 const AGENT_WORK: readonly TranscriptItem["kind"][] = ["text", "thinking", "tool", "script", "planUpdate", "summaryCall", "question", "chipProposal", "chips", "memoryNote", "chatFinds", "webSearch", "webFetch", "browserCall", "htmlFile"];
 
 /** Items that close a turn after its last reply: the plan and the summary go before them (the plan before the summary). */
-const TURN_TAIL: readonly TranscriptItem["kind"][] = ["turnSummary", "turnChanges", "turnStats", "turnError", "stopped", "chipStopped", "openError", "taskReport", "taskQuestion", "taskNote", "compaction", "compacting", "compactionFailed", "modelChange"];
+const TURN_TAIL: readonly TranscriptItem["kind"][] = ["turnSummary", "turnChanges", "turnStats", "turnError", "stopped", "chipStopped", "openError", "taskReport", "taskQuestion", "taskNote", "compaction", "compacting", "compactionFailed", "modelChange", "roleChange"];
 
 /**
  * The turns' plans (CHAT-098): the `update_plan` calls leave the items, and each turn that set a plan gets its
@@ -870,7 +895,7 @@ export function withChipStop(items: TranscriptItem[], session: Pick<SessionMeta,
 /** A compaction row of a moment later than `t`. */
 function compactedAfter(item: TranscriptItem, t: number): boolean {
   if (item.kind === "compaction") return item.info.at > t;
-  if (item.kind === "modelChange") return item.at > t;
+  if (item.kind === "modelChange" || item.kind === "roleChange") return item.at > t;
   if (item.kind === "compactionFailed") return item.failure.at > t;
   return item.kind === "compacting" && item.startedAt > t;
 }
@@ -880,6 +905,14 @@ export function streamingItems(count: number, streaming: TranscriptState["stream
   if (!streaming) return [];
   const items: TranscriptItem[] = [];
   if (streaming.thinking.trim()) items.push({ kind: "thinking", key: `m${count}-thinking`, text: streaming.thinking, live: true });
+  // Tool calls under way (POLISH-175): their rows in place of the caret, after the reply's text if it has some. A
+  // `chapter` call is never drawn (PANEL-092), so it has no row either.
+  const calls = (streaming.toolCalls ?? []).filter((c) => c.name !== CHAPTER);
+  if (calls.length > 0) {
+    if (streaming.text.trim()) items.push({ kind: "text", key: `m${count}-text`, text: streaming.text, live: false });
+    for (const call of calls) items.push({ kind: "toolProgress", key: `m${count}-tool-${call.index}`, call });
+    return items;
+  }
   items.push({ kind: "text", key: `m${count}-text`, text: streaming.text, live: true });
   return items;
 }
@@ -931,7 +964,7 @@ export function withSessionError(items: TranscriptItem[], session: Pick<SessionM
  * Items that come after a turn without a turn of their own: chip reports, questions and notes, compaction strips
  * and lines, model changes, messages the model has not read yet (POLISH-121).
  */
-const AFTER_TURN: readonly TranscriptItem["kind"][] = ["taskReport", "taskQuestion", "taskNote", "compaction", "compacting", "compactionFailed", "modelChange", "waiting"];
+const AFTER_TURN: readonly TranscriptItem["kind"][] = ["taskReport", "taskQuestion", "taskNote", "compaction", "compacting", "compactionFailed", "modelChange", "roleChange", "waiting"];
 
 /** Items up to the last turn's end: chip reports and compactions that came after it are left out. */
 export function turnEnd(items: readonly TranscriptItem[]): number {
@@ -957,7 +990,7 @@ export function withWaiting(items: TranscriptItem[], waiting: TranscriptState["w
     else if (origin?.kind === "taskReport") out.push({ kind: "waiting", key, item: { kind: "taskReport", key: `${key}-m`, report: origin, at, ...source } });
     else if (origin?.kind === "taskQuestion") out.push({ kind: "waiting", key, item: { kind: "taskQuestion", key: `${key}-m`, question: origin, at, ...source } });
     else if (origin?.kind === "taskNote") out.push({ kind: "waiting", key, item: { kind: "taskNote", key: `${key}-m`, note: origin, at, ...source } });
-    else if (origin?.kind !== "resume") out.push({ kind: "waiting", key, item: { kind: "user", key: `${key}-m`, text: m.text } });
+    else if (origin?.kind !== "resume") out.push({ kind: "waiting", key, item: { kind: "user", key: `${key}-m`, text: m.text, ...(m.images?.length ? { images: m.images } : {}) } });
   });
   return out;
 }
@@ -980,7 +1013,7 @@ export function withModelLoad(
   // share is not this one's. The new prompt itself enters the transcript only after the load.
   const start = load.since ?? since;
   if (messages.some((m) => m.role === "assistant" && m.timestamp >= start)) return items;
-  if (streaming && (streaming.text.trim() || streaming.thinking.trim())) return items;
+  if (streaming && (streaming.text.trim() || streaming.thinking.trim() || streaming.toolCalls?.some((c) => c.name !== CHAPTER))) return items;
   const out = items.filter((it) => !(it.kind === "text" && it.live && !it.text.trim()));
   out.push({
     kind: "modelLoad",
@@ -1013,7 +1046,8 @@ export function reuseItems(prev: readonly TranscriptItem[], next: TranscriptItem
 function sameItem(a: TranscriptItem, b: TranscriptItem): boolean {
   switch (a.kind) {
     case "user":
-      return b.kind === "user" && a.text === b.text;
+      // The images too: a snapshot over its images budget drops older rows' data, and the row kept must drop it as well.
+      return b.kind === "user" && a.text === b.text && sameImages(a.images, b.images);
     case "thinking":
     case "text":
       return b.kind === a.kind && a.text === b.text && a.live === b.live;
@@ -1032,6 +1066,8 @@ function sameItem(a: TranscriptItem, b: TranscriptItem): boolean {
       return b.kind === a.kind && JSON.stringify(a.error) === JSON.stringify(b.error);
     case "stopped":
       return b.kind === "stopped";
+    case "toolProgress":
+      return b.kind === "toolProgress" && a.call.index === b.call.index && a.call.name === b.call.name && a.call.bytes === b.call.bytes && a.call.path === b.call.path && !!a.call.done === !!b.call.done;
     case "modelLoad":
       return b.kind === "modelLoad" && a.modelId === b.modelId && a.status === b.status && a.since === b.since && JSON.stringify(a.error) === JSON.stringify(b.error);
     case "turnChanges":
@@ -1079,6 +1115,8 @@ function sameItem(a: TranscriptItem, b: TranscriptItem): boolean {
       return b.kind === "compaction" && (a.info === b.info || JSON.stringify(a.info) === JSON.stringify(b.info));
     case "modelChange":
       return b.kind === "modelChange" && a.at === b.at && JSON.stringify([a.from, a.to]) === JSON.stringify([b.from, b.to]);
+    case "roleChange":
+      return b.kind === "roleChange" && a.at === b.at && a.from === b.from && a.to === b.to && a.reason === b.reason;
     case "compacting":
       return b.kind === "compacting" && a.trigger === b.trigger && a.method === b.method && a.startedAt === b.startedAt && a.queued === b.queued;
     case "compactionFailed":
@@ -1088,6 +1126,19 @@ function sameItem(a: TranscriptItem, b: TranscriptItem): boolean {
     case "waiting":
       return b.kind === "waiting" && sameItem(a.item, b.item);
   }
+}
+
+/**
+ * A user row's images: name (unique in the session), type, size and whether the data came. Never the base64 itself:
+ * this runs on every streamed delta, and a queue snapshot decodes new strings of the same image.
+ */
+function sameImages(a: readonly UserImage[] | undefined, b: readonly UserImage[] | undefined): boolean {
+  if (a === b) return true;
+  if ((a?.length ?? 0) !== (b?.length ?? 0)) return false;
+  return (a ?? []).every((x, i) => {
+    const y = b![i]!;
+    return x.name === y.name && x.mimeType === y.mimeType && x.bytes === y.bytes && (x.data === undefined) === (y.data === undefined);
+  });
 }
 
 /** Field by field: a script's calls may hold large arguments, compared on every streamed delta. */
@@ -1243,6 +1294,19 @@ function describeArgs(name: string, args: Record<string, unknown>, raw: unknown,
       const repeat = typeof args.repeat === "number" && args.repeat > 1 ? ` ×${Math.round(args.repeat)}` : "";
       return { subject: `${keys}${repeat}`, details: [], subjectArg: { name: "keys", text: keys } };
     }
+    case "canvas_add_frame":
+    case "canvas_add_node":
+    case "canvas_connect":
+    case "canvas_update":
+    case "canvas_remove":
+    case "canvas_read":
+    case "canvas_layout":
+    case "canvas_show": {
+      // CNV-171: a short line of what the call does; the canvas file (when named) in the expanded part.
+      const subject = canvasSubject(name, args);
+      const details: ToolDetail[] = str("canvas") ? [{ name: "canvas", text: str("canvas")! }] : [];
+      return { subject: subject || compactJson(raw), details, subjectArg: { name: "args", text: compactJson(raw) } };
+    }
     case WEB_FETCH: {
       const url = str("url") ?? "";
       const details: ToolDetail[] = typeof args.maxChars === "number" ? [{ name: "maxChars", text: String(args.maxChars) }] : [];
@@ -1251,6 +1315,38 @@ function describeArgs(name: string, args: Record<string, unknown>, raw: unknown,
     default:
       if (mcp) return { subject: compactJson(raw), details: [], subjectArg: { name: "args", text: prettyJson(raw) } };
       return { subject: compactJson(raw), details: [], subjectArg: { name: "args", text: compactJson(raw) } };
+  }
+}
+
+/**
+ * The line of a canvas tool's row (CNV-171): `landing.html · phone`, `box «Login»`, `b1 → b2 «ok»`, `f1: label «A»`,
+ * `f1, e2`, `TB`; the canvas tools that name nothing (`canvas_read`, `canvas_show`) show their canvas, else nothing.
+ */
+export function canvasSubject(name: string, args: Record<string, unknown>): string {
+  const str = (k: string) => (typeof args[k] === "string" ? (args[k] as string).trim() : "");
+  const quoted = (k: string) => (str(k) ? ` «${str(k)}»` : "");
+  switch (name) {
+    case "canvas_add_frame":
+      return [str("file"), str("size")].filter(Boolean).join(" · ") + quoted("label");
+    case "canvas_add_node":
+      return `${str("kind")}${quoted("label")}`.trim();
+    case "canvas_connect":
+      return str("from") || str("to") ? `${str("from")} → ${str("to")}${quoted("label")}` : "";
+    case "canvas_update": {
+      const changes = [
+        ...(typeof args.label === "string" ? [`label «${args.label}»`] : []),
+        ...(str("size") ? [`size ${str("size")}`] : []),
+        ...(str("file") ? [`file ${str("file")}`] : []),
+        ...(str("kind") ? [`kind ${str("kind")}`] : []),
+      ];
+      return str("id") ? `${str("id")}${changes.length ? `: ${changes.join(", ")}` : ""}` : "";
+    }
+    case "canvas_remove":
+      return Array.isArray(args.ids) ? args.ids.filter((x): x is string => typeof x === "string").join(", ") : "";
+    case "canvas_layout":
+      return str("direction").toUpperCase();
+    default:
+      return str("canvas");
   }
 }
 

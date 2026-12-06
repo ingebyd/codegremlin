@@ -237,6 +237,7 @@ export class Connectors {
     };
     const { entry, problem } = this.stored(s);
     if (!entry) return out;
+    if (entry.projects !== undefined) out.projects = [...entry.projects];
     if (problem) {
       out.status = "error";
       out.error = toUserError(problem);

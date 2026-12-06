@@ -58,11 +58,51 @@ export function isDesignFile(path: string): boolean {
  * app's `designs` or scratch folder) may be a symlink, and the real root is that parent's real folder plus the two names.
  */
 export async function resolveDesignPath(root: string | null | undefined, path: unknown, opts: { strictRoot?: boolean } = {}): Promise<DesignPath> {
+  const r = await resolveRootFile(root, path, opts, isDesignFile);
+  return r.ok ? r : { ok: false, code: r.code === "wrong_kind" ? "not_html" : r.code };
+}
+
+/** Why a path is not a canvas file of the session (CNV-169): as `DesignPathError`, `not_canvas` for the wrong kind. */
+export type CanvasPathError = "session_unknown" | "outside" | "not_canvas" | "missing";
+
+/**
+ * The real path of a canvas file (`<name>.canvas.json`, CNV-169) in the session's root, by the same rules as a drawing
+ * (`resolveDesignPath`). With `allowMissing` a file not there yet is taken when its folder is a real folder inside the
+ * root (the path it would be created at; `missing` when the folder is not there either).
+ */
+export async function resolveCanvasPath(
+  root: string | null | undefined,
+  path: unknown,
+  opts: { strictRoot?: boolean; allowMissing?: boolean; isCanvas: (path: string) => boolean },
+): Promise<{ ok: true; path: string; exists: boolean } | { ok: false; code: CanvasPathError }> {
+  const r = await resolveRootFile(root, path, opts, opts.isCanvas);
+  if (r.ok) return { ok: true, path: r.path, exists: true };
+  if (r.code !== "missing" || !opts.allowMissing || typeof path !== "string" || !root) return { ok: false, code: r.code === "wrong_kind" ? "not_canvas" : r.code };
+  // Not there yet: its folder must be (a real folder inside the real root), and nothing at the name, not even a link.
+  const realRoot = opts.strictRoot ? await ownFolders(root) : await realpath(root).catch(() => null);
+  if (!realRoot) return { ok: false, code: "session_unknown" };
+  const asked = isAbsolute(path) ? resolve(path) : resolve(realRoot, path);
+  if (!within(resolve(root), asked) && !within(realRoot, asked)) return { ok: false, code: "outside" };
+  const folder = await realpath(dirname(asked)).catch(() => null);
+  if (!folder) return { ok: false, code: "missing" };
+  if (folder !== realRoot && !within(realRoot, folder)) return { ok: false, code: "outside" };
+  const target = join(folder, basename(asked));
+  if (await lstat(target).catch(() => null)) return { ok: false, code: "outside" };
+  return { ok: true, path: target, exists: false };
+}
+
+/** `resolveDesignPath` for any kind of file `isKind` takes; `wrong_kind` for another kind. */
+async function resolveRootFile(
+  root: string | null | undefined,
+  path: unknown,
+  opts: { strictRoot?: boolean },
+  isKind: (path: string) => boolean,
+): Promise<{ ok: true; path: string } | { ok: false; code: "session_unknown" | "outside" | "wrong_kind" | "missing" }> {
   if (!root || !isAbsolute(root)) return { ok: false, code: "session_unknown" };
   if (typeof path !== "string" || path === "" || path.includes("\0")) return { ok: false, code: "outside" };
   // `..` would be folded before symlinks are followed (`link/../a.html` is not where `write` put it): refused.
   if (path.split(/[\\/]/).includes("..")) return { ok: false, code: "outside" };
-  if (!isDesignFile(path)) return { ok: false, code: "not_html" };
+  if (!isKind(path)) return { ok: false, code: "wrong_kind" };
   // A strict root's checks and its containment use one and the same real path (codex round 1).
   const realRoot = opts.strictRoot ? await ownFolders(root) : await realpath(root).catch(() => null);
   if (!realRoot) return { ok: false, code: "session_unknown" };
@@ -72,12 +112,12 @@ export async function resolveDesignPath(root: string | null | undefined, path: u
   const real = await realpath(asked).catch(() => null);
   if (!real) return { ok: false, code: "missing" };
   if (!within(realRoot, real)) return { ok: false, code: "outside" };
-  // The real file keeps a drawing's extension too (a link `page.html` to `secret.txt` is not a page).
-  if (!isDesignFile(real)) return { ok: false, code: "not_html" };
+  // The real file keeps the kind's name too (a link `page.html` to `secret.txt` is not a page).
+  if (!isKind(real)) return { ok: false, code: "wrong_kind" };
   // A regular file only (not a folder or a FIFO named `.html`).
   const st = await stat(real).catch(() => null);
   if (!st) return { ok: false, code: "missing" };
-  if (!st.isFile()) return { ok: false, code: "not_html" };
+  if (!st.isFile()) return { ok: false, code: "wrong_kind" };
   return { ok: true, path: real };
 }
 
@@ -85,6 +125,11 @@ export async function resolveDesignPath(root: string | null | undefined, path: u
  * The real path of `root` when it and its parent are plain folders (not symlinks) and `root` really sits at `<parent>/<name>` inside the
  * parent's own parent (GREMLIN_HOME): a link at `designs` would make any folder a trusted root otherwise (DES-150).
  */
+/** The real drawings root: by `ownFolders` for an app-owned (strict) root, else its real path; null when not usable. */
+export async function realDrawingsRoot(root: string, strict: boolean): Promise<string | null> {
+  return strict ? ownFolders(root) : realpath(root).catch(() => null);
+}
+
 async function ownFolders(root: string): Promise<string | null> {
   const parent = dirname(root);
   for (const d of [parent, root]) {

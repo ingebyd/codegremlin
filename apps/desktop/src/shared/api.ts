@@ -60,6 +60,11 @@ export interface UiPrefs {
   autoUpdate?: boolean;
   /** The built-in browser (BRW-154): main writes it, the page never needs to. */
   browser?: BrowserPrefs;
+  /**
+   * Save only (POLISH-176): the drafts' pictures, kept in a file of their own beside the state, so a keystroke in a draft
+   * does not write them again. `load` gives them back as `drafts.images`; null clears them.
+   */
+  draftImages?: DraftPrefs["images"] | null;
 }
 
 /** What the built-in browser remembers (BRW-154): the last address of the open tab, restored at the next start. */
@@ -88,6 +93,17 @@ export interface DraftPrefs {
   newSession?: string;
   /** Per session id; empty drafts are not kept. */
   sessions?: Record<string, string>;
+  /** Pictures of the drafts (POLISH-176): the new session screen's and per session id; none kept: absent. */
+  images?: { newSession?: DraftImagePrefs[]; sessions?: Record<string, DraftImagePrefs[]> };
+}
+
+/** A picture of a composer draft (POLISH-176), as the daemon will get it. */
+export interface DraftImagePrefs {
+  name: string;
+  /** `image/png`, `image/jpeg`, `image/gif` or `image/webp`. */
+  mimeType: string;
+  /** Base64. */
+  data: string;
 }
 
 export interface RightPanelPrefs {
@@ -349,7 +365,25 @@ export interface HtmlPreviewApi {
    * the layout width of the preview's switch, CSS px (main keeps it within `HTML_EXPORT_WIDTH`).
    */
   export(sessionId: string, path: string, format: HtmlExportFormat, width: number): Promise<HtmlExportResult>;
+  /**
+   * A PNG of the page's viewport at `width` x `height` CSS px, for a frame of «Холст» nobody works with (CNV-169):
+   * rendered in the export's hidden window (no network), kept by the file's version and the size. Absent outside the app.
+   */
+  snapshot?(sessionId: string, path: string, width: number, height: number, requestId?: string): Promise<HtmlSnapshotResult>;
+  /**
+   * The frame that asked `snapshot` with `requestId` no longer wants it (its canvas closed, it went live): a render not
+   * started yet is skipped and answers `canceled` (REL-195).
+   */
+  cancelSnapshot?(requestId: string): void;
 }
+
+/** A frame's snapshot (CNV-169): the PNG as a `data:` URL, the file's version and the size it was rendered at. */
+export type HtmlSnapshotResult =
+  | { ok: true; path: string; size: number; mtimeMs: number; width: number; height: number; dataUrl: string }
+  | HtmlPreviewFailure
+  | { ok: false; code: "render_failed"; size?: number }
+  /** The frame no longer wanted it (`cancelSnapshot`): nothing was rendered. */
+  | { ok: false; code: "canceled"; size?: number };
 
 /** What «PNG» / «PDF» of the preview make (DES-145). */
 export type HtmlExportFormat = "png" | "pdf";
@@ -506,6 +540,10 @@ export const IPC = {
   htmlReveal: "html:reveal",
   /** «PNG» / «PDF» of the preview (DES-145): `(sessionId, path, format, width)`. */
   htmlExport: "html:export",
+  /** A frame's snapshot on «Холст» (CNV-169): `(sessionId, path, width, height, requestId?)`. */
+  htmlSnapshot: "html:snapshot",
+  /** `(requestId: string)`: a frame's snapshot nobody waits for any more (REL-195). */
+  htmlSnapshotCancel: "html:snapshotCancel",
   /** The built-in browser (BRW-154): the state (invoke), its changes (main to the window), a command, the page's area. */
   browserState: "browser:state",
   browserChanged: "browser:changed",

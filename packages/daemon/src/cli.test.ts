@@ -7,6 +7,7 @@ import { writeDaemonInfo } from "./daemon-info.ts";
 import { localModel } from "./models.ts";
 import { PROTOCOL_VERSION } from "./protocol.ts";
 import { renderPrompt, systemPromptBuilder } from "./prompts/index.ts";
+import { TOOL_GROUPS } from "./tool-groups.ts";
 import { startServer, type DaemonServer } from "./server.ts";
 import { SessionManager } from "./sessions.ts";
 import { createFakeLlm, deferred, type FakeLlm } from "./testing/fake-llm.ts";
@@ -191,12 +192,16 @@ describe("renderPrompt", () => {
   });
 
   test("the shipped system prompt is short and fully rendered", () => {
-    const text = systemPromptBuilder()({ cwd: "/work/$&repo" });
+    // As the daemon starts a session (TOOL-173): the core and the list of tool groups, no group's rules.
+    const groups = TOOL_GROUPS.map((g) => ({ name: g.name, line: g.line }));
+    const text = systemPromptBuilder()({ cwd: "/work/$&repo", groups, groupDocs: [] });
     expect(text).toContain("Working folder: /work/$&repo");
     expect(text).not.toMatch(/\{\{\w+\}\}/);
-    for (const tool of ["read", "write", "edit", "bash"]) expect(text).toContain(`\`${tool}\``);
-    // SPEC 6.2: up to ~1000 tokens; ~4 characters per token for English. The drawing rule (DES-142) adds ~500.
-    expect(text.length).toBeLessThan(4600);
+    for (const tool of ["read", "write", "edit", "bash", "tools_enable"]) expect(text).toContain(`\`${tool}\``);
+    // SPEC 6.2: up to ~1000 tokens; ~4 characters per token for English. The groups' rules come with `tools_enable`.
+    expect(text.length).toBeLessThan(3800);
+    // Every group's rules at once (a daemon without groups on demand) were 4800 before TOOL-173.
+    expect(systemPromptBuilder()({ cwd: "/work/$&repo" }).length).toBeLessThan(4900);
   });
 });
 

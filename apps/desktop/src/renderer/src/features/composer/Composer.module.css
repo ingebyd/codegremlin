@@ -202,6 +202,60 @@
   color: var(--bypass);
 }
 
+/*
+ * Web data in the context (POLISH-184): a 14 shield after the mode, in a 28 box like the mode's; warn color, the
+ * error red in Bypass (nothing asks there). The tooltip opens above it, left-aligned, wrapping at 320.
+ */
+.webTaint {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--warn-text);
+  cursor: default;
+}
+.webTaint:focus-visible {
+  outline: var(--focus-ring);
+}
+.webTaintBypass {
+  color: var(--error-text);
+}
+.webTaintTip {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 3;
+  width: max-content;
+  max-width: 320px;
+  height: auto;
+  padding: 6px 10px;
+  white-space: normal;
+  /* A long search query or domain breaks inside (codex round 1). */
+  overflow-wrap: anywhere;
+  /* The pointer may rest on the text (codex round 2): it is a part of the shield, the gap bridged below. */
+  pointer-events: auto;
+  cursor: default;
+}
+.webTaintTip::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 6px;
+}
+.webTaintLines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  text-align: left;
+}
+
 /* Model: 28, radius 6, gap 6, padding 0 8; dot 6; model mono 12 text-1; connection mono 12 text-3; chevron 14. */
 .model {
   /* Shrinks before the send button is pushed out: long ids and addresses are cut with an ellipsis. */
@@ -400,4 +454,109 @@
 }
 .loadFailed {
   color: var(--error-text);
+}
+
+/*
+ * Pictures of the draft (POLISH-176): a row of thumbnails over the text, the box's whole width (the inline layout wraps
+ * it onto a line of its own). Not in design.pen.
+ */
+.inline {
+  flex-wrap: wrap;
+}
+.images {
+  flex: 0 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.imageChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 6px 0 0;
+  list-style: none;
+}
+/*
+ * A picture of the draft (POLISH-180, after Claude Code): the thumbnail alone, 64 tall in the picture's proportions
+ * (from 32 to 160 wide; a picture past them is shown whole, not cropped), rounded; a zoom-in cursor; «×» over its top right corner only on hover or keyboard focus; the
+ * mark of a model without vision at its bottom left.
+ */
+.imageChip {
+  position: relative;
+  flex: none;
+}
+.imageOpen {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.imageOpen:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.imageThumb {
+  display: block;
+  height: 64px;
+  width: auto;
+  min-width: 32px;
+  max-width: 160px;
+  object-fit: contain;
+}
+.imageNoVision {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.66);
+  color: #e8b060;
+  cursor: help;
+}
+.imageRemove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--text-1);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+.imageChip:hover .imageRemove,
+.imageChip:has(:focus-visible) .imageRemove {
+  opacity: 1;
+  pointer-events: auto;
+}
+.imageRemove:hover {
+  background: var(--raised);
+}
+.imageRemove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.imageError {
+  font-size: 12.5px;
+  color: var(--error-text);
+}
+.dropTarget {
+  box-shadow: inset 0 0 0 2px var(--accent);
 }

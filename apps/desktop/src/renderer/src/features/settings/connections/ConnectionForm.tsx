@@ -11,7 +11,7 @@ import { SettingsRow, TextValue } from "../SettingsRows";
 import { errorText } from "./errors";
 import s from "./ConnectionForm.module.css";
 
-export const CONNECTION_TYPES: readonly ConnectionType[] = ["llama.app", "lmstudio", "openai-compatible", "anthropic", "openai"];
+export const CONNECTION_TYPES: readonly ConnectionType[] = ["llama.app", "lmstudio", "omlx", "openai-compatible", "anthropic", "openai"];
 const FORMATS: readonly ConversationFormat[] = ["chat", "responses", "messages"];
 
 /** Formats a type allows and its default (the daemon's `formatsOf` / `defaultFormat`, SPEC 4.1). */
@@ -26,6 +26,7 @@ const defaultFormat = (type: ConnectionType): ConversationFormat => formatsOf(ty
 export const DEFAULT_URLS: Record<ConnectionType, string> = {
   "llama.app": "http://127.0.0.1:9931/v1",
   lmstudio: "http://127.0.0.1:1234/v1",
+  omlx: "http://127.0.0.1:8000/v1",
   "openai-compatible": "",
   anthropic: "https://api.anthropic.com",
   openai: "https://api.openai.com/v1",
@@ -48,6 +49,13 @@ export interface ConnectionFormProps {
   onEdit?(): void;
   /** The daemon takes `kind` (protocol 2, POLISH-066): else the form has no «Где сервер». Default true. */
   knowsKind?: boolean;
+  /** The daemon knows type `omlx` (protocol 43, CONN-169): else the type is not offered. Default true. */
+  knowsOmlx?: boolean;
+  /**
+   * A new connection starts with this type and address (CONN-169: a found server that wants a key), the focus in
+   * the key field: the user types their own key.
+   */
+  initial?: { type: ConnectionType; url: string };
 }
 
 type ConnectionKind = "local" | "cloud";
@@ -64,14 +72,16 @@ export function addressKind(url: string): ConnectionKind {
 
 type KeyState = { kind: "keep" } | { kind: "new"; value: string } | { kind: "remove" };
 
-export function ConnectionForm({ connection: c, busy, error, test, onTest, onSubmit, onCancel, onRemove, onEdit, knowsKind = true }: ConnectionFormProps) {
+export function ConnectionForm({ connection: c, busy, error, test, onTest, onSubmit, onCancel, onRemove, onEdit, knowsKind = true, knowsOmlx = true, initial }: ConnectionFormProps) {
   const { t } = useTranslation();
   const ids = useId();
-  const [type, setTypeState] = useState<ConnectionType>(c?.type ?? "openai-compatible");
+  const draft = c ? undefined : initial;
+  const startType = c?.type ?? draft?.type ?? "openai-compatible";
+  const [type, setTypeState] = useState<ConnectionType>(startType);
   const [name, setName] = useState(c?.name ?? "");
-  const [url, setUrlState] = useState(c?.url ?? DEFAULT_URLS["openai-compatible"]);
-  const [urlTouched, setUrlTouched] = useState(!!c);
-  const [format, setFormatState] = useState<ConversationFormat>(c?.format ?? defaultFormat("openai-compatible"));
+  const [url, setUrlState] = useState(c?.url ?? draft?.url ?? DEFAULT_URLS["openai-compatible"]);
+  const [urlTouched, setUrlTouched] = useState(!!c || !!draft);
+  const [format, setFormatState] = useState<ConversationFormat>(c?.format ?? defaultFormat(startType));
   const [key, setKeyState] = useState<KeyState>(c?.hasKey ? { kind: "keep" } : { kind: "new", value: "" });
   // The kind picked in this form; until then the saved one, which the daemon drops with a new URL or type.
   const [kindPicked, setKindPicked] = useState<ConnectionKind | null>(null);
@@ -109,7 +119,7 @@ export function ConnectionForm({ connection: c, busy, error, test, onTest, onSub
     return out;
   };
 
-  const typeItems: MenuEntry[] = CONNECTION_TYPES.map((x) => ({ id: x, label: t(`settingsConnections.form.types.${x}`) }));
+  const typeItems: MenuEntry[] = CONNECTION_TYPES.filter((x) => knowsOmlx || x !== "omlx" || type === "omlx").map((x) => ({ id: x, label: t(`settingsConnections.form.types.${x}`) }));
   const formatItems: MenuEntry[] = formats.map((x) => ({ id: x, label: t(`settingsConnections.form.formats.${x}`) }));
   const kindItems: MenuEntry[] = (["local", "cloud"] as const).map((x) => ({ id: x, label: t(`connectionKind.${x}`) }));
 
@@ -148,6 +158,7 @@ export function ConnectionForm({ connection: c, busy, error, test, onTest, onSub
             placeholder={t("settingsConnections.form.keyPlaceholder")}
             value={key.value}
             onChange={(e) => setKey({ kind: "new", value: e.target.value })}
+            autoFocus={!!draft}
           />
         </span>
         {c?.hasKey && (
@@ -196,7 +207,7 @@ export function ConnectionForm({ connection: c, busy, error, test, onTest, onSub
               placeholder={t("settingsConnections.form.namePlaceholder")}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              autoFocus={!c}
+              autoFocus={!c && !draft}
             />
           </span>
         </SettingsRow>

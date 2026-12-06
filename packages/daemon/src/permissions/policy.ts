@@ -21,15 +21,27 @@
 // a loopback address (a dev server) runs in auto without asking and a port is no reason by itself; a private address
 // or another scheme is dangerous. `browser_click` asks in ask. `browser_type`, and `browser_key` with keys that type or
 // may send a form, ask in ask and auto (`browser_input`), never with «Всегда».
+//
+// Point edits of a drawing (CNV-170): `design_edit`, `design_insert`, `design_remove` are decided like `edit` of their
+// `file` in a session with a folder. In a chat they run like `design_write`: the tool itself reaches only the chat's own
+// drawings folder under `GREMLIN_HOME`.
+//
+// The canvas (CNV-171): `canvas_read` and `canvas_show` only read a canvas of the session's root or open it in the
+// panel. The tools that change a canvas are decided like `edit` of the canvas file (`args.canvas`, its default name) in
+// a session with a folder, and run like `design_write` in a chat (the store reaches only its drawings folder).
+import { execFile, spawn } from "node:child_process";
+import { constants } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import { homedir } from "node:os";
+import { canvasArg, CANVAS_WRITE_TOOLS } from "../canvas/tools.ts";
 import { resolvePath } from "../tools/common.ts";
-import type { McpScope, PermissionMode, PermissionReason, PermissionRule } from "../protocol.ts";
+import type { McpScope, PermissionMode, PermissionReason, PermissionRule, RoleId, RoleWrites } from "../protocol.ts";
 import { isIP } from "node:net";
 import { addressKind, isLoopbackName } from "../web/address.ts";
 import { addressesOf, bareHost, inspectTarget, parseUrl, type Resolver, systemResolver } from "../web/net.ts";
-import { analyzeBash } from "./analyze.ts";
+import { analyzeBash, type AnalyzeContext, type BashAnalysis } from "./analyze.ts";
 import { gitMetadataPath, outsidePath, physicalPath } from "./paths.ts";
-import { commandRule, hasUnsafeArgs, isValidPattern, patternWords, sameRule, startsWith } from "./rules.ts";
+import { commandRule, hasUnsafeArgs, isValidPattern, patternWords, programName, sameRule, startsWith } from "./rules.ts";
 import type { PermissionRules } from "./store.ts";
 
 export interface CallContext {
@@ -60,8 +72,15 @@ export interface CallContext {
     resolve?: Resolver;
     signal?: AbortSignal;
   };
+  /** The session is a chat (POLISH-113): no folder; the point edits of a drawing reach only its drawings folder. */
+  chat?: boolean;
   /** The turn read web content (WEB-135, layer 3): the `web_tainted` reason its risky calls are asked with. */
   taint?: PermissionReason;
+  /**
+   * The session's role does not write code (ROLE-186): `none` (Ревьюер) or `plan` (PM: `.md` files only). Calls that
+   * change other files ask (`role_limit`) in ask and auto, with no «Всегда».
+   */
+  roleLimit?: { role: RoleId; writes: Exclude<RoleWrites, "any"> };
 }
 
 export type Decision =
@@ -84,26 +103,212 @@ export type Decision =
  * only the daemon's own memory files, which the user sees and edits; `chats_search` / `chat_read` (MEM-129) only read
  * the user's own chats. `design_list` / `design_read` (DES-142) only read the drawing knowledge embedded in the daemon;
  * `design_write` writes only an `.html` file into the chat's own drawings folder under `GREMLIN_HOME`; `design_show`
- * (DES-144) only opens a drawing of the session's own drawings root in the preview.
+ * (DES-144) only opens a drawing of the session's own drawings root in the preview; `canvas_read` / `canvas_show`
+ * (CNV-171) only read a canvas of that root or open it on «Холст». `tools_enable` (TOOL-173) only puts a
+ * tool group's definitions and rules in the session's next requests: each call of a group's tool is checked as before.
+ * `skill_read` (ROLE-186) only reads a document of the session's role embedded in the daemon. `color_contrast` (ROLE-191) only computes.
  */
-const ALWAYS_ALLOWED = new Set(["browser_read", "browser_find", "browser_scroll", "browser_screenshot", "browser_console", "browser_network", "browser_tabs", "start_task", "message_task", "list_tasks", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read", "web_search", "design_list", "design_read", "design_write", "design_show"]);
+const ALWAYS_ALLOWED = new Set(["browser_read", "browser_find", "browser_scroll", "browser_screenshot", "browser_console", "browser_network", "browser_tabs", "start_task", "message_task", "list_tasks", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read", "web_search", "design_list", "design_read", "design_write", "design_show", "tools_enable", "canvas_read", "canvas_show", "skill_read", "color_contrast"]);
 const FILE_EDIT_TOOLS = new Set(["write", "edit"]);
+/** Point edits of a drawing (CNV-170): their file is `args.file`, trimmed as the tool trims it. */
+const DESIGN_EDIT_TOOLS = new Set(["design_edit", "design_insert", "design_remove"]);
 
 /** Calls a turn that read web content asks about (WEB-135, layer 3): they act, or reach other sessions or memory. */
 export function taintedCall(call: Pick<CallContext, "tool" | "mcp"> & { args?: unknown }): boolean {
   if (call.mcp) return !call.mcp.readOnly;
   if (call.tool === "dev_server") return devServerStart(call.args) !== null;
-  return ["bash", "write", "edit", "design_write", "start_task", "message_task", "memory_write"].includes(call.tool);
+  if (CANVAS_WRITE_TOOLS.has(call.tool)) return true;
+  return ["bash", "write", "edit", "design_write", "design_edit", "design_insert", "design_remove", "start_task", "message_task", "memory_write"].includes(call.tool);
 }
 
 export async function decide(call: CallContext, rules: PermissionRules, home: string = homedir()): Promise<Decision> {
   if (call.mode === "bypass") return { allow: true };
   const decision = await decideMode(call, rules, home);
-  if (!call.taint || !taintedCall(call)) return decision;
-  // No «Всегда» on a card of a turn that read web content: the page may have steered the call, and a rule would outlive
-  // the turn.
-  if (decision.allow) return { allow: false, dangerous: false, reasons: [call.taint] };
-  return { allow: false, dangerous: decision.dangerous, reasons: [...decision.reasons, call.taint] };
+  const extra: PermissionReason[] = [];
+  if (call.taint && taintedCall(call)) extra.push(call.taint);
+  if (call.roleLimit && (await changesFiles(call, rules, home))) extra.push({ code: "role_limit", params: { role: call.roleLimit.role, tool: call.tool } });
+  if (extra.length === 0) return decision;
+  // No «Всегда» on such a card: the page may have steered the call (a rule would outlive the turn), and a rule made in a
+  // read-only role would let the call through in every other session of the project.
+  if (decision.allow) return { allow: false, dangerous: false, reasons: extra };
+  return { allow: false, dangerous: decision.dangerous, reasons: [...decision.reasons, ...extra] };
+}
+
+/**
+ * Commands a read-only role (ROLE-186) runs without asking: they only look at files and git history. Tests, type checks
+ * and builds run the project's code, which may write anything: they ask.
+ */
+const READ_ONLY_COMMANDS: readonly string[] = [
+  "ls", "cat", "head", "tail", "wc", "pwd", "echo", "true", "false", "cd", "grep", "rg", "find", "tree", "stat", "which", "diff",
+  "git status", "git diff", "git log", "git show", "git blame",
+];
+/**
+ * Arguments that make a read-only command write a file or run another program (`find -delete`, `find -exec`,
+ * `git diff --output=f`, `git diff --ext-diff`, `rg --pre cmd`, `rg --hostname-bin cmd`, `tree -o f`); `=` forms count
+ * by their name. `file` is not among the commands: `file -C` writes a compiled magic file.
+ */
+const WRITING_ARGS = new Set(["-delete", "-fprint", "-fprint0", "-fprintf", "-fls", "-exec", "-execdir", "-ok", "-okdir", "--output", "--ext-diff", "--textconv", "--pre", "--pre-glob", "--hostname-bin"]);
+
+/**
+ * The analysis of `command` for `call`, made once per decision (ROLE-186): the mode's check and the role's look at the
+ * same command, and an analysis expands globs and looks at the disk.
+ */
+const analyses = new WeakMap<CallContext, Map<string, Promise<BashAnalysis>>>();
+function analyzeOnce(call: CallContext, command: string, ctx: AnalyzeContext): Promise<BashAnalysis> {
+  let own = analyses.get(call);
+  if (!own) analyses.set(call, (own = new Map()));
+  const key = JSON.stringify([command, ctx.cwd, ctx.root, ctx.home, ctx.deny]);
+  let made = own.get(key);
+  if (!made) own.set(key, (made = analyzeBash(command, ctx)));
+  return made;
+}
+
+/** Whether `call` may change files its role does not write (ROLE-186, `CallContext.roleLimit`). */
+async function changesFiles(call: CallContext, rules: PermissionRules, home: string): Promise<boolean> {
+  // An MCP tool its server does not mark read-only may write; a task (a chip) or a message to one may work as another role.
+  if (call.mcp) return !call.mcp.readOnly;
+  if (call.tool === "start_task" || call.tool === "message_task") return true;
+  if (FILE_EDIT_TOOLS.has(call.tool)) {
+    if (call.roleLimit?.writes !== "plan") return true;
+    // PM writes its plan documents: a Markdown file, as the filesystem has it (a link named `.md` to code is code, and
+    // a file with another hard link may be code under its other name).
+    const path = typeof (call.args as { path?: unknown } | null | undefined)?.path === "string" ? (call.args as { path: string }).path : "";
+    const real = await physicalPath(resolvePath(call.cwd, path));
+    if (!/\.md$/i.test(real)) return true;
+    const links = await stat(real).then((st) => st.nlink, () => 1);
+    return links > 1;
+  }
+  if (DESIGN_EDIT_TOOLS.has(call.tool) || CANVAS_WRITE_TOOLS.has(call.tool)) return !call.chat;
+  if (call.tool === "dev_server") return devServerStart(call.args) !== null;
+  if (call.tool !== "bash") return false;
+  const command = typeof (call.args as { command?: unknown } | null | undefined)?.command === "string" ? (call.args as { command: string }).command : "";
+  const analysis = await analyzeOnce(call, command, { cwd: call.cwd, root: await physicalPath(call.scope), home, deny: rules.denyList() });
+  if (analysis.writes.length > 0) return true;
+  const readOnly = READ_ONLY_COMMANDS.map(patternWords);
+  const unsafe = analysis.parts.some((p) => {
+    if (!p.argv || p.noRule) return true;
+    if (p.argv.slice(1).some((a) => WRITING_ARGS.has(a.split("=")[0]!))) return true;
+    if (p.argv[0] === "tree" && p.argv.includes("-o")) return true;
+    return !readOnly.some((r) => startsWith(p.argv!, r));
+  });
+  if (unsafe) return true;
+  // Git runs helpers its configuration names (REL-193): an external diff program, a textconv filter, a clean filter,
+  // an fsmonitor hook, a signature program, a submodule's own git. A git part runs only when no helper it would start
+  // is configured where it runs, or its own flags turn them off.
+  const program = (p: (typeof analysis.parts)[number]) => programName(p.argv![0]!);
+  const git = analysis.parts.filter((p) => program(p) === "git");
+  if (git.length === 0) return false;
+  // A `cd` may take the git command to another repository, with its own configuration: ask.
+  if (analysis.parts.some((p) => program(p) === "cd" || program(p) === "pushd")) return true;
+  // Each git program as the command names it (`git` from PATH, `/usr/bin/git`): another git reads other system settings.
+  for (const bin of new Set(git.map((p) => p.argv![0]!))) {
+    const helpers = await gitHelpers(call.cwd, bin);
+    if (helpers.always || (helpers.diff && git.some((p) => p.argv![0] === bin && !diffHelpersOff(p.argv!)))) return true;
+  }
+  return false;
+}
+
+/** Whether `arg` is `long` or an abbreviation git takes for it (`--ext-d` for `--ext-diff`). */
+function longOption(arg: string, long: string): boolean {
+  const name = arg.split("=")[0]!;
+  return name.length > 3 && long.startsWith(name);
+}
+
+/**
+ * Whether a read-only git command's own flags turn off the diff helpers its configuration may name (REL-193): `diff`,
+ * `show` and `log` run no external diff or textconv filter with `--no-ext-diff --no-textconv` right after the
+ * subcommand and nothing that turns one on again, `blame` no textconv filter with `--no-textconv` first; `status` runs neither unless a verbose flag shows a
+ * diff. Abbreviated options count as git reads them.
+ */
+function diffHelpersOff(argv: readonly string[]): boolean {
+  const args = argv.slice(2);
+  const on = (long: string) => args.some((a) => longOption(a, long));
+  // Right after the subcommand (codex round 1): elsewhere the word may be a path after `--` or another option's value.
+  const first = new Set(args.slice(0, 2));
+  switch (argv[1]) {
+    case "diff":
+    case "show":
+    case "log":
+      return first.has("--no-ext-diff") && first.has("--no-textconv") && !on("--ext-diff") && !on("--textconv");
+    case "blame":
+      return args[0] === "--no-textconv" && !on("--textconv");
+    case "status":
+      return !args.some((a) => (/^-[A-Za-z]+$/.test(a) && a.includes("v")) || longOption(a, "--verbose"));
+    default:
+      return false;
+  }
+}
+
+/**
+ * Configuration keys that make a read-only git command run another program (REL-193). Diff helpers (an external diff,
+ * a diff driver's command, a textconv filter) have flags that turn them off; the rest have none: a clean filter (a
+ * diff or status of a changed file runs it), an fsmonitor hook, a signature program (`--show-signature`,
+ * `log.showSignature`), and an initialized submodule (status and diff run git in it, with its own configuration).
+ */
+const GIT_HELPER_KEYS = "^(diff\\.external|diff\\..+\\.(textconv|command)|core\\.fsmonitor|filter\\..+\\.(clean|smudge|process)|gpg\\.program|gpg\\..+\\.program|submodule\\..+\\.url|core\\.alternaterefscommand|extensions\\.partialclone|remote\\..+\\.promisor)$";
+const DIFF_HELPER = /^diff\./;
+
+/**
+ * Which helper programs `git` (the program word of the command), run in `cwd` with the daemon's environment (which bash
+ * inherits), may start (REL-193): `diff`, those the command's flags can turn off (`GIT_EXTERNAL_DIFF` too); `always`,
+ * those they cannot: `GIT_HELPER_KEYS` (`core.fsmonitor` only when it names a program, not a boolean), a
+ * `post-index-change` hook (status may write the index), a gitlink in the index. Configuration of every scope counts,
+ * includes too; a git that cannot answer counts as one that may start both. The checks themselves start no helper:
+ * the index is read only once the configuration names none, with fsmonitor off.
+ */
+export async function gitHelpers(cwd: string, git = "git", given: NodeJS.ProcessEnv = process.env): Promise<{ diff: boolean; always: boolean }> {
+  const unsure = { diff: true, always: true };
+  // `GIT_CONFIG` makes `git config` read that one file, while diff, show and log read the usual ones (codex round 2).
+  const { GIT_CONFIG: _, ...env } = given;
+  const run = (args: string[]) =>
+    new Promise<{ code: number | null; stdout: string }>((resolve) => {
+      execFile(git, args, { cwd, env, timeout: 5000 }, (error, stdout) => {
+        const code = error ? (typeof (error as { code?: unknown }).code === "number" ? (error as { code: number }).code : null) : 0;
+        resolve({ code, stdout: error ? "" : stdout });
+      });
+    });
+  const config = await run(["config", "--get-regexp", GIT_HELPER_KEYS]);
+  // Exit 1: no such key.
+  if (config.code !== 0 && config.code !== 1) return unsure;
+  let diff = Boolean(env.GIT_EXTERNAL_DIFF);
+  for (const line of config.stdout.split("\n").filter(Boolean)) {
+    const space = line.indexOf(" ");
+    const key = space < 0 ? line : line.slice(0, space);
+    const value = space < 0 ? "" : line.slice(space + 1).trim();
+    if (DIFF_HELPER.test(key)) diff = true;
+    else if (key !== "core.fsmonitor" || !/^(true|false|yes|no|on|off|1|0|)$/i.test(value)) return { diff, always: true };
+  }
+  // Outside a repository (128) git reads no index and runs no hook.
+  const hook = await run(["rev-parse", "--path-format=absolute", "--git-path", "hooks/post-index-change"]);
+  if (hook.code === 128) return { diff, always: false };
+  if (hook.code !== 0) return unsure;
+  if (await access(hook.stdout.trim(), constants.X_OK).then(() => true, () => false)) return { diff, always: true };
+  // A gitlink in the index (a submodule, also one without `.gitmodules` or its `url`, security review): status and diff
+  // may run git in its folder, with that repository's own configuration. The whole index (`:/`), also from a subfolder;
+  // read as it comes, up to the first gitlink.
+  const gitlink = await new Promise<boolean | null>((resolve) => {
+    const child = spawn(git, ["-c", "core.fsmonitor=false", "ls-files", "--stage", "--", ":/"], { cwd, env, stdio: ["ignore", "pipe", "ignore"] });
+    let rest = "";
+    let found = false;
+    const timer = setTimeout(() => child.kill(), 5000);
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      const lines = (rest + chunk).split("\n");
+      rest = lines.pop()!;
+      if (!found && lines.some((l) => l.startsWith("160000 "))) {
+        found = true;
+        child.kill();
+      }
+    });
+    child.on("error", () => resolve(null));
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (!found && rest.startsWith("160000 ")) found = true;
+      resolve(found ? true : code === 0 ? false : null);
+    });
+  });
+  if (gitlink === null) return unsure;
+  return { diff, always: gitlink };
 }
 
 /**
@@ -233,6 +438,7 @@ function devServerStart(args: unknown): { command: string; cwd?: string } | null
 
 async function decideMode(call: CallContext, rules: PermissionRules, home: string): Promise<Decision> {
   if (ALWAYS_ALLOWED.has(call.tool)) return { allow: true };
+  if (call.chat && (DESIGN_EDIT_TOOLS.has(call.tool) || CANVAS_WRITE_TOOLS.has(call.tool)) && !call.mcp) return { allow: true };
   // `dev_server` (BRW-155): `start` is a command like `bash`'s, run in its folder; the other actions are not asked about.
   if (call.tool === "dev_server" && !call.mcp) {
     const start = devServerStart(call.args);
@@ -265,8 +471,16 @@ async function decideMode(call: CallContext, rules: PermissionRules, home: strin
     };
   }
 
-  if (call.tool === "read" || FILE_EDIT_TOOLS.has(call.tool)) {
-    const path = typeof args.path === "string" ? args.path : "";
+  if (call.tool === "read" || FILE_EDIT_TOOLS.has(call.tool) || DESIGN_EDIT_TOOLS.has(call.tool) || CANVAS_WRITE_TOOLS.has(call.tool)) {
+    const path = DESIGN_EDIT_TOOLS.has(call.tool)
+      ? typeof args.file === "string"
+        ? args.file.trim()
+        : ""
+      : CANVAS_WRITE_TOOLS.has(call.tool)
+        ? canvasArg(args.canvas)
+        : typeof args.path === "string"
+          ? args.path
+          : "";
     const outside = await outsidePath(resolvePath(call.cwd, path), "/", root);
     if (outside) return { allow: false, dangerous: true, reasons: [{ code: "outside_worktree", params: { path: outside } }] };
     if (call.tool === "read") return { allow: true };
@@ -312,7 +526,7 @@ async function decideCommand(call: CallContext, rules: PermissionRules, home: st
     const git = outside ? null : await gitMetadataPath(cwd, "/");
     if (git) reasons.push({ code: "git_metadata", params: { path: git } });
   }
-  const analysis = await analyzeBash(command, { cwd, root, home, deny: rules.denyList() });
+  const analysis = await analyzeOnce(call, command, { cwd, root, home, deny: rules.denyList() });
   for (const d of analysis.denied) reasons.push({ code: "denylist", params: { pattern: d.pattern, command: d.command } });
   for (const path of analysis.outside) reasons.push({ code: "outside_worktree", params: { path } });
   for (const path of analysis.gitMetadata) reasons.push({ code: "git_metadata", params: { path } });

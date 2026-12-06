@@ -178,6 +178,30 @@ describe("in the window", () => {
     expect(api.read).toHaveBeenCalledWith("s1", "poster.html");
   });
 
+  test("point edits of a drawing (CNV-170) show as the «Изменён» card of their file; a failed one stays a tool row", async () => {
+    const api = fakePreview({ "poster.html": { html: "<svg></svg>", mtimeMs: 1 }, "card.html": { html: "<p>y</p>", mtimeMs: 1 } });
+    await mountWindow(
+      [
+        { role: "user", text: "поправь", timestamp: 1 },
+        call("e1", "design_edit", { file: "poster", selector: "h1", text: "Hi" }),
+        { ...result("e1", "design_edit"), htmlLint: { count: 1, p0: 0, rules: ["emoji-icon"] } } as ChatMessage,
+        call("e2", "design_insert", { file: "card.html", selector: "p", position: "after", html: "<p>z</p>" }),
+        result("e2", "design_insert"),
+        call("e3", "design_remove", { file: "gone.html", selector: "p" }),
+        { ...result("e3", "design_remove"), isError: true, text: "design_remove: no such file" } as ChatMessage,
+      ],
+      api,
+      [session({ id: "s1", chat: true })],
+    );
+    const poster = screen.getByRole("button", { name: "Открыть просмотр poster.html" });
+    expect(poster.textContent).toBe("Изменёнposter.html11 Б1 недочёт");
+    expect(screen.getByRole("button", { name: "Открыть просмотр card.html" }).textContent).toBe("Изменёнcard.html8 Б");
+    expect(screen.queryByRole("button", { name: "Открыть просмотр gone.html" })).toBeNull();
+    await act(async () => fireEvent.click(poster));
+    await settle();
+    expect(api.read).toHaveBeenCalledWith("s1", "poster.html");
+  });
+
   test("a card for the written page only; a click opens «Просмотр» with the page in the sandboxed frame", async () => {
     const api = fakePreview({ "landing.html": { html: "<h1>Привет</h1><script>document.title='x'</script>", mtimeMs: 1 } });
     window.agent = {

@@ -6,6 +6,7 @@ import { useEffect, useRef } from "react";
 import type { SessionStatus } from "@code-gremlin/client";
 import { useConnection, useDaemonClient, useSessions } from "@code-gremlin/client/react";
 import { useModelChange } from "@/features/model-change/store";
+import { useRoleChange } from "@/features/roles/SessionRole";
 import { useCommentsStore } from "@/features/html-preview/comments/model";
 import { useQueueStore } from "./queue";
 import { sendPrompt } from "./send";
@@ -16,6 +17,8 @@ export function QueueDispatcher() {
   const connected = useConnection().status === "connected";
   // A model change on its way (POLISH-085): the queued message waits for the daemon's answer.
   const changing = useModelChange((x) => x.changing);
+  // And a role change (ROLE-187).
+  const roleChanging = useRoleChange((x) => x.changing);
   const last = useRef(new Map<string, SessionStatus>());
   /** Sessions whose finished turn owes a queued message that could not be sent yet (no connection). */
   const owed = useRef(new Set<string>());
@@ -31,11 +34,11 @@ export function QueueDispatcher() {
         continue;
       }
       if (was !== undefined && was !== "done") owed.current.add(s.id);
-      if (!connected || changing.has(s.id) || !owed.current.has(s.id)) continue;
+      if (!connected || changing.has(s.id) || roleChanging.has(s.id) || !owed.current.has(s.id)) continue;
       const first = useQueueStore.getState().queues[s.id]?.[0];
       // Taken off the queue only once it left; a send without a connection is retried on reconnect.
       if (!first) owed.current.delete(s.id);
-      else if (sendPrompt(client, s.id, first.text)) {
+      else if (sendPrompt(client, s.id, first.text, first.images)) {
         useQueueStore.getState().shift(s.id);
         owed.current.delete(s.id);
       }
@@ -51,7 +54,7 @@ export function QueueDispatcher() {
     // Its queued preview comments too (DES-149).
     if (connected) useCommentsStore.getState().prune((id) => next.has(id));
     last.current = next;
-  }, [sessions, connected, client, changing]);
+  }, [sessions, connected, client, changing, roleChanging]);
 
   return null;
 }

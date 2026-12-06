@@ -98,7 +98,7 @@ describe("a result the model got cut (COMPACT-063)", () => {
     const call = () => Object.values(c.getState().transcript!.toolCalls).find((x) => x.name === "read")!;
     await waitFor(c, () => call()?.truncated !== undefined, "truncated on the call");
     const live = call().truncated!;
-    expect(live).toMatchObject({ window: 4096, removedImages: 0 });
+    expect(live).toMatchObject({ window: 8192, removedImages: 0 });
     expect(live.removedChars).toBeGreaterThan(0);
     // The user still gets the whole result.
     expect(call().result).toContain("line 400:");

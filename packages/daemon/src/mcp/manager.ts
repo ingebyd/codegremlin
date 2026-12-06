@@ -9,7 +9,7 @@ import { basename, dirname, join } from "node:path";
 import { DaemonError, toUserError } from "../errors.ts";
 import { findRepo, isDirectory, repoTopLevel } from "../git.ts";
 import type { McpScope, McpServerInfo, McpServerState, McpToolInfo, UserError } from "../protocol.ts";
-import { PROJECT_FILE, entryVariables, expandEntry, parseProjectFile, type McpServerConfig, type ProjectEntry } from "./config.ts";
+import { PROJECT_FILE, availableIn, entryKey, entryVariables, expandEntry, parseProjectFile, type McpServerConfig, type ProjectEntry } from "./config.ts";
 import { McpInstance, type CallToolResult, type InstanceOptions, type ResolvedServer } from "./instance.ts";
 import { McpOAuth, type DeviceFlowSpec, type DeviceLoginStart, type LoginHooks, type McpLoginResult, type McpOAuthOptions, type OAuthTarget } from "./oauth.ts";
 import type { McpRegistry } from "./registry.ts";
@@ -86,6 +86,7 @@ interface Running {
   configKey: string;
   configKind: McpServerConfig["type"];
   scope: McpScope;
+  /** The project it was started for (a global one: null without a folder or for one of global servers only). */
   project: string | null;
   /** Last use by a session or command (ms): an idle stdio instance stops (`idleMs`). */
   usedAt: number;
@@ -149,6 +150,15 @@ function instanceRoot(folder: McpFolder | null): string | null {
   return folder && !folder.home ? folder.root : null;
 }
 
+/**
+ * The project a folder's sessions count as for a global server limited to projects (MCP-181): none for a folder of
+ * global servers only (a chat, a session without a folder), else its project (a worktree's and a chip's: the
+ * repository's main folder).
+ */
+export function accessProject(folder: McpFolder): string | null {
+  return folder.globalOnly ? null : folder.project;
+}
+
 export function withConfigFolder(folder: McpFolder, config: McpFolder | null): McpFolder {
   return config && config.project === folder.project && config.root !== folder.root ? { ...folder, configRoot: config.root } : folder;
 }
@@ -187,7 +197,12 @@ export class McpManager {
     this.oauth = new McpOAuth({ ...opts.oauth, keys: this.registry.keyStore });
     for (const name of this.registry.names()) this.noteUrl(name);
     this.unsubscribe = this.registry.subscribe((change) => {
-      if (change.kind === "server") {
+      if (change.kind === "server" && change.access) {
+        // Only its projects changed (MCP-181): what runs for a folder no longer allowed stops; the rest stays
+        // (a folder-less instance serves only those allowed: sessions are checked each turn).
+        const c = this.registry.get(change.name);
+        void this.stopWhere((r, key) => r.scope === "global" && nameOfKey(key) === change.name && r.instance.spec.root !== null && (!c || !availableIn(c, r.project)));
+      } else if (change.kind === "server") {
         void this.stopWhere((r, key) => r.scope === "global" && nameOfKey(key) === change.name);
         this.noteUrl(change.name);
       } else if (change.kind === "approval" && !this.registry.hasApproval(change.project, change.name)) {
@@ -327,9 +342,14 @@ export class McpManager {
       }
     }
     const projectNames = new Set(entries.map((e) => e.name));
+    // A global server limited to projects (MCP-181) is a folder's only in those projects; without a folder (the
+    // settings) every one is.
+    const access = folder ? accessProject(folder) : null;
     for (const name of this.registry.names()) {
       if (projectNames.has(name)) continue;
-      list.push({ name, scope: "global", config: this.registry.get(name)!, approved: true });
+      const config = this.registry.get(name)!;
+      if (folder && !availableIn(config, access)) continue;
+      list.push({ name, scope: "global", config, approved: true });
     }
     for (const e of entries) {
       list.push({
@@ -401,6 +421,7 @@ export class McpManager {
     }
     if (c.timeoutMs !== undefined) out.timeoutMs = c.timeoutMs;
     if (e.scope === "global" && c.connector !== undefined) out.connector = c.connector;
+    if (e.scope === "global" && c.projects !== undefined) out.projects = [...c.projects];
     const target = this.targetOf(e, folder);
     if (target) {
       const signedIn = this.oauth.signedIn(target);
@@ -417,11 +438,26 @@ export class McpManager {
   /** The servers for `mcp.list`: global ones, and with a folder its project's. */
   async list(folder: McpFolder | null): Promise<{ servers: McpServerInfo[]; projectError?: UserError }> {
     const { list, projectError } = await this.effective(folder);
-    const servers = list.map((e) => this.info(e, folder));
+    const servers: McpServerInfo[] = [];
+    if (folder) {
+      // Global servers in the settings' order; one not for this folder's project (MCP-181) as it is without a folder.
+      const listed = new Map(list.filter((e) => e.scope === "global").map((e) => [e.name, e]));
+      const hidden = new Set(list.filter((e) => e.scope === "project" && e.shadowsGlobal).map((e) => e.name));
+      for (const name of this.registry.names()) {
+        const e = listed.get(name);
+        if (e) servers.push(this.info(e, folder));
+        else if (!hidden.has(name)) servers.push(this.info({ name, scope: "global", config: this.registry.get(name)!, approved: true }, null));
+      }
+      for (const e of list) if (e.scope === "project") servers.push(this.info(e, folder));
+    } else servers.push(...list.map((e) => this.info(e, null)));
     // The global ones a project server hides are still listed (the settings show them).
     if (folder) {
       for (const e of list) {
-        if (e.scope === "project" && e.shadowsGlobal) servers.push(this.info({ name: e.name, scope: "global", config: this.registry.get(e.name)!, approved: true }, folder));
+        if (e.scope === "project" && e.shadowsGlobal) {
+          const config = this.registry.get(e.name)!;
+          // One not for this folder's project (MCP-181): its folder-less state, as above (codex round 2).
+          servers.push(this.info({ name: e.name, scope: "global", config, approved: true }, availableIn(config, accessProject(folder)) ? folder : null));
+        }
       }
     }
     return { servers, ...(projectError ? { projectError } : {}) };
@@ -434,13 +470,29 @@ export class McpManager {
     if (e) return e;
     if (scope !== "project") {
       const g = this.registry.get(name);
-      if (g) return { name, scope: "global", config: g, approved: true };
+      // Not one limited to other projects (MCP-181): a session there does not get it.
+      if (g && (!folder || availableIn(g, accessProject(folder)))) return { name, scope: "global", config: g, approved: true };
     }
     throw new DaemonError("unknown_mcp_server", { name });
   }
 
+  /**
+   * A server for a command of the settings (`find`), with the folder it is run for: a global server limited to
+   * projects the folder is not one of (MCP-181) is the folder-less one, so it never runs there.
+   */
+  private async command(name: string, folder: McpFolder | null, scope?: McpScope): Promise<{ e: Effective; folder: McpFolder | null }> {
+    const e = await this.find(name, folder, scope).catch((err) => {
+      const g = scope !== "project" ? this.registry.get(name) : undefined;
+      if (folder && g && !availableIn(g, accessProject(folder))) return null;
+      throw err;
+    });
+    if (e) return { e, folder };
+    return { e: await this.find(name, null, scope), folder: null };
+  }
+
   async serverInfo(name: string, folder: McpFolder | null): Promise<McpServerInfo> {
-    return this.info(await this.find(name, folder), folder);
+    const c = await this.command(name, folder);
+    return this.info(c.e, c.folder);
   }
 
   /** The running instance of a server for a folder, made when there is none (or the entry changed). */
@@ -475,7 +527,7 @@ export class McpManager {
       },
       this.opts.instance,
     );
-    this.running.set(key, { instance, configKey: ck, configKind: config.type, scope, project: scope === "project" ? folder!.project : null, usedAt: this.now(), configRoot: source });
+    this.running.set(key, { instance, configKey: ck, configKind: config.type, scope, project: scope === "project" ? folder!.project : root !== null && folder ? accessProject(folder) : null, usedAt: this.now(), configRoot: source });
     return instance;
   }
 
@@ -488,6 +540,11 @@ export class McpManager {
       const current = this.registry.get(name);
       if (!current) throw new DaemonError("unknown_mcp_server", { name });
       if (configKey(current) !== ck) throw new DaemonError("mcp_server_exited", { name }, "the entry changed");
+      // No longer for this folder's project (MCP-181): not started there again. Only an instance of a folder: a shared
+      // one (HTTP, or one without a folder) serves whoever may use it, each checked when it asks (codex round 1).
+      if (folder && this.rootOfKey({ scope, config: current }, instanceRoot(folder)) !== null && !availableIn(current, accessProject(folder))) {
+        throw new DaemonError("unknown_mcp_server", { name });
+      }
       this.entryCheck?.(name, current);
     } else {
       if (folder?.globalOnly) throw new DaemonError("unknown_mcp_server", { name });
@@ -561,8 +618,8 @@ export class McpManager {
   // ---- commands ----
 
   /** The tools of one server (started if needed). */
-  async tools(name: string, folder: McpFolder | null): Promise<{ scope: McpScope; root: string | null; tools: McpToolInfo[] }> {
-    const e = await this.find(name, folder);
+  async tools(name: string, at: McpFolder | null): Promise<{ scope: McpScope; root: string | null; tools: McpToolInfo[] }> {
+    const { e, folder } = await this.command(name, at);
     const instance = this.instanceOf(e, folder);
     await instance.ready();
     return { scope: e.scope, root: instance.spec.root, tools: instance.tools };
@@ -572,9 +629,11 @@ export class McpManager {
    * Stops and starts a server now. With a folder: its instance there. Without: every running instance of
    * the global server, or its folder-less one when none runs. Resolves with the server's info after.
    */
-  async restart(name: string, folder: McpFolder | null): Promise<McpServerInfo> {
-    const e = await this.find(name, folder);
-    if (!folder && e.scope === "global") {
+  async restart(name: string, at: McpFolder | null): Promise<McpServerInfo> {
+    const { e, folder } = await this.command(name, at);
+    // Every instance only when asked without a folder: one asked for a folder not of its projects (MCP-181) is the
+    // folder-less instance alone, never another project's (codex round 1).
+    if (!at && e.scope === "global") {
       const keys = [...this.running].filter(([key, r]) => r.scope === "global" && nameOfKey(key) === name && r.configKey === configKey(e.config));
       if (keys.length > 0) {
         // A restart is a use: the idle sweep leaves the new process alone.
@@ -596,8 +655,8 @@ export class McpManager {
    * starts again. Errors: `unknown_mcp_server`, `mcp_needs_approval`, `mcp_server_invalid`,
    * `mcp_oauth_unsupported`, `mcp_oauth_unreachable`, `mcp_oauth_failed`.
    */
-  async login(name: string, folder: McpFolder | null): Promise<{ loginId: string; url: string; scope: McpScope }> {
-    const { e, target, hooks } = await this.loginOf(name, folder);
+  async login(name: string, at: McpFolder | null): Promise<{ loginId: string; url: string; scope: McpScope }> {
+    const { e, target, hooks } = await this.loginOf(name, at);
     const { loginId, url } = await this.oauth.start(target, hooks);
     return { loginId, url, scope: e.scope };
   }
@@ -612,9 +671,9 @@ export class McpManager {
   }
 
   /** What a login of a server needs: its entry checked, its OAuth target, the hooks around the grant. */
-  private async loginOf(name: string, folder: McpFolder | null): Promise<{ e: Effective; target: OAuthTarget; hooks: LoginHooks }> {
+  private async loginOf(name: string, at: McpFolder | null): Promise<{ e: Effective; target: OAuthTarget; hooks: LoginHooks }> {
     if (this.closed) throw new DaemonError("shutting_down");
-    const e = await this.find(name, folder);
+    const { e, folder } = await this.command(name, at);
     if (e.error) throw e.error;
     if (!e.approved) throw new DaemonError("mcp_needs_approval", { name, project: folder!.project });
     const target = this.targetOf(e, folder);
@@ -655,8 +714,8 @@ export class McpManager {
    * Signs out of an HTTP server: tokens revoked (when the authorization server can) and deleted with the
    * registration; a running instance starts again (a server that wants a login shows `needs_auth`).
    */
-  async logout(name: string, folder: McpFolder | null): Promise<McpServerInfo> {
-    const e = await this.find(name, folder);
+  async logout(name: string, at: McpFolder | null): Promise<McpServerInfo> {
+    const { e, folder } = await this.command(name, at);
     const target = this.targetOf(e, folder);
     if (!target) throw new DaemonError("mcp_oauth_unsupported", { name });
     await this.oauth.logout(target);
@@ -803,8 +862,9 @@ function nameOfKey(key: string): string {
   return key.slice(key.lastIndexOf("\0") + 1);
 }
 
+/** What an instance runs (`entryKey`: `projects` left out, MCP-181). */
 function configKey(c: McpServerConfig): string {
-  return JSON.stringify(c);
+  return entryKey(c);
 }
 
 /** `p`, or `aborted` as soon as `signal` fires. */

@@ -274,6 +274,36 @@ export function supportsWeb(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= WEB_PROTOCOL;
 }
 
+/** First protocol with tool groups on demand (`toolGroups.settings`, `SessionMeta.toolGroups`, TOOL-173). */
+export const TOOL_GROUPS_PROTOCOL = 39;
+
+/**
+ * Whether a daemon of this protocol version has the tool group settings (TOOL-173). An older one answers
+ * `toolGroups.settings` with `unknown_message_type`: the client does not send it.
+ */
+export function supportsToolGroups(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= TOOL_GROUPS_PROTOCOL;
+}
+
+/** First protocol with session roles (`SessionMeta.role`, `setRole`, `init.roles`, `role` of `create`, ROLE-186). */
+export const ROLES_PROTOCOL = 46;
+
+/**
+ * Whether a daemon of this protocol version has session roles (ROLE-186). An older one answers `setRole` with
+ * `unknown_message_type` and ignores `role` of `create`: the client does not send them.
+ */
+export function supportsRoles(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= ROLES_PROTOCOL;
+}
+
+/** The protocol version from which the daemon has the agent's canvas tools (tool group `canvas`, `canvasShow`, CNV-171). */
+export const CANVAS_TOOLS_PROTOCOL = 40;
+
+/** Whether a daemon of this protocol version knows tool group `canvas` (CNV-171): an older one refuses the name. */
+export function supportsCanvasTools(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= CANVAS_TOOLS_PROTOCOL;
+}
+
 /** The protocol version from which the daemon re-checks the model servers when the menu opens (`servers.recheck`, CONN-134). */
 export const SERVER_RECHECK_PROTOCOL = 29;
 
@@ -291,4 +321,39 @@ export const BROWSER_PROTOCOL = 37;
 /** Whether a daemon of this protocol version sends browser actions to a window that says `browser.host` (BRW-157). */
 export function supportsBrowser(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= BROWSER_PROTOCOL;
+}
+
+/** The protocol version from which the daemon keeps canvas files (`canvas.*`, `canvasChanged`, CNV-169). */
+export const CANVAS_PROTOCOL = 38;
+
+/** Whether a daemon of this protocol version has canvases (CNV-169): an older one has no «Холст». */
+export function supportsCanvas(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= CANVAS_PROTOCOL;
+}
+
+/** The protocol version from which the daemon takes images with a user message (`images` of `prompt`, `create`; POLISH-176). */
+export const IMAGES_PROTOCOL = 42;
+
+/** Whether a daemon of this protocol version takes images with a message (POLISH-176): an older one would drop them. */
+export function supportsImages(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= IMAGES_PROTOCOL;
+}
+
+/** First protocol with global MCP servers limited to projects (`projects` of `McpServerInput`, MCP-181). */
+export const MCP_PROJECTS_PROTOCOL = 44;
+
+/**
+ * Whether a daemon of this protocol version limits a global MCP server to projects (MCP-181): an older one ignores
+ * `projects` of `mcp.add` / `mcp.update`, so the server would be global.
+ */
+export function supportsMcpProjects(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= MCP_PROJECTS_PROTOCOL;
+}
+
+/** First protocol with the settings MCP servers as one JSON text (`mcp.json`, `mcp.saveJson`, MCP-182). */
+export const MCP_JSON_PROTOCOL = 45;
+
+/** Whether a daemon of this protocol version reads and saves the MCP servers as JSON (MCP-182). */
+export function supportsMcpJson(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= MCP_JSON_PROTOCOL;
 }

@@ -6,6 +6,7 @@
 import { create } from "zustand";
 import type { ClientError } from "@code-gremlin/client";
 import type { DraftPrefs } from "../../../../shared/api";
+import { draftImagesSnapshot, loadDraftImages, pruneSessionAttachments, useAttachmentsStore } from "./attachments";
 
 interface DraftState {
   text: string;
@@ -45,8 +46,9 @@ export function setSessionDraft(sessionId: string, text: string) {
   });
 }
 
-/** Drops the drafts of sessions that no longer exist. */
+/** Drops the drafts of sessions that no longer exist, their pictures too (POLISH-176). */
 export function pruneSessionDrafts(exists: (sessionId: string) => boolean) {
+  pruneSessionAttachments(exists);
   useSessionDrafts.setState((s) => {
     const gone = Object.keys(s.drafts).filter((id) => !exists(id));
     if (gone.length === 0) return s;
@@ -60,6 +62,7 @@ export function pruneSessionDrafts(exists: (sessionId: string) => boolean) {
 export function loadDrafts(prefs: DraftPrefs | undefined) {
   useNewSessionDraft.setState({ text: prefs?.newSession ?? "" });
   useSessionDrafts.setState({ drafts: { ...prefs?.sessions } });
+  loadDraftImages(prefs?.images);
 }
 
 /** Delay after the last change before the drafts are written. */
@@ -77,11 +80,15 @@ function snapshot(): DraftPrefs {
  */
 export function startDraftSaving(): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // The pictures (POLISH-176) go only when they changed: a keystroke does not send them again.
+  let imagesChanged = false;
   const flush = () => {
     if (timer === undefined) return;
     clearTimeout(timer);
     timer = undefined;
-    window.agent?.prefs.save({ drafts: snapshot() });
+    const images = imagesChanged ? { draftImages: draftImagesSnapshot() ?? null } : {};
+    imagesChanged = false;
+    window.agent?.prefs.save({ drafts: snapshot(), ...images });
   };
   const schedule = () => {
     if (timer !== undefined) clearTimeout(timer);
@@ -93,10 +100,17 @@ export function startDraftSaving(): () => void {
   const offSessions = useSessionDrafts.subscribe((s, prev) => {
     if (s.drafts !== prev.drafts) schedule();
   });
+  // The drafts' pictures (POLISH-176), in their own file.
+  const offImages = useAttachmentsStore.subscribe((s, prev) => {
+    if (s === prev) return;
+    imagesChanged = true;
+    schedule();
+  });
   window.addEventListener("beforeunload", flush);
   return () => {
     offNew();
     offSessions();
+    offImages();
     window.removeEventListener("beforeunload", flush);
     flush();
   };

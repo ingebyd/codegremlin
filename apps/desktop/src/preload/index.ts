@@ -2,7 +2,7 @@
 // It runs in every frame of the app window (`nodeIntegrationInSubFrames`, DES-147): a subframe is the HTML preview or a
 // document nested in it, which gets no API, only the guard that takes WebRTC away before its scripts run.
 import { contextBridge, ipcRenderer } from "electron";
-import { APP_VERSION_ARG, HOME_DIR_ARG, IPC, type AgentApi, type BrowserActionResult, type BrowserState, type DaemonStatus, type HtmlExportResult, type HtmlPreviewRead, type HtmlPreviewStat, type TerminalOpenResult, type UiPrefs, type UpdateInstallResult, type UpdateState } from "../shared/api";
+import { APP_VERSION_ARG, HOME_DIR_ARG, IPC, type AgentApi, type BrowserActionResult, type BrowserState, type DaemonStatus, type HtmlExportResult, type HtmlSnapshotResult, type HtmlPreviewRead, type HtmlPreviewStat, type TerminalOpenResult, type UiPrefs, type UpdateInstallResult, type UpdateState } from "../shared/api";
 import { isLanguageChoice, type LanguageChoice } from "../shared/language";
 import { languageFeed } from "./languageFeed";
 import { BLOCKED_GLOBALS, previewFrameGuard } from "../shared/previewFrameGuard";
@@ -87,6 +87,8 @@ function exposeAgentApi(): void {
       openInAppBrowser: (sessionId, path) => ipcRenderer.invoke(IPC.htmlOpenInApp, sessionId, path) as Promise<boolean>,
       reveal: (sessionId, path) => ipcRenderer.invoke(IPC.htmlReveal, sessionId, path) as Promise<boolean>,
       export: (sessionId, path, format, width) => ipcRenderer.invoke(IPC.htmlExport, sessionId, path, format, width) as Promise<HtmlExportResult>,
+      snapshot: (sessionId, path, width, height, requestId) => ipcRenderer.invoke(IPC.htmlSnapshot, sessionId, path, width, height, requestId) as Promise<HtmlSnapshotResult>,
+      cancelSnapshot: (requestId) => ipcRenderer.send(IPC.htmlSnapshotCancel, requestId),
     },
     browser: {
       state: () => ipcRenderer.invoke(IPC.browserState) as Promise<BrowserState>,

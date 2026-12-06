@@ -16,6 +16,12 @@ export type MenuEntry =
       danger?: boolean;
       /** One of a set (the permission mode): a check on the right when true (`menuitemradio`). */
       checked?: boolean;
+      /** With `checked`: one of several that may all be on (MCP-181, a multi-select): `menuitemcheckbox`. */
+      multi?: boolean;
+      /** A second line under the label, 11.5 text-3 (ROLE-187: what a role does, or why it is off). */
+      description?: string;
+      /** Tooltip of the row (ROLE-187: why a role is off). */
+      hint?: string;
     }
   | { kind: "separator"; id: string };
 
@@ -104,11 +110,12 @@ export function Menu({ items, onSelect, onClose, width, initialHighlight, classN
         key={e.id}
         id={itemId(e.id)}
         type="button"
-        role={e.checked === undefined ? "menuitem" : "menuitemradio"}
+        role={e.checked === undefined ? "menuitem" : e.multi ? "menuitemcheckbox" : "menuitemradio"}
         aria-checked={e.checked}
         tabIndex={-1}
         disabled={e.disabled}
-        className={[s.item, e.id === highlight && !e.disabled && s.highlighted, e.disabled && s.disabled, e.danger && s.danger]
+        title={e.hint}
+        className={[s.item, e.description !== undefined && s.twoLine, e.id === highlight && !e.disabled && s.highlighted, e.disabled && s.disabled, e.danger && s.danger]
           .filter(Boolean)
           .join(" ")}
         onPointerOver={() => !e.disabled && hover(e.id)}
@@ -116,7 +123,14 @@ export function Menu({ items, onSelect, onClose, width, initialHighlight, classN
         onClick={() => !e.disabled && onSelect(e.id)}
       >
         {e.icon && <Icon icon={e.icon} size={14} className={s.icon} />}
-        <span className={s.label}>{e.label}</span>
+        {e.description !== undefined ? (
+          <span className={s.text}>
+            <span className={s.label}>{e.label}</span>
+            <span className={s.description}>{e.description}</span>
+          </span>
+        ) : (
+          <span className={s.label}>{e.label}</span>
+        )}
         {e.shortcut && <span className={s.key}>{e.shortcut}</span>}
         {e.checked && <Icon icon={Check} size={14} className={s.icon} />}
       </button>

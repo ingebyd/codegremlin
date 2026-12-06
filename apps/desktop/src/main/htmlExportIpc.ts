@@ -5,6 +5,7 @@ import { IPC, type HtmlExportFormat } from "../shared/api";
 import type { Language } from "../shared/language";
 import { htmlExporter, writeExport, type ExportPage, type HtmlExportDeps } from "./htmlExport";
 import { markHelperWindow } from "./appWindows";
+import { canvasSnapshotter, snapshotRequests } from "./canvasSnapshot";
 import { PREVIEW_SCHEME, PreviewSnapshots } from "./previewScheme";
 
 /** The hidden window's session: in memory (no `persist:`), shared with nothing else. */
@@ -134,9 +135,18 @@ export const EXPORT_DIALOG_TITLES = {
   en: { png: "Save PNG", pdf: "Save PDF" },
 } satisfies Record<Language, Record<HtmlExportFormat, string>>;
 
+/**
+ * The hidden windows' own snapshots: the app page's scheme never serves them, and the other way round. One for every
+ * hidden window (the export, the canvas's frame snapshots, CNV-169): their session's scheme is set up once, with it.
+ */
+let hiddenSnapshots: PreviewSnapshots | null = null;
+export function exportSnapshots(): PreviewSnapshots {
+  hiddenSnapshots ??= new PreviewSnapshots();
+  return hiddenSnapshots;
+}
+
 export function registerHtmlExportHandler(deps: HtmlExportIpcDeps): void {
-  // The hidden window's own snapshots: the app page's scheme never serves them, and the other way round.
-  const snapshots = new PreviewSnapshots();
+  const snapshots = exportSnapshots();
   const exportHtml = htmlExporter({
     folderOf: deps.folderOf,
     snapshots,
@@ -158,5 +168,28 @@ export function registerHtmlExportHandler(deps: HtmlExportIpcDeps): void {
     if (!deps.fromAppPage(event)) throw new Error("the HTML export is for the app window only");
     // The dialog is a sheet of the window that asked.
     return exportHtml(sessionId, path, format, width, BrowserWindow.fromWebContents(event.sender));
+  });
+}
+
+/**
+ * Snapshots of the canvas's frames (CNV-169, `canvasSnapshot.ts`): the same root, the export's hidden window and its
+ * snapshots. Only the app's own page asks.
+ */
+export function registerCanvasSnapshotHandler(deps: Pick<HtmlExportIpcDeps, "folderOf" | "fromAppPage">): void {
+  const snapshots = exportSnapshots();
+  const snapshot = canvasSnapshotter({ folderOf: deps.folderOf, snapshots, createPage: (w, h) => createExportPage(snapshots, w, h) });
+  // The asks under way (REL-195): a frame that let go, or a page reloaded or gone, skips its jobs not started yet.
+  const requests = snapshotRequests();
+  ipcMain.handle(IPC.htmlSnapshot, async (event, sessionId: unknown, path: unknown, width: unknown, height: unknown, requestId: unknown) => {
+    if (!deps.fromAppPage(event)) throw new Error("the frame snapshots are for the app window only");
+    const ask = requests.begin(event.sender, requestId);
+    try {
+      return await snapshot(sessionId, path, width, height, ask.canceled);
+    } finally {
+      ask.end();
+    }
+  });
+  ipcMain.on(IPC.htmlSnapshotCancel, (event, requestId: unknown) => {
+    if (deps.fromAppPage(event)) requests.cancel(event.sender, requestId);
   });
 }

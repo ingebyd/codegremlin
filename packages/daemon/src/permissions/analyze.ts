@@ -27,6 +27,11 @@ export interface BashAnalysis {
   outside: string[];
   /** Paths inside git metadata (`.git`) the command names. */
   gitMetadata: string[];
+  /**
+   * Files the command writes by a redirect (`> f`, `>> f`, `&> f`, `<> f`), as written; not `/dev/null` and the like
+   * (ROLE-186: a read-only role asks about them). A file named by an expansion is a part without `argv` instead.
+   */
+  writes: string[];
 }
 
 export interface AnalyzeContext {
@@ -44,12 +49,14 @@ const TRANSPARENT_RESERVED = new Set(["if", "then", "else", "elif", "do", "while
 const CLOSING_RESERVED = new Set(["fi", "done", "esac", "}"]);
 /** Shell syntax the checker does not follow: the command is asked about as a whole. */
 const COMPLEX_RESERVED = new Set(["for", "case", "select", "function", "[[", "coproc", "in", "))"]);
+/** Redirect targets that are no file of the project. */
+const NO_FILE_TARGETS = new Set(["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const GLOB_LIMIT = 2000;
 
 /** Analyzes one bash command line for the permission check. */
 export async function analyzeBash(command: string, ctx: AnalyzeContext): Promise<BashAnalysis> {
-  const out: BashAnalysis = { parts: [], denied: [], outside: [], gitMetadata: [] };
+  const out: BashAnalysis = { parts: [], denied: [], outside: [], gitMetadata: [], writes: [] };
   const state: State = { cwds: [ctx.cwd], fallback: [], ctx, out, depth: 0 };
   await analyzeText(command, state);
   // Unique, in order.
@@ -109,7 +116,10 @@ async function analyzeCommand(cmd: SimpleCommand, st: State): Promise<void> {
     if (!r.target) continue;
     // A file named by an expansion (`> $LOG`) may be anywhere: asked about, whatever the command.
     if (r.target.dynamic) st.out.parts.push({ text: cmd.text, argv: null, noRule: true });
-    else await checkWord(r.target, cmd.text, st, true);
+    else {
+      await checkWord(r.target, cmd.text, st, true);
+      if (r.op.includes(">") && !NO_FILE_TARGETS.has(r.target.value)) st.out.writes.push(r.target.value);
+    }
   }
   for (const a of cmd.assignments) await checkAssignment(a, cmd.text, st);
 

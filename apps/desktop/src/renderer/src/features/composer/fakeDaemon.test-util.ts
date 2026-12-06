@@ -1,7 +1,7 @@
 // A real DaemonClient over a scripted socket, for renderer tests: the test sees what the client
 // sends and pushes what the daemon would answer.
 import { act } from "@testing-library/react";
-import { DaemonClient, PROTOCOL_VERSION, type ChatMessage, type ClientMessage, type ModelInfo, type PermissionRulesState, type ServerMessage, type SessionMeta, type SocketLike } from "@code-gremlin/client";
+import { DaemonClient, PROTOCOL_VERSION, type ChatMessage, type ClientMessage, type ModelInfo, type PermissionRulesState, type RoleInfo, type ServerMessage, type SessionMeta, type SocketLike } from "@code-gremlin/client";
 
 type Listener = (ev?: any) => void;
 
@@ -42,6 +42,8 @@ export interface FakeDaemonInit {
   messages?: Record<string, ChatMessage[]>;
   /** The snapshot's waiting messages (POLISH-121), by session id. */
   waiting?: Record<string, ChatMessage[]>;
+  /** `roles` of `init` (ROLE-187); absent sends none. */
+  roles?: RoleInfo[];
 }
 
 const DEFAULT_RULES: PermissionRulesState = { defaultMode: "auto", auto: { allow: [], deny: [] }, projects: [] };
@@ -73,6 +75,7 @@ export class FakeDaemon {
         llmUrl: this.init.llmUrl ?? "http://127.0.0.1:9931/v1",
         llmOnline: this.init.llmOnline ?? true,
         ...(this.init.permissionRules === null ? {} : { permissionRules: this.init.permissionRules ?? DEFAULT_RULES }),
+        ...(this.init.roles ? { roles: this.init.roles } : {}),
       });
     }
     if (msg.t === "open") {

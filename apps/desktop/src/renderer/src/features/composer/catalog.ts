@@ -7,7 +7,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { modelLoadKey } from "@code-gremlin/client";
-import type { ConnectionInfo, ConnectionModels, DiscoveredServer, ModelInfo, ModelLoadState, ModelProfileEntry, ModelsState, ServerHint, SessionMeta, SessionModelRef } from "@code-gremlin/client";
+import type { ConnectionInfo, ConnectionModels, ConnectionType, DiscoveredServer, ModelInfo, ModelLoadState, ModelProfileEntry, ModelsState, ServerHint, SessionMeta, SessionModelRef } from "@code-gremlin/client";
 import { useDaemonState, useModels, useProviderConnections } from "@code-gremlin/client/react";
 import type { ConnectionsState, DiscoveryState } from "@code-gremlin/client";
 import { connectionAddress, connectionName, isLlamaApp } from "./connection";
@@ -155,6 +155,7 @@ function connectionGroup(
 const SERVER_NAMES: Record<DiscoveredServer["server"], string> = {
   "llama.app": "llama.app",
   lmstudio: "LM Studio",
+  omlx: "oMLX",
   ollama: "Ollama",
   "llama-server": "llama-server",
   "openai-compatible": "",
@@ -187,7 +188,17 @@ export function buildCatalog(t: TFunction, input: CatalogInput): ModelCatalog {
     const found = discovery.servers.filter((x) => !x.connectionId || !known.has(x.connectionId));
     for (const x of found) {
       const name = SERVER_NAMES[x.server] || connectionAddress(x.url);
-      groups.push({ id: `found:${x.url}`, name, state: "online", address: connectionAddress(x.url), models: [], hint: t("modelMenu.hints.found") });
+      // A server that wants a key (CONN-169): a row that opens the connection form with its type and address.
+      if (x.authRequired) {
+        groups.push({
+          id: `found:${x.url}`,
+          name,
+          state: "off",
+          meta: t("modelMenu.needsKey"),
+          models: [],
+          setup: { label: t("serverKey.row", { name }), title: t("serverKey.title"), server: { type: x.type, url: x.url } },
+        });
+      } else groups.push({ id: `found:${x.url}`, name, state: "online", address: connectionAddress(x.url), models: [], hint: t("modelMenu.hints.found") });
     }
     const shown = new Set([...found.map((x) => x.port), ...connections.list.map((c) => loopbackPort(c.url)).filter((p): p is number => p !== null)]);
     for (const h of discovery.hints) {

@@ -12,8 +12,12 @@ import type {
   CompactionSettings,
   MemorySettings,
   WebSettings,
+  ToolGroupsSettings,
+  RoleId,
   MemoryFileName,
   MemoryFileState,
+  CanvasFileInfo,
+  CanvasOp,
   ConnectionInfo,
   ConnectionInput,
   ConnectionModels,
@@ -21,6 +25,7 @@ import type {
   ConnectionTestResult,
   PermissionDecision,
   PermissionMode,
+  PromptImage,
   PermissionOutcome,
   PermissionRulesState,
   QuestionAnswer,
@@ -45,7 +50,7 @@ import type {
   ChipProposal,
 } from "@code-gremlin/daemon/src/protocol.ts";
 import { PROTOCOL_VERSION } from "@code-gremlin/daemon/src/protocol.ts";
-import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
+import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
 import type {
   BackoffOptions,
   DeleteOptions,
@@ -53,6 +58,8 @@ import type {
   GitInitResult,
   LoadResult,
   McpServerList,
+  McpJson,
+  McpJsonChanges,
   McpToolsResult,
   McpLoginStart,
   ConnectorLoginStart,
@@ -74,6 +81,8 @@ import type {
   ToolCallState,
   TranscriptState,
   MemoryState,
+  CanvasState,
+  SessionImage,
 } from "./types.ts";
 
 /** WebSocket close code the daemon uses after `auth_failed` (policy violation). */
@@ -123,6 +132,16 @@ interface CreateOptions {
   chipConnectionId?: string;
   /** Permission mode (SPEC 7). Default: `permissionRules.defaultMode` of the daemon. */
   permissionMode?: PermissionMode;
+  /**
+   * The session's role (ROLE-186). Default: the kind's base role. A daemon before protocol 46 would ignore it
+   * (`unsupported_by_daemon`, nothing sent): check `supportsRoles(state.protocol)` first.
+   */
+  role?: RoleId;
+  /**
+   * Pictures of the first message (POLISH-176); `prompt` may then be blank. A daemon before protocol 42 would drop them
+   * (`unsupported_by_daemon`, nothing sent): check `supportsImages(state.protocol)` first.
+   */
+  images?: PromptImage[];
 }
 
 /*
@@ -152,6 +171,8 @@ type Pending =
   | { kind: "prompt" | "abort" | "resume"; seq: number; sessionId: string }
   /** Answered by `permissionModeSet` once saved. */
   | { kind: "setPermissionMode"; seq: number; sessionId: string; resolve: () => void; reject: (e: CommandError) => void }
+  /** Answered by `roleSet` once saved (ROLE-186). */
+  | { kind: "setRole"; seq: number; sessionId: string; resolve: (r: RoleSetResult) => void; reject: (e: CommandError) => void }
   /** Answered by `modelSet` once saved (POLISH-085). */
   | { kind: "setModel"; seq: number; sessionId: string; resolve: (r: ModelSetResult) => void; reject: (e: CommandError) => void }
   /**
@@ -236,13 +257,17 @@ type Pending =
   | { kind: "connectors.connect"; seq: number; resolve: (r: ConnectorLoginStart) => void; reject: (e: CommandError) => void }
   | { kind: "connectors.setToken" | "connectors.disconnect"; seq: number; resolve: (r: ConnectorInfo) => void; reject: (e: CommandError) => void }
   | { kind: "mcp.remove"; seq: number; resolve: () => void; reject: (e: CommandError) => void }
+  | { kind: "mcp.json"; seq: number; resolve: (r: McpJson) => void; reject: (e: CommandError) => void }
+  | { kind: "mcp.saveJson"; seq: number; resolve: (r: McpJsonChanges) => void; reject: (e: CommandError) => void }
   | { kind: "mcp.tools"; seq: number; resolve: (r: McpToolsResult) => void; reject: (e: CommandError) => void }
   | { kind: "mcp.settings"; seq: number; resolve: (r: McpToolSettings) => void; reject: (e: CommandError) => void }
   | { kind: "compact"; seq: number; resolve: (r: CompactionInfo) => void; reject: (e: CommandError) => void }
   | { kind: "compaction.settings"; seq: number; resolve: (r: CompactionSettings) => void; reject: (e: CommandError) => void }
   | { kind: "memory.settings" | "memory.reindex"; seq: number; resolve: (r: MemoryState) => void; reject: (e: CommandError) => void }
   | { kind: "memory.file"; seq: number; resolve: (r: MemoryFileState) => void; reject: (e: CommandError) => void }
+  | { kind: "image.read"; seq: number; resolve: (r: SessionImage) => void; reject: (e: CommandError) => void }
   | { kind: "web.settings"; seq: number; resolve: (r: WebSettings) => void; reject: (e: CommandError) => void }
+  | { kind: "toolGroups.settings"; seq: number; resolve: (r: ToolGroupsSettings) => void; reject: (e: CommandError) => void }
   | { kind: "web.test"; seq: number; resolve: (r: WebTest) => void; reject: (e: CommandError) => void }
   | { kind: "openrouter.key" | "openrouter.key.set" | "openrouter.key.delete"; seq: number; resolve: (hasKey: boolean) => void; reject: (e: CommandError) => void }
   | { kind: "openrouter.key.test"; seq: number; resolve: (r: OpenRouterKeyTest) => void; reject: (e: CommandError) => void }
@@ -250,7 +275,10 @@ type Pending =
   | { kind: "changes" | "changes.revert"; seq: number; resolve: (r: SessionChanges) => void; reject: (e: CommandError) => void }
   | { kind: "changes.diff"; seq: number; resolve: (r: FileDiff) => void; reject: (e: CommandError) => void }
   | { kind: "changes.commit"; seq: number; resolve: (r: CommitResult) => void; reject: (e: CommandError) => void }
-  | { kind: "changes.suggestMessage"; seq: number; resolve: (message: string) => void; reject: (e: CommandError) => void };
+  | { kind: "changes.suggestMessage"; seq: number; resolve: (message: string) => void; reject: (e: CommandError) => void }
+  /** The canvases (CNV-169): `canvas.read` and `canvas.update` are answered by `canvas`. */
+  | { kind: "canvas.list"; seq: number; resolve: (r: CanvasFileInfo[]) => void; reject: (e: CommandError) => void }
+  | { kind: "canvas.read" | "canvas.update"; seq: number; resolve: (r: CanvasState) => void; reject: (e: CommandError) => void };
 
 type Listener = () => void;
 
@@ -278,15 +306,25 @@ const EMPTY_STATE: ClientState = {
   compaction: { settings: null, failed: {}, openRouterKey: null },
   memory: { settings: null, index: null },
   web: { settings: null },
+  toolGroups: { settings: null },
+  roles: null,
   designShow: null,
   devServers: {},
+  canvasChange: null,
+  canvasShow: null,
 };
 
-export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser };
+export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles };
 
 /** Key of a model of a connection in `ClientState.modelLoads` (CONN-120). */
 export function modelLoadKey(connectionId: string, modelId: string): string {
   return `${connectionId}\u0000${modelId}`;
+}
+
+/** What `setRole` did (ROLE-186): the session's role now, and whether the chosen one waits for the turn under way. */
+export interface RoleSetResult {
+  role: RoleId;
+  pending: boolean;
 }
 
 /** What `setModel` did (POLISH-085): the session's model now, and whether the change waits for the turn under way. */
@@ -340,6 +378,8 @@ export class DaemonClient {
   private readonly awaitingSession = new Map<string, { command: "create" | "startChip"; resolve: (id: string) => void; reject: (e: CommandError) => void }>();
   /** Replies being streamed, for every session whose `streamStart` this connection saw. */
   private readonly streams = new Map<string, StreamingReply>();
+  /** Streams of `streams` this connection learned of from a `toolCallProgress`, not their start (POLISH-175). */
+  private readonly lateStreams = new Set<string>();
   private errorSeq = 0;
   /** Open transcript: tool call id -> keys of its calls still waiting for a result, oldest first. */
   private unresolvedCalls: UnresolvedCalls = new Map();
@@ -475,6 +515,7 @@ export class DaemonClient {
       }
     }
     this.streams.clear();
+    this.lateStreams.clear();
     this.pendingOpens.clear();
     const pending = [...this.pending.values()];
     this.pending.clear();
@@ -572,17 +613,39 @@ export class DaemonClient {
         this.onWaiting(msg.id, msg.messages);
         return;
       case "streamStart":
+        this.lateStreams.delete(msg.id);
         this.streams.set(msg.id, { text: "", thinking: "" });
         this.syncStreaming(msg.id);
         return;
       case "delta": {
         const s = this.streams.get(msg.id);
         // A stream that began before this connection: its start is unknown, so no partial text.
-        if (!s) return;
+        if (!s || this.lateStreams.has(msg.id)) return;
         this.streams.set(
           msg.id,
           msg.kind === "text" ? { ...s, text: s.text + msg.delta } : { ...s, thinking: s.thinking + msg.delta },
         );
+        this.syncStreaming(msg.id);
+        return;
+      }
+      case "toolCallProgress": {
+        const { t: _t, id: _id, ...progress } = msg;
+        // Each update is whole (tool, size so far, file), so a reply that began before this connection gets its row
+        // too (codex round 1); its text stays unknown: `delta`s of it are still dropped.
+        let s = this.streams.get(msg.id);
+        if (!s) {
+          if (progress.done) return;
+          s = { text: "", thinking: "" };
+          this.lateStreams.add(msg.id);
+        }
+        // A whole call keeps its row (`done`) until the reply's message brings its card: the reply may still write
+        // another call (codex round 2).
+        const calls = [...(s.toolCalls ?? [])];
+        const at = calls.findIndex((c) => c.index === progress.index);
+        if (at >= 0) calls[at] = progress;
+        else if (progress.done) return;
+        else calls.push(progress);
+        this.streams.set(msg.id, { ...s, toolCalls: calls });
         this.syncStreaming(msg.id);
         return;
       }
@@ -701,6 +764,11 @@ export class DaemonClient {
         if (p?.kind === "setPermissionMode") p.resolve();
         return;
       }
+      case "roleSet": {
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "setRole") p.resolve({ role: msg.role, pending: msg.pending });
+        return;
+      }
       case "modelSet": {
         const p = this.takePending(msg.reqId);
         if (p?.kind === "setModel") p.resolve({ model: msg.model, pending: msg.pending });
@@ -728,6 +796,12 @@ export class DaemonClient {
         // DES-144: the GUI opens its preview of the file; `seq` tells a new ask from the last one.
         if (typeof msg.id === "string" && typeof msg.path === "string") {
           this.update({ designShow: { sessionId: msg.id, path: msg.path, seq: (this.state.designShow?.seq ?? 0) + 1 } });
+        }
+        return;
+      case "canvasShow":
+        // CNV-171: the GUI opens «Холст» on the canvas; `seq` tells a new ask from the last one.
+        if (typeof msg.id === "string" && typeof msg.path === "string") {
+          this.update({ canvasShow: { sessionId: msg.id, path: msg.path, seq: (this.state.canvasShow?.seq ?? 0) + 1 } });
         }
         return;
       case "chipProposalReplied": {
@@ -827,6 +901,16 @@ export class DaemonClient {
         if (p?.kind === "mcp.add" || p?.kind === "mcp.update") p.resolve(msg.server);
         return;
       }
+      case "mcpJson": {
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "mcp.json") p.resolve({ text: msg.text, version: msg.version, connectors: msg.connectors });
+        return;
+      }
+      case "mcpJsonSaved": {
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "mcp.saveJson") p.resolve({ added: msg.added, changed: msg.changed, removed: msg.removed });
+        return;
+      }
       case "mcpServerRemoved": {
         const p = this.takePending(msg.reqId);
         if (p?.kind === "mcp.remove") p.resolve();
@@ -890,9 +974,30 @@ export class DaemonClient {
         if (p?.kind === "memory.settings" || p?.kind === "memory.reindex") p.resolve(memory);
         return;
       }
+      case "canvasList": {
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "canvas.list") p.resolve(msg.canvases);
+        return;
+      }
+      case "canvas": {
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "canvas.read" || p?.kind === "canvas.update") p.resolve({ path: msg.path, rev: msg.rev, doc: msg.doc });
+        return;
+      }
+      case "canvasChanged":
+        // CNV-169: a canvas was written; the «Холст» showing it takes the new canvas.
+        if (typeof msg.id === "string" && typeof msg.path === "string" && typeof msg.rev === "string" && msg.doc) {
+          this.update({ canvasChange: { sessionId: msg.id, path: msg.path, rev: msg.rev, doc: msg.doc, seq: (this.state.canvasChange?.seq ?? 0) + 1 } });
+        }
+        return;
       case "memoryFile": {
         const p = this.takePending(msg.reqId);
         if (p?.kind === "memory.file") p.resolve(msg.memory);
+        return;
+      }
+      case "image": {
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "image.read") p.resolve({ name: msg.name, mimeType: msg.mimeType, data: msg.data });
         return;
       }
       case "openRouterKey": {
@@ -907,6 +1012,13 @@ export class DaemonClient {
         if (msg.reqId === undefined) return;
         const p = this.takePending(msg.reqId);
         if (p?.kind === "web.settings") p.resolve(msg.settings);
+        return;
+      }
+      case "toolGroupsSettings": {
+        this.update({ toolGroups: { settings: msg.settings } });
+        if (msg.reqId === undefined) return;
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "toolGroups.settings") p.resolve(msg.settings);
         return;
       }
       case "webTest": {
@@ -1017,6 +1129,10 @@ export class DaemonClient {
       memory: { settings: msg.memorySettings ?? null, index: null },
       // A daemon before protocol 30 has no web tools.
       web: { settings: msg.webSettings ?? null },
+      // A daemon before protocol 39 gives every tool at once (TOOL-173).
+      toolGroups: { settings: msg.toolGroupsSettings ?? null },
+      // A daemon before protocol 46 has no roles (ROLE-186).
+      roles: msg.roles ?? null,
       // Dev servers come again with each session's events and snapshot (BRW-155); a restarted daemon has none.
       devServers: {},
     });
@@ -1107,6 +1223,7 @@ export class DaemonClient {
 
   private onSessionDeleted(id: string): void {
     this.streams.delete(id);
+    this.lateStreams.delete(id);
     this.nested.delete(id);
     for (const [reqId, p] of [...this.pending]) {
       if (p.kind === "delete" && p.sessionId === id) {
@@ -1166,7 +1283,10 @@ export class DaemonClient {
   }
 
   private onChatMessage(id: string, message: ChatMessage): void {
-    if (message.role === "assistant") this.streams.delete(id);
+    if (message.role === "assistant") {
+      this.streams.delete(id);
+      this.lateStreams.delete(id);
+    }
     const live = this.nested.get(id);
     const liveCalls = message.role === "toolResult" ? live?.get(message.toolCallId) : undefined;
     if (message.role === "toolResult") live?.delete(message.toolCallId);
@@ -1343,6 +1463,7 @@ export class DaemonClient {
       case "permissions.setDefaultMode":
       case "setPermissionMode":
       case "setModel":
+      case "setRole":
       case "questionReply":
       case "chipProposalReply":
       case "profiles.list":
@@ -1357,6 +1478,8 @@ export class DaemonClient {
       case "mcp.add":
       case "mcp.update":
       case "mcp.remove":
+      case "mcp.json":
+      case "mcp.saveJson":
       case "mcp.restart":
       case "mcp.approveProject":
       case "mcp.revokeProject":
@@ -1374,7 +1497,9 @@ export class DaemonClient {
       case "memory.settings":
       case "memory.reindex":
       case "memory.file":
+      case "image.read":
       case "web.settings":
+      case "toolGroups.settings":
       case "web.test":
       case "openrouter.key":
       case "openrouter.key.set":
@@ -1385,6 +1510,9 @@ export class DaemonClient {
       case "changes.revert":
       case "changes.commit":
       case "changes.suggestMessage":
+      case "canvas.list":
+      case "canvas.read":
+      case "canvas.update":
         p.reject(new CommandError(p.kind, error));
         return;
       case "permissionReply":
@@ -1524,6 +1652,20 @@ export class DaemonClient {
       if (input.connectionId !== undefined) msg.connectionId = input.connectionId;
       if (input.chipConnectionId !== undefined) msg.chipConnectionId = input.chipConnectionId;
       if (input.permissionMode !== undefined) msg.permissionMode = input.permissionMode;
+      if (input.role !== undefined) {
+        if (this.isReady() && !supportsRoles(this.state.protocol)) {
+          reject(new CommandError("create", { code: "unsupported_by_daemon" }));
+          return;
+        }
+        msg.role = input.role;
+      }
+      if (input.images && input.images.length > 0) {
+        if (this.isReady() && !supportsImages(this.state.protocol)) {
+          reject(new CommandError("create", { code: "unsupported_by_daemon" }));
+          return;
+        }
+        msg.images = input.images;
+      }
       const sent = this.sendCommand(msg, (seq) => ({ kind: "create", seq, resolve, reject }));
       if (sent === null) reject(new CommandError("create", { code: "not_connected" }));
     });
@@ -1637,8 +1779,14 @@ export class DaemonClient {
    * a failure lands in `errors` with `command: "prompt"` and this request's `reqId` (returned; null: not
    * sent, `not_connected`).
    */
-  prompt(id: string, text: string): string | null {
-    const sent = this.sendCommand({ t: "prompt", id, text }, (seq) => ({ kind: "prompt", seq, sessionId: id }));
+  prompt(id: string, text: string, images?: readonly PromptImage[]): string | null {
+    // Pictures (POLISH-176) to a daemon before protocol 42 would be dropped: nothing is sent.
+    if (images && images.length > 0 && this.isReady() && !supportsImages(this.state.protocol)) {
+      this.pushError({ code: "unsupported_by_daemon" }, "prompt", id);
+      return null;
+    }
+    const msg: ClientMessage = { t: "prompt", id, text, ...(images && images.length > 0 ? { images: [...images] } : {}) };
+    const sent = this.sendCommand(msg, (seq) => ({ kind: "prompt", seq, sessionId: id }));
     if (sent === null) this.pushError({ code: "not_connected" }, "prompt", id);
     return sent;
   }
@@ -1888,12 +2036,53 @@ export class DaemonClient {
    * `mcp_server_exists`, `keychain_failed` or `config_write_failed`.
    */
   addMcpServer(name: string, server: McpServerInput): Promise<McpServerInfo> {
-    return new Promise((resolve, reject) => this.mcpCommand({ t: "mcp.add", reqId: "", name, server }, "mcp.add", resolve, reject));
+    return new Promise((resolve, reject) => {
+      if (this.refuseProjects(server, "mcp.add", reject)) return;
+      this.mcpCommand({ t: "mcp.add", reqId: "", name, server }, "mcp.add", resolve, reject);
+    });
+  }
+
+  /**
+   * `projects` to a daemon before protocol 44 (MCP-181): refused with `unsupported_by_daemon`, as the daemon would
+   * ignore it and the server would be global.
+   */
+  private refuseProjects(input: McpServerInput, kind: "mcp.add" | "mcp.update", reject: (e: CommandError) => void): boolean {
+    if (input.projects === undefined || !this.isReady() || supportsMcpProjects(this.state.protocol)) return false;
+    reject(new CommandError(kind, { code: "unsupported_by_daemon" }));
+    return true;
   }
 
   /** Changes a global MCP server (it starts again with the change when next needed). Fails like `addMcpServer`, or `unknown_mcp_server`. */
   updateMcpServer(name: string, changes: McpServerInput): Promise<McpServerInfo> {
-    return new Promise((resolve, reject) => this.mcpCommand({ t: "mcp.update", reqId: "", name, changes }, "mcp.update", resolve, reject));
+    return new Promise((resolve, reject) => {
+      if (this.refuseProjects(changes, "mcp.update", reject)) return;
+      this.mcpCommand({ t: "mcp.update", reqId: "", name, changes }, "mcp.update", resolve, reject);
+    });
+  }
+
+  /**
+   * The settings MCP servers as one JSON text (MCP-182): stored secrets as `<secret:SERVER/NAME>` placeholders,
+   * connectors left out. A daemon before protocol 45 has none (`unsupported_by_daemon`, nothing sent): check
+   * `supportsMcpJson(state.protocol)` first.
+   */
+  mcpJson(): Promise<McpJson> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsMcpJson(this.state.protocol)) return reject(new CommandError("mcp.json", { code: "unsupported_by_daemon" }));
+      this.mcpCommand({ t: "mcp.json", reqId: "" }, "mcp.json", resolve, reject);
+    });
+  }
+
+  /**
+   * Makes the settings MCP servers what `text` says (MCP-182): added, changed and removed as the form would, in
+   * one write. `version`: from `mcpJson`. `dryRun`: only checks and says what would change. Fails with
+   * `mcp_json_invalid` (params line, column, reason), `mcp_json_stale`, `keychain_failed`, `config_write_failed`,
+   * or `unsupported_by_daemon` (before protocol 45, nothing sent).
+   */
+  saveMcpJson(text: string, version: string, dryRun = false): Promise<McpJsonChanges> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsMcpJson(this.state.protocol)) return reject(new CommandError("mcp.saveJson", { code: "unsupported_by_daemon" }));
+      this.mcpCommand({ t: "mcp.saveJson", reqId: "", text, version, ...(dryRun ? { dryRun: true } : {}) }, "mcp.saveJson", resolve, reject);
+    });
   }
 
   /** Removes a global MCP server with its secrets; its processes stop. */
@@ -2073,6 +2262,52 @@ export class DaemonClient {
     });
   }
 
+  /**
+   * An image of session `id`'s user messages by its name (POLISH-176): for one a snapshot sent without data. Fails with
+   * `image_not_found`; a daemon before protocol 42: `unsupported_by_daemon`.
+   */
+  readImage(id: string, name: string): Promise<SessionImage> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsImages(this.state.protocol)) {
+        reject(new CommandError("image.read", { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const sent = this.sendCommand({ t: "image.read", reqId: "", id, name }, (seq) => ({ kind: "image.read", seq, resolve, reject }));
+      if (sent === null) reject(new CommandError("image.read", { code: "not_connected" }));
+    });
+  }
+
+  // ---- the canvases (CNV-169) ----
+
+  /** The canvas files of session `id`'s drawings root. A daemon before protocol 38: `unsupported_by_daemon`. */
+  canvasList(id: string): Promise<CanvasFileInfo[]> {
+    return this.canvasCommand("canvas.list", { t: "canvas.list", reqId: "", id });
+  }
+
+  /** The canvas at `path` of session `id` (relative to its drawings root). */
+  canvasRead(id: string, path: string): Promise<CanvasState> {
+    return this.canvasCommand("canvas.read", { t: "canvas.read", reqId: "", id, path });
+  }
+
+  /**
+   * The user's edits (`ops`) on the canvas at `path`; `create`: a canvas not there yet starts empty. Resolves with the
+   * canvas after the change; every client also gets it as `canvasChange`.
+   */
+  canvasUpdate(id: string, path: string, ops: CanvasOp[], opts: { create?: boolean } = {}): Promise<CanvasState> {
+    return this.canvasCommand("canvas.update", { t: "canvas.update", reqId: "", id, path, ops, ...(opts.create ? { create: true } : {}) });
+  }
+
+  private canvasCommand<K extends "canvas.list" | "canvas.read" | "canvas.update", R>(kind: K, msg: ClientMessage): Promise<R> {
+    return new Promise<R>((resolve, reject) => {
+      if (this.isReady() && !supportsCanvas(this.state.protocol)) {
+        reject(new CommandError(kind, { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const sent = this.sendCommand(msg, (seq) => ({ kind, seq, resolve, reject }) as Pending);
+      if (sent === null) reject(new CommandError(kind, { code: "not_connected" }));
+    });
+  }
+
   // ---- the OpenRouter key of the `jev` method (COMPACT-058); its value never comes back ----
 
   /** Whether the daemon has an OpenRouter key (also in `state.compaction.openRouterKey`). */
@@ -2103,6 +2338,23 @@ export class DaemonClient {
       const msg: ClientMessage = { t: "web.settings", reqId: "", ...(changes !== undefined ? { changes } : {}) };
       const sent = this.sendCommand(msg, (seq) => ({ kind: "web.settings", seq, resolve, reject }));
       if (sent === null) reject(new CommandError("web.settings", { code: "not_connected" }));
+    });
+  }
+
+  /**
+   * Reads the tool group settings, or with `changes` changes them (TOOL-173). Also kept in `state.toolGroups`. Fails
+   * with `tool_groups_settings_invalid` (params.field) or `config_write_failed`; a daemon before protocol 39 with
+   * `unsupported_by_daemon`.
+   */
+  toolGroupsSettings(changes?: Partial<ToolGroupsSettings>): Promise<ToolGroupsSettings> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsToolGroups(this.state.protocol)) {
+        reject(new CommandError("toolGroups.settings", { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const msg: ClientMessage = { t: "toolGroups.settings", reqId: "", ...(changes !== undefined ? { changes } : {}) };
+      const sent = this.sendCommand(msg, (seq) => ({ kind: "toolGroups.settings", seq, resolve, reject }));
+      if (sent === null) reject(new CommandError("toolGroups.settings", { code: "not_connected" }));
     });
   }
 
@@ -2249,6 +2501,22 @@ export class DaemonClient {
       const msg: ClientMessage = { t: "setModel", reqId: "", id, connectionId: ref.connectionId, modelId: ref.modelId };
       const sent = this.sendCommand(msg, (seq) => ({ kind: "setModel", seq, sessionId: id, resolve, reject }));
       if (sent === null) reject(new CommandError("setModel", { code: "not_connected" }));
+    });
+  }
+
+  /**
+   * Changes the role of session `id` (ROLE-186): at once between turns, else from the next turn (`pending`). A daemon
+   * before protocol 46 does not know it: check `supportsRoles(state.protocol)` first.
+   */
+  setRole(id: string, role: RoleId): Promise<RoleSetResult> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsRoles(this.state.protocol)) {
+        reject(new CommandError("setRole", { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const msg: ClientMessage = { t: "setRole", reqId: "", id, role };
+      const sent = this.sendCommand(msg, (seq) => ({ kind: "setRole", seq, sessionId: id, resolve, reject }));
+      if (sent === null) reject(new CommandError("setRole", { code: "not_connected" }));
     });
   }
 

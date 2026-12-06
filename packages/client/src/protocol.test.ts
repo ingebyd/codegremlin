@@ -2,7 +2,7 @@
 // (any version on demand); the last test runs against a real daemon.
 import { afterEach, describe, expect, test } from "bun:test";
 import { PROTOCOL_VERSION, type ServerMessage, type SessionMeta } from "@code-gremlin/daemon/src/protocol.ts";
-import { DaemonClient, compareProtocol, supportsContextUsage, supportsChat, supportsScratch, supportsSetModel, supportsStartChip } from "./client.ts";
+import { DaemonClient, compareProtocol, supportsContextUsage, supportsChat, supportsRoles, supportsScratch, supportsSetModel, supportsStartChip } from "./client.ts";
 import type { SocketLike } from "./types.ts";
 import { TEST_TOKEN, makeHome, startDaemon, waitFor } from "./testing/daemon.ts";
 
@@ -222,6 +222,22 @@ describe("protocol version", () => {
     const lost = client.startChip("p1", "q", "");
     sockets[0]!.fireClose();
     await expect(lost).rejects.toMatchObject({ command: "startChip", error: { code: "connection_lost" } });
+  });
+
+  test("roles go only to a daemon of protocol 46 or newer (ROLE-186): setRole and create with a role", async () => {
+    const { client, sockets } = connectWith({ ...BASE, protocolVersion: 45 }, 46);
+    expect(supportsRoles(client.getState().protocol)).toBe(false);
+    expect(client.getState().roles).toBeNull();
+    await expect(client.setRole("c1", "reviewer")).rejects.toMatchObject({ command: "setRole", error: { code: "unsupported_by_daemon" } });
+    await expect(client.create({ cwd: "/p", prompt: "hi", role: "reviewer" })).rejects.toMatchObject({ command: "create", error: { code: "unsupported_by_daemon" } });
+    expect(sockets[0]!.sent.filter((m) => m.t === "setRole" || m.t === "create")).toEqual([]);
+    const now = connectWith({ ...BASE, protocolVersion: 46 }, 46);
+    expect(supportsRoles(now.client.getState().protocol)).toBe(true);
+    const changed = now.client.setRole("c1", "reviewer");
+    const [sent] = now.sockets[0]!.sent.filter((m) => m.t === "setRole");
+    expect(sent).toMatchObject({ t: "setRole", id: "c1", role: "reviewer" });
+    now.sockets[0]!.serve({ t: "roleSet", reqId: sent!.reqId, id: "c1", role: "coder", pending: true });
+    expect(await changed).toEqual({ role: "coder", pending: true });
   });
 
   test("a model change of an open session goes only to a daemon of protocol 6 or newer (POLISH-085)", async () => {

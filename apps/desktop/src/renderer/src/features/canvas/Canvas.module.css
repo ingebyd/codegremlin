@@ -1,0 +1,368 @@
+/* CNV-169, no design yet: «Холст» of the right panel. Tokens only: both themes. React Flow's own variables are set
+   from the app's tokens, so its background, minimap, handles and selection follow the theme too. */
+
+.root {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  --xy-background-color: var(--sunken);
+  --xy-background-pattern-color: var(--line-strong);
+  --xy-edge-stroke: var(--text-3);
+  --xy-edge-stroke-selected: var(--accent);
+  --xy-connectionline-stroke: var(--accent);
+  --xy-handle-background-color: var(--card);
+  --xy-handle-border-color: var(--accent);
+  --xy-minimap-background-color: var(--card);
+  --xy-minimap-mask-background-color: var(--scrim);
+  --xy-minimap-node-background-color: var(--raised);
+  --xy-minimap-node-stroke-color: var(--line-strong);
+  --xy-selection-background-color: var(--accent-soft);
+  --xy-selection-border: 1px dashed var(--accent);
+  --xy-resize-background-color: var(--accent);
+  --xy-node-boxshadow-selected: none;
+  --xy-node-border-radius: 0;
+  --xy-attribution-background-color: transparent;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+.group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.separator {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--line);
+}
+.picker {
+  min-width: 0;
+  max-width: 220px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--card);
+  color: var(--text-1);
+  font: inherit;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.fileName {
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.pane :global(.react-flow) {
+  background: var(--sunken);
+}
+.background {
+  background: var(--sunken);
+}
+.minimap {
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  overflow: hidden;
+}
+.miniFrame {
+  fill: var(--raised);
+  stroke: var(--line-strong);
+}
+.miniBlock {
+  fill: var(--accent-soft);
+}
+
+.center {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  color: var(--text-3);
+  font-size: 13px;
+  text-align: center;
+}
+.emptyText {
+  max-width: 320px;
+  margin: 0;
+  line-height: 1.5;
+}
+.create {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-btn);
+  background: var(--card);
+  color: var(--text-1);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.create:hover {
+  background: var(--hover);
+}
+.note {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--error-text);
+  font-size: 12px;
+}
+
+/* A frame: the page at its own size, its name above the top-left corner. */
+.frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+.frame[data-selected] {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.frame[data-entered] {
+  box-shadow: 0 0 0 3px var(--accent);
+}
+.frameTitle,
+.frameTitleEdit {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  max-width: calc(100% / var(--canvas-scale, 1));
+  margin-bottom: calc(6px * var(--canvas-scale, 1));
+  transform: scale(var(--canvas-scale, 1));
+  transform-origin: bottom left;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+}
+.frameTitleEdit {
+  width: 240px;
+  padding: 0 4px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-ctl);
+  background: var(--card);
+  color: var(--text-1);
+  font: inherit;
+  font-size: 14px;
+}
+.page {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.pageFrame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+.pageImage {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+  user-select: none;
+}
+.pageNote {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 16px;
+  color: var(--text-3);
+  font-size: 14px;
+  text-align: center;
+}
+.shield {
+  position: absolute;
+  inset: 0;
+}
+/* Over the frame's top-right corner, outside the page (it covers none of it), at its size on screen. */
+.exit {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  margin-bottom: calc(4px * var(--canvas-scale, 1));
+  transform: scale(var(--canvas-scale, 1));
+  transform-origin: bottom right;
+  white-space: nowrap;
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-btn);
+  background: var(--popover);
+  box-shadow: var(--shadow-popover-lg);
+  color: var(--text-1);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* Blocks: drawn by the app, no style of their own. */
+.block {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-card);
+  background: var(--card);
+  color: var(--text-1);
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: center;
+}
+.block[data-selected] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.block[data-shape="decision"] {
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.block[data-shape="decision"] .diamond polygon {
+  fill: var(--card);
+  stroke: var(--line-strong);
+  stroke-width: 1px;
+}
+.block[data-shape="decision"][data-selected] .diamond polygon {
+  stroke: var(--accent);
+  stroke-width: 2px;
+}
+.block[data-shape="group"] {
+  align-items: flex-start;
+  justify-content: flex-start;
+  border-style: dashed;
+  background: color-mix(in srgb, var(--card) 40%, transparent);
+  color: var(--text-2);
+  text-align: left;
+}
+.block[data-shape="note"] {
+  align-items: flex-start;
+  justify-content: flex-start;
+  border-color: var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--raised);
+  color: var(--text-2);
+  text-align: left;
+  white-space: pre-wrap;
+}
+.diamond {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.blockLabel {
+  position: relative;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.blockEdit {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 24px;
+  padding: 2px 4px;
+  box-sizing: border-box;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-ctl);
+  background: var(--card);
+  color: var(--text-1);
+  font: inherit;
+  resize: none;
+}
+
+/* Connection points: shown on hover and while connecting. */
+/* Handles, frame names and the exit button keep their size on screen at any zoom (`--canvas-scale` is 1 / zoom, at most
+   `MAX_LABEL_SCALE`, set by the canvas). */
+.handle {
+  width: calc(8px * var(--canvas-scale, 1));
+  height: calc(8px * var(--canvas-scale, 1));
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.frame:hover .handle,
+.block:hover .handle,
+:global(.react-flow__node.selected) .handle,
+:global(.connectingfrom) .handle {
+  opacity: 1;
+}
+.resizeLine {
+  border-color: var(--accent) !important;
+}
+.resizeHandle {
+  width: 8px !important;
+  height: 8px !important;
+  border: 1px solid var(--accent) !important;
+  border-radius: 2px !important;
+  background: var(--card) !important;
+}
+
+.edge {
+  stroke: var(--text-3);
+  stroke-width: 1.5px;
+}
+.edgeSelected {
+  stroke: var(--accent);
+  stroke-width: 2px;
+}
+.edgeLabel {
+  position: absolute;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--card);
+  color: var(--text-2);
+  font-size: 12px;
+  pointer-events: all;
+  white-space: nowrap;
+}
+.edgeEdit {
+  width: 140px;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  font: inherit;
+  outline: none;
+}

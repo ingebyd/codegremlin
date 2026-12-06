@@ -22,7 +22,9 @@ export { deferred } from "@code-gremlin/daemon/src/testing/fake-llm.ts";
 export { startFakeModelsServer, type FakeModelsServer } from "@code-gremlin/daemon/src/testing/fake-models-server.ts";
 export { lmModel, startFakeServer, type FakeServer } from "@code-gremlin/daemon/src/testing/fake-servers.ts";
 
-export const MODELS = [{ id: "fake-model", contextWindow: 4096 }];
+// The window fits the default system prompt and tool schemas below the 80% auto-compaction threshold: with 4096
+// they alone passed it after the design_* tools (CNV-170), and every turn began with a compaction.
+export const MODELS = [{ id: "fake-model", contextWindow: 8192 }];
 
 /** Temporary GREMLIN_HOME with a project folder; removed by `dispose`. */
 export interface TestHome {
@@ -81,6 +83,8 @@ export interface DaemonOptions {
   browserTools?: boolean;
   /** The chat index (MEM-129) in `<home>/memory.sqlite`, closed with the daemon. Default: none. */
   chatIndex?: boolean;
+  /** Tool groups on demand (TOOL-173), as the real daemon runs. */
+  toolGroups?: boolean;
 }
 
 /** Starts a daemon on `home`'s store. `port` 0 picks a free one; pass an old port to restart "the same" daemon. */
@@ -97,17 +101,19 @@ export async function startDaemon(
   const chatIndex = opts.chatIndex ? new ChatIndex(join(home.home, "memory.sqlite")) : undefined;
   const manager = new SessionManager({
     streamFn: llm.streamFn,
-    modelFactory: (id) => localModel(id, opts.browserTools ? 32_768 : 4096, "http://llm.test/v1"),
+    modelFactory: (id) => localModel(id, opts.browserTools ? 32_768 : 8192, "http://llm.test/v1"),
     ...(opts.browserTools ? { browserTools: true } : {}),
     toolsFactory: createTools,
     store: home.store,
     systemPrompt: systemPromptBuilder(),
     // Never the user's ~/.code-gremlin.
     worktreesDir: join(home.home, "worktrees"),
+    imagesDir: join(home.home, "images"),
     ...(opts.maxConcurrent !== undefined ? { maxConcurrent: opts.maxConcurrent } : {}),
     ...(opts.turnChanges ? { turnChanges: true } : {}),
     ...(opts.memory ? { memory: new MemoryStore(join(home.home, "memory")) } : {}),
     ...(chatIndex ? { chatIndex } : {}),
+    ...(opts.toolGroups ? { toolGroups: {} } : {}),
   });
   await manager.restore();
   const server = startServer({

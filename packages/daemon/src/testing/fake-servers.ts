@@ -1,8 +1,27 @@
 // Stand-ins for the model servers the daemon finds and scans (SPEC 4.1, 4.2): LM Studio's native REST API,
-// Ollama, llama-server, llama.app and a plain OpenAI-compatible server (vLLM-like), plus a web server
+// Ollama, llama-server, llama.app, oMLX and a plain OpenAI-compatible server (vLLM-like), plus a web server
 // that is no model server at all. Each answers the way the real one does on the paths the daemon asks.
 
-export type FakeKind = "lmstudio" | "ollama" | "llama-server" | "llama.app" | "openai-compatible" | "web";
+export type FakeKind = "lmstudio" | "ollama" | "llama-server" | "llama.app" | "omlx" | "openai-compatible" | "web";
+
+/** A model of the fake oMLX (`GET /v1/models/status`): in memory, loading. */
+export interface FakeOmlxModel {
+  /** Physical id (status, load). */
+  id: string;
+  /** A custom alias: `/v1/models` lists it instead of `id`, status keeps `id` with `model_alias`. */
+  alias?: string;
+  /** An exposed profile of this physical model: listed under `id`, load takes the source id. */
+  profileOf?: string;
+  /** A Claude Desktop tier alias of this physical model: only in `/v1/models` (with `display_name`), not in status. */
+  tierOf?: string;
+  model_type?: string;
+  /** The server's limit: `max_model_len` of `/v1/models`, `max_context_window` of the status (CONN-178). */
+  max_model_len?: number;
+  /** The model's native context: `model_context_length` of the status. */
+  model_context_length?: number;
+  loaded: boolean;
+  is_loading?: boolean;
+}
 
 /** A model of the fake LM Studio: the native entry (`key`, `max_context_length`...) plus loaded instances. */
 export interface FakeLmModel {
@@ -44,6 +63,14 @@ export interface FakeServer {
    * Without it only `/models/unload` answers, as llama.app b12375 does; load is 404 «File Not Found».
    */
   routerLoad?: boolean;
+  /**
+   * oMLX (CONN-169): its models with their load state; `token` is its API key (every `/v1` path wants it,
+   * `/health` does not). `noStatus`: an oMLX without `GET /v1/models/status`; `noLoadRoute`: without
+   * `POST /v1/models/{id}/load`. A load takes `loadDelayMs` and answers when it ends (`failLoad`: fails).
+   */
+  omlxModels: FakeOmlxModel[];
+  noStatus?: boolean;
+  noLoadRoute?: boolean;
   /** GET requests to these paths never get an answer (CONN-140: a status read that hangs). */
   hangPaths?: string[];
   /** GET requests to these paths answer HTTP 500 (CONN-140: a status read that fails). */
@@ -63,6 +90,8 @@ const notFound = (kind: FakeKind, method: string, path: string): Response => {
       return new Response("404 page not found", { status: 404 });
     case "web":
       return new Response("<html>not here</html>", { status: 404, headers: { "content-type": "text/html" } });
+    case "omlx":
+      return Response.json({ detail: "Not Found" }, { status: 404 });
     default:
       return Response.json({ error: { code: 404, message: "File Not Found", type: "not_found_error" } }, { status: 404 });
   }
@@ -70,7 +99,10 @@ const notFound = (kind: FakeKind, method: string, path: string): Response => {
 
 const record = (v: unknown): Record<string, unknown> | undefined => (v && typeof v === "object" ? (v as Record<string, unknown>) : undefined);
 
-export function startFakeServer(kind: FakeKind, init: { models?: Record<string, unknown>[]; lmModels?: FakeLmModel[]; token?: string; port?: number } = {}): FakeServer {
+export function startFakeServer(
+  kind: FakeKind,
+  init: { models?: Record<string, unknown>[]; lmModels?: FakeLmModel[]; omlxModels?: FakeOmlxModel[]; token?: string; port?: number } = {},
+): FakeServer {
   let server: ReturnType<typeof Bun.serve> | null = null;
   const hanging = new Set<() => void>();
   const fake: FakeServer = {
@@ -79,6 +111,7 @@ export function startFakeServer(kind: FakeKind, init: { models?: Record<string, 
     url: "",
     models: init.models ?? [],
     lmModels: init.lmModels ?? [],
+    omlxModels: init.omlxModels ?? [],
     token: init.token,
     log: [],
     async down() {
@@ -115,6 +148,7 @@ export function startFakeServer(kind: FakeKind, init: { models?: Record<string, 
     if (kind === "lmstudio" && fake.token && /^\/(api|v1)\//.test(path) && auth !== `Bearer ${fake.token}`) {
       return Response.json({ error: { message: "Invalid or missing API token", type: "invalid_api_key" } }, { status: 401 });
     }
+    if (kind === "omlx") return omlx(req.method, path, auth);
     if (req.method === "GET" && path === "/v1/models" && kind !== "web") {
       const data =
         kind === "lmstudio" ? fake.lmModels.map((m) => ({ id: m.key, object: "model", owned_by: "organization_owner" })) : fake.models;
@@ -180,6 +214,71 @@ export function startFakeServer(kind: FakeKind, init: { models?: Record<string, 
       }
     }
     return notFound(kind, req.method, path);
+  }
+
+  /** oMLX 0.8.5 as read from its source: FastAPI `{ detail }` errors, OpenAI-style 401 on `/v1/models`. */
+  async function omlx(method: string, path: string, auth: string | null): Promise<Response> {
+    if (method === "GET" && path === "/health") {
+      return Response.json({ status: "healthy", default_model: fake.omlxModels[0]?.id ?? null, engine_pool: { model_count: fake.omlxModels.length, loaded_count: fake.omlxModels.filter((m) => m.loaded).length }, mcp: null, pid: 1 });
+    }
+    if (path.startsWith("/v1/") && fake.token && auth !== `Bearer ${fake.token}`) {
+      return path === "/v1/models"
+        ? Response.json({ error: { message: "API key required", type: "authentication_error", param: null, code: null } }, { status: 401 })
+        : Response.json({ detail: "API key required" }, { status: 401 });
+    }
+    if (method === "GET" && path === "/v1/models") {
+      return Response.json({
+        object: "list",
+        data: fake.omlxModels.map((m) => ({
+          id: m.alias ?? m.id,
+          object: "model",
+          created: 1,
+          owned_by: "omlx",
+          model_type: m.model_type ?? "llm",
+          max_model_len: m.max_model_len ?? null,
+          ...(m.tierOf ? { display_name: m.tierOf, anthropic_family_tier: "sonnet", is_family_default: true } : {}),
+        })),
+      });
+    }
+    if (method === "GET" && path === "/v1/models/status" && !fake.noStatus) {
+      const physical = (m: FakeOmlxModel) => (m.profileOf ? fake.omlxModels.find((x) => x.id === m.profileOf) ?? m : m);
+      return Response.json({
+        models: fake.omlxModels.filter((m) => !m.tierOf).map((m) => ({
+          id: m.id,
+          loaded: physical(m).loaded,
+          is_loading: physical(m).is_loading ?? false,
+          model_type: m.model_type ?? "llm",
+          max_context_window: m.max_model_len ?? null,
+          model_context_length: m.model_context_length ?? null,
+          ...(m.alias ? { model_alias: m.alias } : {}),
+          ...(m.profileOf ? { source_model_id: m.profileOf } : {}),
+        })),
+        model_count: fake.omlxModels.length,
+      });
+    }
+    const action = /^\/v1\/models\/([^/]+)\/(load|unload)$/.exec(path);
+    if (method === "POST" && action && !(action[2] === "load" && fake.noLoadRoute)) {
+      const id = decodeURIComponent(action[1]!);
+      // The engine pool knows physical ids only: an alias or a profile id is not found.
+      const m = fake.omlxModels.find((x) => x.id === id && !x.profileOf);
+      if (!m) return Response.json({ detail: `Model not found: ${id}` }, { status: 404 });
+      if (action[2] === "unload") {
+        if (!m.loaded) return Response.json({ detail: `Model not loaded: ${id}` }, { status: 400 });
+        m.loaded = false;
+        return Response.json({ status: "ok", model_id: id });
+      }
+      if (m.loaded) return Response.json({ status: "ok", model_id: id, message: `Already loaded: ${id}` });
+      m.is_loading = true;
+      if (fake.loadDelayMs) await Bun.sleep(fake.loadDelayMs);
+      if (fake.loadGate) await fake.loadGate;
+      m.is_loading = false;
+      const fail = fake.failLoad;
+      fake.failLoad = undefined;
+      if (fail) return Response.json({ detail: fail.message }, { status: fail.status });
+      m.loaded = true;
+      return Response.json({ status: "ok", model_id: id, message: `Loaded ${id}` });
+    }
+    return notFound(kind, method, path);
   }
 
   fake.up();

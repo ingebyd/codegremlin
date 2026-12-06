@@ -2,6 +2,7 @@
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { Type } from "typebox";
 import { DaemonError } from "../errors.ts";
+import { ROLES } from "../roles.ts";
 import type { SessionMeta, WebTaintSource } from "../protocol.ts";
 import { textResult, throwIfAborted } from "./common.ts";
 
@@ -11,7 +12,7 @@ export const MAX_ACTIVE_TASKS = 4;
 /** What the chip tools need from the session manager. `parentId` is the calling session. */
 export interface TaskHost {
   /** `signal`: the parent's turn stopped while the chip is being created cancels it (an error, nothing left). */
-  startTask(parentId: string, input: { title: string; brief: string; model?: string }, signal?: AbortSignal): Promise<SessionMeta>;
+  startTask(parentId: string, input: { title: string; brief: string; model?: string; groups?: readonly string[]; role?: string }, signal?: AbortSignal): Promise<SessionMeta>;
   /**
    * `steered`: the chip was running and reads the message after its current step; else a new turn. `answered`:
    * the chip was waiting for this session's answer (`ask_parent`, TALK-121) and got the message as that answer.
@@ -29,6 +30,14 @@ const startParams = Type.Object({
       "Self-contained description of the task: goal, files, constraints, how to check. The task does not see this conversation.",
   }),
   model: Type.Optional(Type.String({ description: "Model id for the task. Default: the model the user picked for tasks (usually this session's model)" })),
+  groups: Type.Optional(Type.Array(Type.String(), { description: "Tool groups the task needs from its start, e.g. [\"browser\"]" })),
+  role: Type.Optional(
+    Type.String({
+      description: `The task's role: ${ROLES.filter((r) => r.kinds.includes("chip"))
+        .map((r) => `${r.id}${r.defaultFor.includes("chip") ? " (default)" : ""}`)
+        .join(", ")}`,
+    }),
+  ),
 });
 
 const messageParams = Type.Object({
@@ -48,9 +57,9 @@ export function createTaskTools(host: TaskHost, sessionId: string): AgentTool<an
       "Returns its id at once; when its turn ends you get a message with its result. The task does not see this conversation.",
     parameters: startParams,
     executionMode: "sequential",
-    async execute(_id, { title, brief, model }, signal) {
+    async execute(_id, { title, brief, model, groups, role }, signal) {
       throwIfAborted(signal);
-      const meta = await call(() => host.startTask(sessionId, { title, brief, model }, signal));
+      const meta = await call(() => host.startTask(sessionId, { title, brief, model, ...(groups ? { groups } : {}), ...(role !== undefined ? { role } : {}) }, signal));
       const where = meta.branch ? `branch ${meta.branch}, worktree ${meta.worktree ?? meta.cwd}` : `folder ${meta.cwd}`;
       return textResult(
         `Started task "${meta.title}" (id ${meta.id}) on ${where}. It runs on its own: do not wait or poll, ` +

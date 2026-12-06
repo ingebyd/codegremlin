@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { ConnectionConfig } from "./connections.ts";
 import { DaemonError } from "./errors.ts";
 import { loadModel, lmStudioModelInfo, offHint, scanModels, unloadModel, withServable } from "./model-scan.ts";
-import { contextOf, openAIModelInfo } from "./models.ts";
+import { contextOf, openAIModelInfo, windowOf } from "./models.ts";
 import { lmModel, startFakeServer, type FakeServer } from "./testing/fake-servers.ts";
 
 const servers: FakeServer[] = [];
@@ -34,6 +34,15 @@ describe("contextOf: the context size from every field servers use", () => {
     ["-c split over -np slots", { status: { args: ["-c", "32768", "-np", "2"] } }, 16384],
     ["a unified KV cache is not split", { status: { args: ["-c", "32768", "-np", "4", "--kv-unified"] } }, 32768],
     ["the loaded size before the advertised one", { context_length: 262144, status: { args: ["-c", "32768"] } }, 32768],
+    ["--kv-unified-per-slot caps each slot", { status: { args: ["-c", "65536", "-kvu", "-np", "4", "--kv-unified-per-slot", "16384"] } }, 16384],
+    ["--kv-unified-per-slot without --ctx-size sizes the pool by it", { status: { args: ["-np", "4", "--kv-unified-per-slot", "8192"] } }, 8192],
+    ["--kv-unified-per-slot above the split slot has no effect", { status: { args: ["-c", "32768", "-np", "4", "--kv-unified-per-slot", "16384"] } }, 8192],
+    ["a slot never above the trained size", { context_length: 8192, status: { args: ["-c", "32768"] } }, 8192],
+    ["no --ctx-size with --fit off: the trained size, split over slots", { context_length: 131072, status: { args: ["--fit", "off", "-np", "2"] } }, 65536],
+    ["-c 0 with -fit false: the trained size", { meta: { n_ctx_train: 65536 }, status: { args: ["-c", "0", "-fit", "false"] } }, 65536],
+    ["--fit 0 and --fit disabled are off too", { context_length: 65536, status: { args: ["--fit", "0"] } }, 65536],
+    ["another server's status object does not hide its limit", { status: { ready: true }, max_model_len: 4096 }, 4096],
+    ["no size, --fit off and a per-slot size: the pool is sized by it, not split", { context_length: 8192, status: { args: ["--fit", "off", "-np", "4", "--kv-unified-per-slot", "8192"] } }, 8192],
     ["context_window", { context_window: 200000 }, 200000],
     ["OpenRouter top_provider.context_length", { top_provider: { context_length: 1000000 } }, 1000000],
     ["max_input_tokens", { max_input_tokens: 128000 }, 128000],
@@ -46,8 +55,9 @@ describe("contextOf: the context size from every field servers use", () => {
     for (const entry of [{}, { context_length: 0 }, { context_length: -1 }, { context_length: "lots" }, { status: { args: ["-c", "0"] } }, null, "x"]) {
       expect(contextOf(entry)).toBeUndefined();
     }
-    // `--ctx-size 0` (use the trained size) falls through to it.
-    expect(contextOf({ status: { args: ["--ctx-size", "0"] }, meta: { n_ctx_train: 4096 } })).toBe(4096);
+    // `--ctx-size 0` (the trained size, lowered by --fit to fit memory): not known, a guess of the trained size or 32k.
+    expect(contextOf({ status: { args: ["--ctx-size", "0"] }, meta: { n_ctx_train: 4096 } })).toBeUndefined();
+    expect(windowOf({ status: { args: ["--ctx-size", "0"] }, meta: { n_ctx_train: 4096 } })).toEqual({ contextWindow: 4096, contextKnown: false });
   });
 });
 
@@ -72,7 +82,7 @@ describe("withServable: LM Studio's inventory joined with what it serves now", (
     const out = withServable(inventory, [{ id: "my-qwen", contextWindow: 32768, contextKnown: false }]);
     expect(out.map((m) => [m.id, m.servable, m.instanceOf, m.loaded, m.contextWindow])).toEqual([
       ["qwen", false, undefined, true, 16384],
-      ["gpt-oss", false, undefined, false, 262144],
+      ["gpt-oss", false, undefined, false, 32768],
       ["my-qwen", true, "qwen", true, 16384],
     ]);
     expect(out[2]!.instances).toEqual([{ id: "my-qwen", contextLength: 16384 }]);
@@ -129,8 +139,9 @@ describe("lmStudioModelInfo", () => {
     expect(info?.contextWindow).toBe(32768);
   });
 
-  test("not loaded: the most it takes; no context at all: 32k marked as a guess", () => {
-    expect(lmStudioModelInfo(lmModel("a"))).toMatchObject({ contextWindow: 262144, contextKnown: true, loaded: false, instances: [] });
+  test("not loaded: a guess of 32k or the most it takes when smaller (CONN-178); no context at all: 32k marked as a guess", () => {
+    expect(lmStudioModelInfo(lmModel("a"))).toMatchObject({ contextWindow: 32768, contextKnown: false, maxContextWindow: 262144, loaded: false, instances: [] });
+    expect(lmStudioModelInfo({ ...lmModel("small"), max_context_length: 8192 })).toMatchObject({ contextWindow: 8192, contextKnown: false, loaded: false });
     expect(lmStudioModelInfo({ key: "b" })).toEqual({ id: "b", contextWindow: 32768, contextKnown: false });
   });
 
@@ -153,7 +164,7 @@ describe("scanModels by server type (fake servers)", () => {
     const state = await scanModels(conn("lmstudio", lm.url), "lm-token", { installed: never });
     expect(state).toMatchObject({ online: true, reachable: true, canLoad: true });
     expect(state.models.map((m) => [m.id, m.type, m.contextWindow, m.loaded])).toEqual([
-      ["qwen", "llm", 262144, false],
+      ["qwen", "llm", 32768, false],
       ["nomic", "embedding", 2048, false],
     ]);
     expect(lm.log).toEqual([
@@ -203,7 +214,7 @@ describe("scanModels by server type (fake servers)", () => {
     const app = serve("llama.app", {
       models: [
         { id: "qwen", status: { value: "loaded", args: ["--ctx-size", "65536"] } },
-        { id: "lfm", status: { value: "unloaded" }, context_length: 32000 },
+        { id: "lfm", owned_by: "llamacpp", status: { value: "unloaded" }, context_length: 32000 },
         { id: "bare", status: { value: "unloaded" } },
       ],
     });
@@ -213,11 +224,43 @@ describe("scanModels by server type (fake servers)", () => {
       reachable: true,
       models: [
         { id: "qwen", contextWindow: 65536, contextKnown: true, loaded: true },
-        { id: "lfm", contextWindow: 32000, contextKnown: true, loaded: false },
+        // No command line: llama.app does not say the size requests get, its own 32000 is a guess (CONN-178).
+        { id: "lfm", contextWindow: 32000, contextKnown: false, loaded: false },
         { id: "bare", contextWindow: 32768, contextKnown: false, loaded: false },
       ],
     });
     expect(app.log.map((r) => r.path)).toEqual(["/v1/models"]);
+  });
+
+  test("llama.app as it answers (build 12970): the preset's --ctx-size, not the model's 1M; split over --parallel (CONN-178)", async () => {
+    const preset = (id: string, extra: string[]) => ({
+      id,
+      aliases: [],
+      tags: ["chat"],
+      object: "model",
+      owned_by: "llamacpp",
+      created: 1796553941,
+      status: {
+        value: "unloaded",
+        args: ["/Users/u/.llama-app/llama", "serve", "--host", "127.0.0.1", "--port", "0", "--sleep-idle-seconds", "3600", "--alias", id, "--agent", "--ctx-size", "65536", ...extra, "--fit-target", "1024", "--model", "/m.gguf"],
+      },
+      architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
+      source: "preset",
+      can_remove: false,
+      context_length: 1048576,
+      memory: { status: "measured", min: { n_ctx: 65536 }, max: { n_ctx: 65536 }, effective: null },
+    });
+    const sized = preset("no-size", []);
+    // A preset without a size: llama.cpp takes the trained 1M and --fit may lower it, so it is a guess, not 1M.
+    const noSize = { ...sized, status: { ...sized.status, args: sized.status.args.filter((a, i, all) => a !== "--ctx-size" && all[i - 1] !== "--ctx-size") } };
+    const app = serve("llama.app", { models: [preset("ggml-org/Inkling-2-Mini-GGUF:Q8_0", []), preset("four-slots", ["--parallel", "4"]), preset("four-shared", ["--parallel", "4", "--kv-unified"]), noSize] });
+    const state = await scanModels(conn("llama.app", app.url), undefined, { installed: never });
+    expect(state.models.map((m) => [m.id, m.contextWindow, m.contextKnown])).toEqual([
+      ["ggml-org/Inkling-2-Mini-GGUF:Q8_0", 65536, true],
+      ["four-slots", 16384, true],
+      ["four-shared", 65536, true],
+      ["no-size", 32768, false],
+    ]);
   });
 
   test("Ollama: GET /v1/models; it reports no context, so 32k is a guess", async () => {
@@ -272,7 +315,7 @@ describe("loadModel / unloadModel (LM Studio)", () => {
 
     await unloadModel(c, "t", "qwen");
     expect(lm.log.at(-1)).toMatchObject({ path: "/api/v1/models/unload", body: { instance_id: "qwen" } });
-    expect((await scanModels(c, "t")).models[0]).toMatchObject({ loaded: false, contextWindow: 262144 });
+    expect((await scanModels(c, "t")).models[0]).toMatchObject({ loaded: false, contextWindow: 32768, contextKnown: false });
   });
 
   test("errors come as codes: unknown model, not loaded, refused key, server failure, dead server, other types", async () => {

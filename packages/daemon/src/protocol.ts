@@ -12,7 +12,10 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 37;
+export const PROTOCOL_VERSION = 46;
+
+import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
+export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
 
 // Versions: 1 POLISH-065 (`protocolVersion` in `init`); 2 POLISH-066 (`kind` of `ConnectionInput`,
 // `ownKind` of `ConnectionInfo`); 3 POLISH-078 (`create` with `scratch`); 4 POLISH-080 (`startChip`);
@@ -46,7 +49,116 @@ export const PROTOCOL_VERSION = 37;
 // (`ModelInfo.loading`: the server is loading the model now); 34 DES-143 (`ChatMessage.htmlLint` of a `write`/`edit` result
 // of a `.html` file with design findings); 35 DES-144 (`design_show`: the `designShow` event); 36 BRW-155 (`dev_server`:
 // the `devServers` event, `devServers` of `snapshot`, `DevServerInfo`); 37 BRW-157 (`browser_*` tools: `browser.host`,
-// `browser.result`, the `browserAction` and `browserCancel` events, `ChatMessage.browser`, permission reason `browser_input`).
+// `browser.result`, the `browserAction` and `browserCancel` events, `ChatMessage.browser`, permission reason `browser_input`);
+// 38 CNV-169 (`canvas.list`, `canvas.read`, `canvas.update`, the `canvasList` and `canvas` answers, the `canvasChanged`
+// event, errors `canvas_path`, `canvas_invalid`, `canvas_version`, `canvas_too_large`, `canvas_failed`); 39 TOOL-173
+// (tool groups on demand: `SessionMeta.toolGroups`, `ContextUsage.groups`, `toolGroups.settings`, the
+// `toolGroupsSettings` answer, `init.toolGroupsSettings`, error `tool_groups_settings_invalid`); 40 CNV-171 (the agent's
+// canvas tools: tool group `canvas`, the `canvasShow` event); 41 POLISH-175 (the `toolCallProgress` event: a tool call
+// the model is still writing); 42 POLISH-176 (images in user messages: `images` of `prompt` and `create`,
+// `ChatMessage.images` of a user message, `image.read`, the `image` answer, errors `image_invalid`, `image_not_found`,
+// `image_failed`); 43 CONN-169 (connection type and server kind `omlx`: oMLX, found on port 8000 by its own answers); 44
+// MCP-181 (`projects` of `McpServerInput`, `McpServerInfo` and `ConnectorInfo`: a global server limited to projects); 45
+// MCP-182 (the settings MCP servers as one JSON text: `mcp.json`, `mcp.saveJson`, the `mcpJson` and `mcpJsonSaved`
+// answers, errors `mcp_json_invalid`, `mcp_json_stale`); 46
+// ROLE-186 (session roles: `SessionMeta.role`, `SessionMeta.pendingRole`, `setRole`, the `roleSet` answer, the
+// `roleChange` transcript entry, `init.roles`, `role` of `create`, errors `unknown_role` and `role_unavailable`,
+// permission reason `role_limit`).
+
+/** A tool call the model is still writing (POLISH-175): what a client shows in place of its card until it is whole. */
+export interface ToolCallProgress {
+  /** Place of the call in the reply's content: a reply may write several calls, their updates may interleave. */
+  index: number;
+  /** The tool's name; "" while the model has not written it yet. */
+  name: string;
+  /** UTF-8 bytes of the call's arguments (their JSON) written so far. */
+  bytes: number;
+  /**
+   * The file the call names, for tools known to take one (`path` of `write`, `edit`, `read`, `design_show`; `file` of
+   * the drawing edits, `canvas_add_frame` and `canvas_update`; the `name` of a `design_write` with `.html`), once the
+   * model has written it whole. Absent: no such argument (yet), or a tool the daemon does not know (an MCP tool).
+   */
+  path?: string;
+  /** The call is whole: no more updates of it; its card comes with the assistant `message`. */
+  done?: boolean;
+}
+
+/**
+ * Tool groups (TOOL-173, SPEC 6.15): a session starts with its core tools and `tools_enable`; a group's tools and rules
+ * come when the model (or a rule of the daemon) turns it on. The order is the order of the settings' list.
+ * CNV-171 adds `canvas` (the `canvas_*` tools).
+ */
+export const TOOL_GROUP_NAMES = ["browser", "web", "drawing", "canvas", "tasks", "memory", "dev_server"] as const;
+export type ToolGroupName = (typeof TOOL_GROUP_NAMES)[number];
+
+/** Tool group settings (`toolGroups` in `config.json`, protocol 39, TOOL-173). */
+export interface ToolGroupsSettings {
+  /**
+   * «Группы с начала сессии»: groups every new session (chips and chats included) starts with when its model's window
+   * is over `SMALL_WINDOW` tokens; a smaller window starts with the core only. Default: none.
+   */
+  startGroups: ToolGroupName[];
+}
+
+/**
+ * Session roles (ROLE-186, SPEC 6.18): a built-in set the daemon adds to a session: a short role text in the prompt,
+ * tool groups from the start, limits on permissions and skills the model reads on demand. A chat works as `companion`,
+ * a session with a folder (and a chip) as `coder` unless another role is chosen.
+ */
+export const ROLE_IDS = ["companion", "coder", "orchestrator", "reviewer", "pm", "designer"] as const;
+export type RoleId = (typeof ROLE_IDS)[number];
+
+/**
+ * The kinds of sessions a role is for (ROLE-186): `chat` (POLISH-113), `code` (a root session with a folder), `scratch`
+ * (a root session without a folder, POLISH-078: no chips) and `chip` (a session `start_task` made).
+ */
+export type RoleSessionKind = "chat" | "code" | "scratch" | "chip";
+
+/**
+ * Roles that need a large model (`RoleInfo.largeModel`) are refused for a session whose model window is below this
+ * many tokens (the real window, CONN-178: the model profile's first), and a session whose model changes to such a
+ * window falls back to its base role.
+ */
+export const ROLE_MIN_WINDOW = 32768;
+
+/** A built-in role as clients see it (`init.roles`, protocol 46, ROLE-186). */
+export interface RoleInfo {
+  id: RoleId;
+  name: { ru: string; en: string };
+  /** One short line for the role picker. */
+  description: { ru: string; en: string };
+  /** The kinds of sessions it can be chosen for. */
+  kinds: RoleSessionKind[];
+  /** The role a session of these kinds starts with (and falls back to). */
+  defaultFor: RoleSessionKind[];
+  /** Refused below `ROLE_MIN_WINDOW` tokens of the session's model window. */
+  largeModel: boolean;
+  /** Tool groups the role turns on when it starts (TOOL-173). */
+  groups: ToolGroupName[];
+  /**
+   * What the role writes without the permission check's other reasons (`role_limit`): `any`; `none` (Ревьюер: file
+   * writes and commands that may change files ask in `ask` and `auto`); `plan` (PM: like `none`, but it writes
+   * Markdown files, `*.md`, its plan documents).
+   */
+  writes: RoleWrites;
+  /** Names of its skills (documents the model reads with `skill_read`). */
+  skills: string[];
+}
+
+/** What a role writes without asking (`RoleInfo.writes`). */
+export type RoleWrites = "any" | "none" | "plan";
+
+/** Why a role took the place of another (`roleChange`): the user (`setRole`) or a model too small for it. */
+export type RoleChangeReason = "user" | "small_model";
+
+/** A model window up to this many tokens starts with the core tools only (TOOL-173). */
+export const SMALL_WINDOW = 8192;
+
+/** An enabled tool group's share of the next request (TOOL-173): its tool definitions and its rules, tokens. */
+export interface ToolGroupUsage {
+  name: ToolGroupName;
+  tokens: number;
+}
 
 /** Actions of the window's built-in browser (BRW-156, SPEC 6.12) the daemon asks a window client to run (BRW-157). */
 export const BROWSER_ACTIONS = ["tabs", "navigate", "read_page", "get_text", "find", "click", "type", "key", "scroll", "wait", "screenshot", "console", "network"] as const;
@@ -130,6 +242,15 @@ export type ErrorCode =
   | "cwd_required"
   | "prompt_required"
   | "text_required"
+  /**
+   * An image of `prompt` or `create` (POLISH-176) the daemon does not take: not PNG, JPEG, GIF or WebP, not base64, too
+   * large, too many. params: { reason } (`type`, `data`, `size`, `count`, `name`)
+   */
+  | "image_invalid"
+  /** `image.read` named no image of the session's messages (POLISH-176). params: { name } */
+  | "image_not_found"
+  /** An image of a message could not be saved in the session's images folder (POLISH-176). params: { path } */
+  | "image_failed"
   /** `rename` carried an empty title. */
   | "title_required"
   /** `create` named no model and the LLM server lists none. */
@@ -281,6 +402,14 @@ export type ErrorCode =
    * being started by another reply. Nothing done. params: { id, proposalId }
    */
   | "chip_proposal_gone"
+  /** `setRole` or `create` with a role that is not one of `ROLE_IDS` (ROLE-186). params: { role } */
+  | "unknown_role"
+  /**
+   * `setRole` or `create` with a role the session cannot have (ROLE-186). params: { role, reason } with `reason`
+   * `session_kind` (not for this kind of session; also { kind }) or `small_model` (the model's window is below
+   * `ROLE_MIN_WINDOW`; also { window, minWindow }).
+   */
+  | "role_unavailable"
   /** `setPermissionMode` on a chip: chips follow their parent's mode, change the parent's. params: { id, parentId } */
   | "mode_follows_parent"
   /** `setPermissionMode` or `create` with a mode other than `ask`, `auto`, `bypass`. params: { mode } */
@@ -403,6 +532,19 @@ export type ErrorCode =
   /** `mcp.update` of a server a connector made (LINK-104): the connector commands change it. params: { name } */
   | "connector_managed"
   /**
+   * `mcp.saveJson` with a text that is not a valid MCP servers JSON (MCP-182); nothing changed. params: { line,
+   * column, reason } and by reason: `token` (`syntax`: the character found), `key` (`duplicate`), `name` (the
+   * server), `field` (`unknown_field`, `transport_field`, `field`, `secret`: the field, `env.NAME` / `headers.Name`
+   * for one value). Reasons: `syntax`, `end` (the text stops early), `duplicate` (a key twice in one object), `root`
+   * (not an object with `mcpServers`), `servers` (`mcpServers` is not an object), `entry` (a server is not an
+   * object), `name` (not a usable server name), `connector` (a connector's name), `unknown_field`, `transport_field`
+   * (a field of the other transport: `url` with `command`), `field` (a wrong value), `secret` (a placeholder that
+   * names no stored secret), `size` (the text, or the servers it makes, over 1 MiB).
+   */
+  | "mcp_json_invalid"
+  /** `mcp.saveJson` of a text made before the servers changed (elsewhere): nothing changed; the client reads it again. */
+  | "mcp_json_stale"
+  /**
    * The model server refused a request as longer than the model's context window, also after the daemon
    * compacted the context and repeated the request once (M6). `detail` has the server's text.
    */
@@ -426,6 +568,8 @@ export type ErrorCode =
   | "memory_settings_invalid"
   /** `web.settings` with a wrong field (protocol 30, WEB-135). params: { field } (`changes`, `enabled`, `searxngUrl`) */
   | "web_settings_invalid"
+  /** `toolGroups.settings` with a wrong field (protocol 39, TOOL-173). params: { field } (`changes`, `startGroups`) */
+  | "tool_groups_settings_invalid"
   /** `web.test` without a SearXNG address in the settings or the command (protocol 30). */
   | "web_search_not_configured"
   /** SearXNG could not be reached or did not answer in time (protocol 30). params: { url }; `detail` has the reason. */
@@ -450,6 +594,23 @@ export type ErrorCode =
   | "memory_file_failed"
   /** `memory.file` to a daemon that runs without the memory files. */
   | "memory_unavailable"
+  /**
+   * A canvas file (CNV-169, protocol 38) cannot be used at that path. params: { reason } (`session_unknown`, `outside`
+   * of the session's drawings root, `not_canvas`: not a `<name>.canvas.json` file, `missing`).
+   */
+  | "canvas_path"
+  /**
+   * The canvas file, or a change to it, breaks the format (CNV-169). Nothing written. params: { reason } (`json`,
+   * `shape`, `id`, `duplicate_id`, `number`, `size`, `label`, `kind`, `frame_path`, `edge_end`, `too_many`), and `at`
+   * (where: `nodes[2].w`, a node's id) when known.
+   */
+  | "canvas_invalid"
+  /** The canvas file has a later format version than this daemon reads (CNV-169). params: { version } */
+  | "canvas_version"
+  /** The canvas file is (or would be) over its limit (CNV-169). params: { limit } (bytes) */
+  | "canvas_too_large"
+  /** The canvas file cannot be written (no access, a full disk); `detail` says why. */
+  | "canvas_failed"
   /** `openrouter.key.set` with a value that cannot be a key (empty, too long, control characters). Nothing changed. */
   | "openrouter_key_invalid"
   /** No OpenRouter key is stored (`openrouter.key.test` without one; a `jev` compaction fell back to the summary). */
@@ -552,7 +713,15 @@ export type PermissionReasonCode =
    * Protocol 37 (BRW-157): `browser_navigate` of a known URL whose host name did not resolve when checked (an error, no
    * answer in 5 s): its addresses are unchecked, the browser may still reach them. params: { url, host }
    */
-  | "web_unresolved";
+  | "web_unresolved"
+  /**
+   * Protocol 46 (ROLE-186): the session's role does not write this (`RoleInfo.writes`: Ревьюер, PM): a file write (for
+   * PM: other than a `.md` file), a change of a drawing or a canvas in a folder, a command that may change files
+   * (anything but the commands that only look at files and git, a redirect to a file; tests and builds too), an MCP tool
+   * not marked read-only, `start_task` or `message_task` is asked about in Запрос and Авто, never with «Всегда».
+   * params: { role, tool }
+   */
+  | "role_limit";
 
 export interface PermissionReason {
   code: PermissionReasonCode;
@@ -891,6 +1060,16 @@ export interface SessionMeta {
    */
   pendingModel?: SessionModelRef;
   /**
+   * The session's role (protocol 46, ROLE-186): `companion` in a chat, `coder` elsewhere unless chosen (`create`,
+   * `setRole`, a chip's role from `start_task`). Saved with the session. Absent only from daemons before protocol 46.
+   */
+  role?: RoleId;
+  /**
+   * The role `setRole` chose while a turn was under way (ROLE-186): it applies when that turn ends, then `role` is this
+   * and the field goes. Absent: no change waits.
+   */
+  pendingRole?: RoleId;
+  /**
    * Model for this session's chips when `start_task` names none (the "Модель для чипов" field of the
    * new session form). Absent: chips run on `model`. Root sessions only.
    */
@@ -916,6 +1095,12 @@ export interface SessionMeta {
    * compaction leaves no web result and no message marked `ChatMessage.web` in the context. Absent: clean.
    */
   webTaint?: WebTaintSource[];
+  /**
+   * The tool groups turned on in this session (protocol 39, TOOL-173), in the order they came on: by `tools_enable`,
+   * the start settings, the parent (`start_task`) or the daemon's rules for the user's messages. They stay on until the
+   * session ends (a restart and a compaction keep them). Absent: the core only, or a daemon that gives every tool at once.
+   */
+  toolGroups?: ToolGroupName[];
   /**
    * The chapters of the session (PANEL-092), oldest first: stages of the agent's work the model marked with
    * `chapter`. Saved with the session; every new one comes in a `session` event. Absent: none yet, or a daemon
@@ -1015,6 +1200,11 @@ export interface ContextUsage {
    * the sum. Absent when the session's prompt has none and from older daemons.
    */
   memory?: number;
+  /**
+   * The tool groups turned on (protocol 39, TOOL-173), each with its tool definitions and rules in tokens (a part of
+   * `categories.tools` and `categories.systemPrompt` or of the messages, not counted again). Absent when none is on.
+   */
+  groups?: ToolGroupUsage[];
 }
 
 /**
@@ -1244,12 +1434,14 @@ export interface BranchSetStatus {
 export interface ModelInfo {
   id: string;
   /**
-   * Context size a session gets: the loaded instance's (LM Studio), else the first size the server
-   * reports (`n_ctx`, `--ctx-size`, `context_length`, `max_model_len`, `max_context_length`,
-   * `meta.n_ctx_train` and the like), else 32768 (`contextKnown: false`).
+   * Context size a session gets: what the server gives requests now (CONN-178): LM Studio's loaded instance,
+   * llama.app's `--ctx-size` per slot, oMLX's limit (`max_model_len`) no more than the model's own; other
+   * servers' first reported size (`n_ctx`, `context_length`, `max_model_len`, `meta.n_ctx_train` and the like).
+   * Unknown (an LM Studio model not loaded, llama.app without a size, oMLX without a limit, nothing reported):
+   * 32768, or the model's own size when smaller (`contextKnown: false`).
    */
   contextWindow: number;
-  /** The server reported `contextWindow`; `false`: it did not and 32768 is a guess. Absent from older daemons. */
+  /** The server reported `contextWindow`; `false`: it did not and the window is a guess. Absent from older daemons. */
   contextKnown?: boolean;
   /** The most the model takes (LM Studio `max_context_length`), when the server says. */
   maxContextWindow?: number;
@@ -1346,8 +1538,11 @@ export interface ServerHint {
   params?: Params;
 }
 
-/** Which program answers on a port (finer than `ConnectionType`: Ollama and llama-server are `openai-compatible`). */
-export type ServerKind = "llama.app" | "lmstudio" | "ollama" | "llama-server" | "openai-compatible";
+/**
+ * Which program answers on a port (finer than `ConnectionType`: Ollama and llama-server are `openai-compatible`).
+ * `omlx` (protocol 43, CONN-169): oMLX, known by its `GET /health` or `owned_by: "omlx"`, not by its port.
+ */
+export type ServerKind = "llama.app" | "lmstudio" | "ollama" | "llama-server" | "omlx" | "openai-compatible";
 
 /** A model server found on `127.0.0.1` (SPEC 4.2). */
 export interface DiscoveredServer {
@@ -1382,8 +1577,11 @@ export interface ConnectionModels {
   canLoad: boolean;
 }
 
-/** Kind of model server or provider behind a connection (SPEC 4.1). */
-export type ConnectionType = "llama.app" | "lmstudio" | "openai-compatible" | "anthropic" | "openai";
+/**
+ * Kind of model server or provider behind a connection (SPEC 4.1). `omlx` (protocol 43, CONN-169): oMLX, an
+ * OpenAI-compatible MLX server with a key, its load state (`GET /v1/models/status`) and load on a pick.
+ */
+export type ConnectionType = "llama.app" | "lmstudio" | "omlx" | "openai-compatible" | "anthropic" | "openai";
 
 /**
  * Conversation format of the agent loop (SPEC 4.1): OpenAI Chat Completions, OpenAI Responses or
@@ -1802,6 +2000,12 @@ export type ChatMessage =
       source?: MessageSource;
       /** A message from another session (`source`) that had web data in its context (protocol 31, WEB-137): what. */
       web?: WebTaintSource[];
+      /**
+       * The user's pictures with the message (protocol 42, POLISH-176), in order. In a `snapshot` their data share
+       * `MAX_SNAPSHOT_IMAGES_BASE64` with the tool results' images (newest first): one without `data` is read with
+       * `image.read`. Absent when none.
+       */
+      images?: UserImage[];
     }
   | {
       role: "assistant";
@@ -1881,6 +2085,12 @@ export type ChatMessage =
    * draws a thin bar «Модель: A → B». A client that does not know the role skips it.
    */
   | { role: "modelChange"; from: SessionModelRef; to: SessionModelRef; timestamp: number }
+  /**
+   * The session's role changed here (protocol 46, ROLE-186): from this point on it works as `to`. The GUI draws a thin
+   * line «Роль: <name>». `reason` `small_model`: the model changed to one too small for `from`, the base role took its
+   * place. A client that does not know the role skips it.
+   */
+  | { role: "roleChange"; from: RoleId; to: RoleId; reason: RoleChangeReason; timestamp: number }
   /** Daemon notice in the transcript (none produced in M1), localized by the client. */
   | { role: "notice"; code: string; params?: Params; timestamp: number };
 
@@ -1924,6 +2134,34 @@ export interface ToolResultImage {
   /** Bytes of the image. */
   bytes: number;
 }
+
+/** An image the user sends with a message (`prompt`, `create`; protocol 42, POLISH-176). */
+export interface PromptImage {
+  /** The file name it came with (a pasted one: `image.png`); the daemon makes it a plain name of its own. */
+  name: string;
+  /** `image/png`, `image/jpeg`, `image/gif` or `image/webp`. */
+  mimeType: string;
+  /** Base64, at most `MAX_PROMPT_IMAGE_BASE64` characters. */
+  data: string;
+}
+
+/** An image of a user message (protocol 42, POLISH-176). */
+export interface UserImage {
+  /** File name in the session's images folder, unique in the session (`image.read`). */
+  name: string;
+  mimeType: string;
+  /** Bytes of the image. */
+  bytes: number;
+  /** Base64; absent in a `snapshot` over its images budget (read it with `image.read`). */
+  data?: string;
+}
+
+/** Images of one user message (POLISH-176). */
+export const MAX_PROMPT_IMAGES = 4;
+/** Base64 length of one image of a user message (about 2.25 MB of image; the app downscales to 1280 px first). */
+export const MAX_PROMPT_IMAGE_BASE64 = 3 * 1024 * 1024;
+/** Image types a user message takes (POLISH-176). */
+export const PROMPT_IMAGE_TYPES: readonly string[] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 /** Images of one tool result a client gets (MCP-055). */
 export const MAX_RESULT_IMAGES = 4;
@@ -2025,6 +2263,11 @@ export interface McpServerInfo {
    * «Коннекторы», not in the MCP list; sessions use them as any global server.
    */
   connector?: string;
+  /**
+   * Global servers limited to some projects (MCP-181): their main folders. Absent: global (every session). A session
+   * of another project, a chat and a session without a folder do not get it; the settings list it anyway.
+   */
+  projects?: string[];
   /** Project servers: approved for this project with exactly this entry (any other version needs its own approval). */
   approved?: boolean;
   /** Project servers: hash of the entry as `.mcp.json` has it now; `mcp.approveProject` passes it back. */
@@ -2092,6 +2335,8 @@ export interface ConnectorInfo {
   toolCount?: number;
   /** With `error` and `needs_auth` (the server's 401: `mcp_unauthorized`). */
   error?: UserError;
+  /** The projects its server is limited to (MCP-181, `McpServerInfo.projects`); absent: global. */
+  projects?: string[];
 }
 
 /**
@@ -2110,6 +2355,13 @@ export interface McpServerInput {
   headers?: Record<string, string> | null;
   secretHeaders?: Record<string, string | null>;
   timeoutMs?: number | null;
+  /**
+   * Who gets the server (MCP-181, protocol 44): the projects (absolute paths) whose sessions use it; `null` makes it
+   * global again (available in every session). The daemon stores each path as its repository's main folder (a
+   * folder outside git: as it is). An empty list is refused (`mcp_server_invalid`, field `projects`). The only
+   * field `mcp.update` takes for a connector's entry.
+   */
+  projects?: string[] | null;
 }
 
 /** MCP tool annotations (hints from the server, not guarantees). */
@@ -2161,9 +2413,28 @@ export type ClientMessage =
       /** Connection of `chipModel`; absent: `connectionId`. */
       chipConnectionId?: string;
       permissionMode?: PermissionMode;
+      /**
+       * The session's role (protocol 46, ROLE-186); absent: the kind's default (`companion` in a chat, else `coder`).
+       * Errors: `unknown_role`, `role_unavailable`.
+       */
+      role?: RoleId;
+      /** Images of the first message (protocol 42, POLISH-176); `prompt` may then be blank. See `PromptImage`. */
+      images?: PromptImage[];
     }
   | { t: "open"; id: string }
-  | { t: "prompt"; id: string; text: string }
+  /**
+   * A user message. `images` (protocol 42, POLISH-176): pictures with it, at most `MAX_PROMPT_IMAGES`; `text` may then
+   * be blank. Each is saved in the session's images folder (`<GREMLIN_HOME>/images/<id>`, a chat's
+   * `<GREMLIN_HOME>/designs/<id>/images`) under a name of its own in that folder (`ChatMessage.images`). A model that
+   * does not see images gets the line `[картинка <name>: модель не видит изображения]` in place of each.
+   * Errors: `image_invalid`, `image_failed`.
+   */
+  | { t: "prompt"; id: string; text: string; images?: PromptImage[] }
+  /**
+   * The data of an image of the session's user messages (protocol 42, POLISH-176), by its `UserImage.name`: for one a
+   * `snapshot` sent without data. Answered by `image`. Errors: `unknown_session`, `image_not_found`.
+   */
+  | { t: "image.read"; reqId: string; id: string; name: string }
   /**
    * Stops the run, or takes the session out of the queue (`stopped`, `stop.reason` `user`). For a chip
    * the parent is notified.
@@ -2232,6 +2503,15 @@ export type ClientMessage =
    * not list the model), `save_failed` (the change holds in memory), `shutting_down`.
    */
   | { t: "setModel"; reqId: string; id: string; connectionId: string; modelId: string }
+  /**
+   * Changes the role of session `id` (protocol 46, ROLE-186), a root session or a chip. Between turns it applies at
+   * once; while a turn is under way (a run, a permission wait, a compaction) from the next turn (`SessionMeta.pendingRole`
+   * until then). The transcript gets a `roleChange` entry; the role's tool groups turn on; its text and skills are in the
+   * next request's prompt. The role it has (or the pending one) changes nothing; the current one while another is pending
+   * takes the pending one back. Answered by `roleSet` once saved. Errors: `unknown_session`, `unknown_role`,
+   * `role_unavailable`, `save_failed` (the change holds in memory), `shutting_down`.
+   */
+  | { t: "setRole"; reqId: string; id: string; role: RoleId }
   /**
    * The changes of session `id` (PANEL-093, protocol 8): a worktree session against where it forked from its base
    * branch (`SessionMeta.base`), an in-place one against HEAD, uncommitted and untracked files included. Answered by
@@ -2441,6 +2721,22 @@ export type ClientMessage =
    */
   | { t: "mcp.settings"; reqId: string; changes?: Partial<McpToolSettings> }
   /**
+   * The settings MCP servers as one JSON text (MCP-182, protocol 46), in the format of Claude Code and LM Studio
+   * (`{"mcpServers": {...}}`: `command`/`args`/`env`, `type`/`url`/`headers`, plus `timeoutMs` and `projects`).
+   * A stored secret shows as a placeholder `<secret:SERVER/NAME>`, never its value. Connectors' entries are left
+   * out (their cards manage them). Answered by `mcpJson`.
+   */
+  | { t: "mcp.json"; reqId: string }
+  /**
+   * Makes the settings MCP servers what `text` says (MCP-182), as `mcp.add`, `mcp.update` and `mcp.remove` would,
+   * in one write: servers the text lacks are removed, changed ones start again when next needed, unchanged ones
+   * keep running. `version`: the one `mcpJson` gave with the text. A placeholder left in place (under any server
+   * or name) keeps its stored secret; other `env` / `headers` values are stored as typed. `dryRun`: only checks and
+   * answers what would change. Answered by `mcpJsonSaved`. Errors: `mcp_json_invalid`, `mcp_json_stale`,
+   * `keychain_failed`, `config_write_failed`.
+   */
+  | { t: "mcp.saveJson"; reqId: string; text: string; version: string; dryRun?: boolean }
+  /**
    * Starts an OAuth login of an HTTP server (MCP-049; a project server with `cwd`): answered by `mcpLogin`
    * with the URL the client opens in the browser. The browser comes back to the daemon's own page; then
    * every client gets `mcpLoginResult` (same `loginId`) and the server starts again by itself. A new login
@@ -2517,10 +2813,29 @@ export type ClientMessage =
    */
   | { t: "memory.file"; reqId: string; file: MemoryFileName; content?: string; revision?: string }
   /**
+   * The canvas files (`<name>.canvas.json`) of session `id`'s drawings root (CNV-169, protocol 38): its working folder,
+   * a chat's drawings folder; at most 4 folders deep, hidden folders and `node_modules` skipped, symlinks not followed.
+   * Answered by `canvasList`. Errors: `unknown_session`, `canvas_path`.
+   */
+  | { t: "canvas.list"; reqId: string; id: string }
+  /** The canvas at `path` (relative to the root, or absolute inside it). Answered by `canvas`. Errors: `canvas_*`. */
+  | { t: "canvas.read"; reqId: string; id: string; path: string }
+  /**
+   * The user's edits on «Холст» (CNV-169): `ops` applied in order to the canvas as it is now and written; a node or edge
+   * gone meanwhile is skipped. `create`: a canvas not there yet starts empty. Answered by `canvas` with the canvas after
+   * the change; every client also gets `canvasChanged`. Errors: `canvas_*`, `unknown_session`.
+   */
+  | { t: "canvas.update"; reqId: string; id: string; path: string; ops: CanvasOp[]; create?: boolean }
+  /**
    * Reads the web settings, or with `changes` changes them (protocol 30, WEB-135); sessions get the tools (or lose them)
    * from their next turn. Answered by `webSettings`. Errors: `web_settings_invalid`, `config_write_failed`.
    */
   | { t: "web.settings"; reqId: string; changes?: Partial<WebSettings> }
+  /**
+   * Reads the tool group settings, or with `changes` changes them (protocol 39, TOOL-173); new sessions start with the
+   * groups from then on. Answered by `toolGroupsSettings`. Errors: `tool_groups_settings_invalid`, `config_write_failed`.
+   */
+  | { t: "toolGroups.settings"; reqId: string; changes?: Partial<ToolGroupsSettings> }
   /**
    * Checks a SearXNG address with one search (protocol 30): `url` when given (before saving it), else the one in the
    * settings. Answered by `webTest`.
@@ -2581,6 +2896,10 @@ export type ServerMessage =
       modelLoads?: ModelLoadState[];
       /** Web settings (protocol 30, WEB-135); absent from older daemons. */
       webSettings?: WebSettings;
+      /** Tool group settings (protocol 39, TOOL-173); absent from older daemons. */
+      toolGroupsSettings?: ToolGroupsSettings;
+      /** The built-in roles (protocol 46, ROLE-186), in picker order; absent from older daemons. */
+      roles?: RoleInfo[];
     }
   /**
    * The connections: to every client when they change (`reqId` absent), and to the requester of
@@ -2662,6 +2981,12 @@ export type ServerMessage =
   | { t: "waiting"; id: string; messages: ChatMessage[] }
   | { t: "streamStart"; id: string }
   | { t: "delta"; id: string; kind: "text" | "thinking"; delta: string }
+  /**
+   * The reply being streamed in session `id` is writing a tool call (POLISH-175): at its start, then at most about four
+   * times a second while its arguments grow, and once more with `done` when the call is whole. The call itself comes
+   * with the assistant `message`. A client that does not know the event shows nothing until then.
+   */
+  | ({ t: "toolCallProgress"; id: string } & ToolCallProgress)
   | { t: "message"; id: string; message: ChatMessage }
   /**
    * A turn of session `id` ended `done` with output (POLISH-083): `stats` belong to its last reply, the
@@ -2734,6 +3059,17 @@ export type ServerMessage =
    */
   | { t: "designShow"; id: string; path: string }
   /**
+   * A canvas of session `id` changed (CNV-169, protocol 38): `path` relative to the session's drawings root, the new
+   * `rev` and the whole canvas. Broadcast after every write (the user's edits, later the agent's), live only.
+   */
+  | { t: "canvasChanged"; id: string; path: string; rev: string; doc: CanvasDoc }
+  /**
+   * Session `id` asks the clients to show a canvas (CNV-171, protocol 40): `canvas_show` read `path` (relative to the
+   * session's drawings root, as `canvasChanged` names it) and the GUI opens the right panel's «Холст» on it. Broadcast,
+   * live only (not replayed on a reconnect).
+   */
+  | { t: "canvasShow"; id: string; path: string }
+  /**
    * The dev servers of session `id` changed (BRW-155, protocol 36): the whole list from now on (empty: none). Broadcast;
    * a client that opens the session later gets the list in `snapshot`.
    */
@@ -2759,6 +3095,8 @@ export type ServerMessage =
    * event): `model` is the session's model now, `pending` whether the change waits for the turn under way.
    */
   | { t: "modelSet"; reqId: string; id: string; model: SessionModelRef; pending: boolean }
+  /** `setRole` saved (ROLE-186): the session's role now, and whether the chosen one waits for the turn under way. */
+  | { t: "roleSet"; reqId: string; id: string; role: RoleId; pending: boolean }
   /** The request `requestId` of session `id` ended. Broadcast. */
   | { t: "permissionResolved"; id: string; requestId: string; outcome: PermissionOutcome }
   /**
@@ -2784,6 +3122,10 @@ export type ServerMessage =
     }
   | { t: "mcpServerSaved"; reqId: string; server: McpServerInfo }
   | { t: "mcpServerRemoved"; reqId: string; name: string }
+  /** Answer to `mcp.json` (MCP-182): the text, its version, and the names of connectors' entries it leaves out. */
+  | { t: "mcpJson"; reqId: string; text: string; version: string; connectors: string[] }
+  /** Answer to `mcp.saveJson` (MCP-182): server names added, changed and removed (with `dryRun`: that would be). */
+  | { t: "mcpJsonSaved"; reqId: string; dryRun?: boolean; added: string[]; changed: string[]; removed: string[] }
   /**
    * Answer to `mcp.restart`: the server with its state after the start (which may be an error); for several
    * restarted instances (a global stdio server without `cwd`), the one that needs attention most.
@@ -2854,6 +3196,8 @@ export type ServerMessage =
   | { t: "memorySettings"; reqId?: string; settings: MemorySettings; index?: MemoryIndexState }
   /** The web settings (protocol 30, WEB-135): to every client when they change (`reqId` absent), and to the requester of `web.settings`. */
   | { t: "webSettings"; reqId?: string; settings: WebSettings }
+  /** The tool group settings (protocol 39, TOOL-173): to every client when they change (`reqId` absent), and to the requester of `toolGroups.settings`. */
+  | { t: "toolGroupsSettings"; reqId?: string; settings: ToolGroupsSettings }
   /**
    * Answer to `web.test` (protocol 30): `ok` with the number of results, else `error` (`web_search_not_configured`,
    * `web_settings_invalid`, `web_search_unreachable`, `web_search_no_json`, `web_search_error`).
@@ -2861,6 +3205,12 @@ export type ServerMessage =
   | { t: "webTest"; reqId: string; ok: boolean; results?: number; error?: UserError }
   /** Answer to `memory.file` (protocol 28, MEM-130). */
   | { t: "memoryFile"; reqId: string; memory: MemoryFileState }
+  /** Answer to `image.read` (protocol 42, POLISH-176): an image of the session's user messages. */
+  | { t: "image"; reqId: string; id: string; name: string; mimeType: string; data: string }
+  /** Answer to `canvas.list` (CNV-169): the canvas files of the session's root, by path. */
+  | { t: "canvasList"; reqId: string; id: string; canvases: CanvasFileInfo[] }
+  /** Answer to `canvas.read` and `canvas.update` (CNV-169): the canvas as it is now. */
+  | { t: "canvas"; reqId: string; id: string; path: string; rev: string; doc: CanvasDoc }
   /** Whether an OpenRouter key is stored: to every client when it changes (`reqId` absent), and to the requester. Never the value. */
   | { t: "openRouterKey"; reqId?: string; hasKey: boolean }
   /**

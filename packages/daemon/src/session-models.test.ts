@@ -5,8 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConnectionRegistry } from "./connection-registry.ts";
 import { MemoryKeyStore } from "./keystore.ts";
+import { scanModels } from "./model-scan.ts";
 import type { ModelsProbe } from "./models.ts";
+import { ProfileRegistry } from "./profiles.ts";
 import { sessionModelHooks } from "./session-models.ts";
+import { lmModel, startFakeServer, type FakeServer } from "./testing/fake-servers.ts";
 
 let dir: string;
 beforeEach(async () => {
@@ -65,4 +68,59 @@ test("vision holds only for the server the scan saw: a repointed connection is t
   await registry.update("lm", { url: "http://127.0.0.1:2222/v1" });
   expect(hooks.modelFactory("eye", "lm").input).toEqual(["text"]);
   expect((await hooks.prepareRun("lm", "eye")).model.input).toEqual(["text"]);
+});
+
+test("a session's window is what each local server gives requests now; a profile's contextWindow wins (CONN-178)", async () => {
+  const fakes: FakeServer[] = [];
+  try {
+    const lm = startFakeServer("lmstudio", {
+      lmModels: [
+        // Loaded with 16k although the model takes 256k.
+        { ...lmModel("qwen"), loaded_instances: [{ id: "qwen", config: { context_length: 16384 } }] },
+        lmModel("gpt-oss"),
+      ],
+    });
+    const app = startFakeServer("llama.app", {
+      models: [{ id: "gemma", status: { value: "loaded", args: ["--ctx-size", "65536", "--parallel", "2"] }, context_length: 1048576 }],
+    });
+    const omlx = startFakeServer("omlx", {
+      token: "k",
+      omlxModels: [
+        { id: "flash", max_model_len: 32768, model_context_length: 1048576, loaded: true },
+        { id: "nolimit", model_context_length: 1048576, loaded: false },
+      ],
+    });
+    fakes.push(lm, app, omlx);
+    const path = join(dir, "config.json");
+    await writeFile(
+      path,
+      JSON.stringify({
+        connections: [
+          { id: "lm", type: "lmstudio", url: lm.url },
+          { id: "app", type: "llama.app", url: app.url },
+          { id: "omlx", type: "omlx", url: omlx.url },
+        ],
+        profiles: [{ connectionId: "omlx", modelId: "nolimit", contextWindow: 131072 }],
+      }),
+    );
+    const { registry } = await ConnectionRegistry.load({ path, keys: new MemoryKeyStore(), llmUrl: app.url });
+    const { registry: profiles } = await ProfileRegistry.load({ path, connections: registry });
+    const hooks = sessionModelHooks(registry, {
+      probe: (c) => scanModels(c, c.id === "omlx" ? "k" : undefined, { timeoutMs: 500, installed: () => false }),
+      profiles,
+    });
+    for (const id of ["lm", "app", "omlx"]) await hooks.probeConnection(registry.get(id)!);
+    const window = async (c: string, m: string) => (await hooks.prepareRun(c, m)).model.contextWindow;
+    expect(await window("lm", "qwen")).toBe(16384);
+    // Not loaded: a guess until a load says (the model takes 256k).
+    expect(await window("lm", "gpt-oss")).toBe(32768);
+    expect(await window("app", "gemma")).toBe(32768);
+    expect(await window("omlx", "flash")).toBe(32768);
+    // No limit from the server, a profile of 128k: the profile.
+    expect(await window("omlx", "nolimit")).toBe(131072);
+    await profiles.set("lm", "qwen", { contextWindow: 8192 });
+    expect(await window("lm", "qwen")).toBe(8192);
+  } finally {
+    for (const f of fakes) await f.stop();
+  }
 });

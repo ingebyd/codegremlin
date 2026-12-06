@@ -37,6 +37,11 @@ import type {
   MemoryFileState,
   MemorySettings,
   WebSettings,
+  ToolCallProgress,
+  ToolGroupName,
+  ToolGroupsSettings,
+  RoleInfo,
+  ToolGroupUsage,
   WebSearchHit,
   WebSearchResult,
   WebFetchResult,
@@ -55,7 +60,12 @@ import type {
   SessionMeta,
   HtmlLintSummary,
   DevServerInfo,
+  CanvasDoc,
 } from "@code-gremlin/daemon/src/protocol.ts";
+
+export type { RoleChangeReason, RoleId, RoleInfo, RoleSessionKind, RoleWrites } from "@code-gremlin/daemon/src/protocol.ts";
+
+export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "@code-gremlin/daemon/src/protocol.ts";
 
 export type {
   ChangedFile,
@@ -145,6 +155,10 @@ export type {
   MemoryFileState,
   MemorySettings,
   WebSettings,
+  ToolCallProgress,
+  ToolGroupName,
+  ToolGroupsSettings,
+  ToolGroupUsage,
   WebSearchHit,
   WebSearchResult,
   WebFetchResult,
@@ -162,6 +176,8 @@ export type {
   SessionMeta,
   SessionModelRef,
   SessionStatus,
+  PromptImage,
+  UserImage,
   DevServerInfo,
   DevServerStatus,
   StopInfo,
@@ -171,6 +187,13 @@ export type {
   TurnChanges,
   UserError,
 } from "@code-gremlin/daemon/src/protocol.ts";
+
+/** An image of a session's user messages as `image.read` answers (POLISH-176). */
+export interface SessionImage {
+  name: string;
+  mimeType: string;
+  data: string;
+}
 
 /**
  * Error codes the client produces itself, next to the daemon's `ErrorCode`.
@@ -316,6 +339,22 @@ export interface McpStatusEntry {
 }
 
 /** A server list for a folder (answer of `listMcpServers`, `approveMcpServer`, `revokeMcpServer`). */
+/** The settings MCP servers as one JSON text (MCP-182, `mcp.json`). */
+export interface McpJson {
+  text: string;
+  /** Passed back with `saveMcpJson`: a change made meanwhile fails it with `mcp_json_stale`. */
+  version: string;
+  /** Names of connectors' entries the text leaves out. */
+  connectors: string[];
+}
+
+/** What `saveMcpJson` changed (with `dryRun`: would change): server names. */
+export interface McpJsonChanges {
+  added: string[];
+  changed: string[];
+  removed: string[];
+}
+
 export interface McpServerList {
   servers: McpServerInfo[];
   /** With a folder: its project (main folder of the repository) and its root (where `.mcp.json` is read). */
@@ -369,6 +408,12 @@ export interface DiscoveryState {
 export interface StreamingReply {
   text: string;
   thinking: string;
+  /**
+   * The tool calls the reply is writing (POLISH-175), in the order they began: each its tool, the size of its
+   * arguments so far and the file it names; `done` once the call is whole. The reply's message (with their cards)
+   * ends the stream. Absent: none.
+   */
+  toolCalls?: readonly ToolCallProgress[];
 }
 
 export type ToolCallStatus = "running" | "done" | "error";
@@ -507,6 +552,7 @@ export type CommandName =
   | "chipProposalReply"
   | "setPermissionMode"
   | "setModel"
+  | "setRole"
   | "permissions.get"
   | "permissions.removeProjectRule"
   | "permissions.addAutoRule"
@@ -525,6 +571,8 @@ export type CommandName =
   | "mcp.add"
   | "mcp.update"
   | "mcp.remove"
+  | "mcp.json"
+  | "mcp.saveJson"
   | "mcp.restart"
   | "mcp.approveProject"
   | "mcp.revokeProject"
@@ -542,7 +590,9 @@ export type CommandName =
   | "memory.settings"
   | "memory.reindex"
   | "memory.file"
+  | "image.read"
   | "web.settings"
+  | "toolGroups.settings"
   | "web.test"
   | "openrouter.key"
   | "openrouter.key.set"
@@ -552,7 +602,10 @@ export type CommandName =
   | "changes.diff"
   | "changes.revert"
   | "changes.commit"
-  | "changes.suggestMessage";
+  | "changes.suggestMessage"
+  | "canvas.list"
+  | "canvas.read"
+  | "canvas.update";
 
 /** Outcome of `commitChanges` (PANEL-093): the new commit and the changes after it. */
 export interface CommitResult {
@@ -678,6 +731,13 @@ export interface ClientState {
   /** Web settings (WEB-135): from `init`, `webSettings()` and every change; null until then, or with a daemon before protocol 30. */
   web: { settings: WebSettings | null };
   /**
+   * Tool group settings (TOOL-173): from `init`, `toolGroupsSettings()` and every change; null until then, or with a
+   * daemon before protocol 39.
+   */
+  toolGroups: { settings: ToolGroupsSettings | null };
+  /** The built-in roles (ROLE-186) from `init`, in picker order; null with a daemon before protocol 46. */
+  roles: RoleInfo[] | null;
+  /**
    * The last drawing the daemon asked to show (DES-144, `designShow`, protocol 35): the session, the real path of the
    * file and `seq`, which grows with every event (the same file shown again is a new ask). Null until one comes;
    * live only, never from `init`.
@@ -688,11 +748,41 @@ export interface ClientState {
    * `snapshot` of an opened session. A session absent: none known. Cleared by `init` (the daemon may have restarted).
    */
   devServers: Readonly<Record<string, readonly DevServerInfo[]>>;
+  /**
+   * The last canvas a write changed (CNV-169, `canvasChanged`, protocol 38): the session, the canvas's path relative to
+   * the session's drawings root, its new `rev` and the canvas; `seq` grows with every event. Null until one comes; live only.
+   */
+  canvasChange: CanvasChange | null;
+  /**
+   * The last canvas the daemon asked to show (CNV-171, `canvasShow`, protocol 40): the session, the canvas's path
+   * relative to its drawings root and `seq`, which grows with every event. Null until one comes; live only.
+   */
+  canvasShow: CanvasShowAsk | null;
   errors: readonly ErrorEntry[];
+}
+
+/** A canvas as the daemon answers it (CNV-169): its path relative to the session's drawings root, its version, the canvas. */
+export interface CanvasState {
+  path: string;
+  rev: string;
+  doc: CanvasDoc;
+}
+
+/** A canvas a write changed (CNV-169). */
+export interface CanvasChange extends CanvasState {
+  sessionId: string;
+  seq: number;
 }
 
 /** An ask to show a drawing in the preview (DES-144). */
 export interface DesignShowAsk {
+  sessionId: string;
+  path: string;
+  seq: number;
+}
+
+/** An ask to show a canvas on «Холст» (CNV-171). */
+export interface CanvasShowAsk {
   sessionId: string;
   path: string;
   seq: number;

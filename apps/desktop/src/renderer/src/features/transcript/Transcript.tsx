@@ -10,7 +10,7 @@ import { modelLoadKey, supportsStartChip, type ClientError, type ModelLoadState,
 import { openSession } from "@/app/openSession";
 import { ChipDataContext, type ChipData } from "@/features/chips/context";
 import { startChipFromSelection } from "@/features/chips/startChip";
-import { sendPrompt } from "@/features/composer/send";
+import { retryImages, sendPrompt } from "@/features/composer/send";
 import { shownFailure, useCompactErrors } from "@/features/compaction/actions";
 import {
   historyItems,
@@ -40,6 +40,7 @@ import { TurnErrorContext, type TurnErrorActions } from "./TurnError";
 import { settingsActions } from "@/features/settings/settingsStore";
 import { useCanChangeModel } from "@/features/model-change/SessionModel";
 import { requestModelMenu, useModelChange } from "@/features/model-change/store";
+import { useRoleChange } from "@/features/roles/SessionRole";
 import { PermissionActionsContext } from "@/features/permissions/PermissionCard";
 import { QuestionActionsContext } from "@/features/questions/QuestionCard";
 import { useQuestionActions } from "@/features/questions/connected";
@@ -153,14 +154,19 @@ export function Transcript({ sessionId }: TranscriptProps) {
   // for the session's own error. A turn a chip's report started cannot be replayed as the user's message: null.
   const errorAt = last?.kind === "turnError" ? /^m(\d+)-error$/.exec(last.key) : null;
   const errorIndex = errorAt ? Number(errorAt[1]) : null;
-  const lastUserText = useMemo(() => {
+  const lastUser = useMemo(() => {
     const messages = current?.messages ?? [];
     for (let i = (errorIndex ?? messages.length) - 1; i >= 0; i--) {
       const m = messages[i]!;
-      if (m.role === "user") return m.origin?.kind === "taskReport" || m.origin?.kind === "taskQuestion" || m.origin?.kind === "taskNote" ? null : m.text;
+      if (m.role === "user") {
+        if (m.origin?.kind === "taskReport" || m.origin?.kind === "taskQuestion" || m.origin?.kind === "taskNote") return null;
+        // Its pictures go again too (POLISH-176).
+        return { text: m.text, images: m.images ?? [] };
+      }
     }
     return null;
   }, [current?.messages, errorIndex]);
+  const lastUserText = lastUser?.text ?? null;
   const busy = session ? BUSY.includes(session.status) : true;
   const modelDown = last?.kind === "turnError" && last.error.code === "llm_unreachable";
   // «Повторить ход» only where sending the input again is a retry: on a failed reply (not on a session error
@@ -189,7 +195,9 @@ export function Transcript({ sessionId }: TranscriptProps) {
   // «Сменить модель» (POLISH-085): the composer's model menu, also while the session waits for the server.
   const canChangeModel = useCanChangeModel();
   const changingModel = useModelChange((x) => x.changing.has(sessionId));
-  const canRetry = connected && !busy && !changingModel && lastUserText !== null && !current?.streaming && retried !== `${sessionId}:${lastKey}`;
+  // A role change on its way (ROLE-187) holds a retry as a model change does.
+  const changingRole = useRoleChange((x) => x.changing.has(sessionId));
+  const canRetry = connected && !busy && !changingModel && !changingRole && lastUserText !== null && !current?.streaming && retried !== `${sessionId}:${lastKey}`;
   const actions = useMemo<TurnErrorActions | null>(
     () =>
       lastKey === null
@@ -197,15 +205,29 @@ export function Transcript({ sessionId }: TranscriptProps) {
         : {
             itemKey: lastKey,
             onRetry:
-              canRetry && lastUserText !== null
+              canRetry && lastUser !== null
                 ? () => {
-                    if (sendPrompt(client, sessionId, lastUserText)) setRetried(`${sessionId}:${lastKey}`);
+                    const key = `${sessionId}:${lastKey}`;
+                    // Its pictures with their data: sent at once.
+                    if (lastUser.images.every((x) => x.data)) {
+                      const images = lastUser.images.map((x) => ({ name: x.name, mimeType: x.mimeType, data: x.data! }));
+                      if (sendPrompt(client, sessionId, lastUser.text, images, { restore: false })) setRetried(key);
+                      return;
+                    }
+                    setRetried(key);
+                    // A picture the snapshot sent without its data is read from the daemon first (POLISH-176).
+                    void retryImages(client, sessionId, lastUser.images).then(
+                      (images) => {
+                        if (!sendPrompt(client, sessionId, lastUser.text, images, { restore: false })) setRetried((r) => (r === key ? null : r));
+                      },
+                      () => setRetried((r) => (r === key ? null : r)),
+                    );
                   }
                 : undefined,
             ...(modelDown && canChangeModel ? { onChangeModel: () => requestModelMenu(sessionId) } : {}),
             ...(modelDown ? { onOpenConnections: () => settingsActions.open("connections") } : {}),
           },
-    [lastKey, modelDown, canRetry, lastUserText, client, sessionId, canChangeModel],
+    [lastKey, modelDown, canRetry, lastUser, client, sessionId, canChangeModel],
   );
 
   // A reply to selected text (POLISH-079): one message, the quote and the text, sent like the composer's.

@@ -6,6 +6,31 @@ import { join } from "node:path";
 import chatText from "./chat.md" with { type: "text" };
 import scriptText from "./script.md" with { type: "text" };
 import systemText from "./system.md" with { type: "text" };
+import browserDoc from "./groups/browser.md" with { type: "text" };
+import canvasDoc from "./groups/canvas.md" with { type: "text" };
+import devServerDoc from "./groups/dev_server.md" with { type: "text" };
+import drawingDoc from "./groups/drawing.md" with { type: "text" };
+import memoryDoc from "./groups/memory.md" with { type: "text" };
+import tasksDoc from "./groups/tasks.md" with { type: "text" };
+import webDoc from "./groups/web.md" with { type: "text" };
+import type { ToolGroupName } from "../protocol.ts";
+
+/**
+ * The rules of each tool group (TOOL-173): what `tools_enable` gives the model, and what the system prompt carries for a
+ * group that is on while no `tools_enable` result of it is in the context. Rendered like the system prompt.
+ */
+const GROUP_DOCS: Record<ToolGroupName, string> = {
+  browser: browserDoc,
+  web: webDoc,
+  drawing: drawingDoc,
+  canvas: canvasDoc,
+  tasks: tasksDoc,
+  memory: memoryDoc,
+  dev_server: devServerDoc,
+};
+
+/** The order of the documents when every group is in the prompt (no groups on demand), as the sections were before. */
+const LEGACY_DOC_ORDER: readonly ToolGroupName[] = ["tasks", "drawing", "canvas", "memory", "web", "browser", "dev_server"];
 
 /** The system prompt template shipped with the daemon (SPEC 6.2). */
 export const SYSTEM_PROMPT_PATH = join(import.meta.dir, "system.md");
@@ -40,6 +65,10 @@ export interface PromptVars {
   web?: boolean;
   /** The browser tools are there (BRW-157): keeps `{{#browser}}` sections. Default false. */
   browser?: boolean;
+  /** The tool group list (TOOL-173): keeps `{{#groups}}` sections and fills `{{groups}}`. Absent or empty: they go. */
+  groups?: string;
+  /** Rendered group documents (TOOL-173) for `{{groupDocs}}` (its line goes when empty). */
+  groupDocs?: string;
 }
 
 const EMBEDDED: Record<string, string> = {
@@ -61,7 +90,8 @@ export function loadPromptTemplate(path: string = SYSTEM_PROMPT_PATH): string {
  * folder keeps neither, only `{{#scratch}}...{{/scratch}}`), and
  * `{{#edit}}...{{/edit}}` or `{{#write}}...{{/write}}` by the edit mode (the markers go, the other kind of
  * section goes whole), then fills `{{cwd}}` and `{{platform}}`. Other `{{...}}` text is left as is.
- * `{{#files}}...{{/files}}` (about the file tools) stays unless `chat`; `{{#memory}}...{{/memory}}` only with `memory`,
+ * `{{#files}}...{{/files}}` (about the file tools) stays unless `chat`, `{{#chat}}...{{/chat}}` only with it;
+ * `{{#groups}}...{{/groups}}` only with a group list (TOOL-173); `{{#memory}}...{{/memory}}` only with `memory`,
  * which also fills `{{memory}}`.
  * Sections of one kind group do not nest; an edit-mode section may sit inside a root, chip or scratch one.
  */
@@ -70,7 +100,8 @@ export function renderPrompt(template: string, vars: PromptVars): string {
   const keep = new Set([
     place,
     vars.editMode === "write" ? "write" : "edit",
-    ...(vars.chat ? [] : ["files"]),
+    ...(vars.chat ? ["chat"] : ["files"]),
+    ...(vars.groups ? ["groups"] : []),
     ...(vars.memory !== undefined ? ["memory"] : []),
     ...(vars.search ? ["search"] : []),
     ...(vars.web ? ["web"] : []),
@@ -78,8 +109,24 @@ export function renderPrompt(template: string, vars: PromptVars): string {
   ]);
   const section = (kinds: string) => new RegExp(`\\{\\{#(${kinds})\\}\\}\\n?([\\s\\S]*?)\\{\\{\\/\\1\\}\\}\\n?`, "g");
   const pick = (_m: string, kind: string, body: string) => (keep.has(kind) ? body : "");
-  const sections = template.replace(section("root|chip|scratch"), pick).replace(section("edit|write"), pick).replace(section("files"), pick).replace(section("memory"), pick).replace(section("search"), pick).replace(section("web"), pick).replace(section("browser"), pick);
-  const values: Record<string, string> = { cwd: vars.cwd, platform: vars.platform ?? process.platform, memory: vars.memory?.trim() ?? "" };
+  const sections = template
+    .replace(section("root|chip|scratch"), pick)
+    .replace(section("edit|write"), pick)
+    .replace(section("files|chat"), pick)
+    .replace(section("groups"), pick)
+    .replace(section("memory"), pick)
+    .replace(section("search"), pick)
+    .replace(section("web"), pick)
+    .replace(section("browser"), pick)
+    // The documents' line goes whole when there are none (no blank line left behind).
+    .replace(/\{\{groupDocs\}\}\n?/g, vars.groupDocs ? "{{groupDocs}}\n" : "");
+  const values: Record<string, string> = {
+    cwd: vars.cwd,
+    platform: vars.platform ?? process.platform,
+    memory: vars.memory?.trim() ?? "",
+    groups: vars.groups?.trim() ?? "",
+    groupDocs: vars.groupDocs?.trim() ? `${vars.groupDocs.trim()}\n` : "",
+  };
   return sections.replace(/\{\{(\w+)\}\}/g, (match, key: string) =>
     Object.hasOwn(values, key) ? values[key]! : match,
   ).trimEnd();
@@ -97,6 +144,44 @@ export interface PromptContext {
   search?: boolean;
   web?: boolean;
   browser?: boolean;
+  /**
+   * Tool groups on demand (TOOL-173): the groups of the session, listed with a line each (`{{groups}}`), whose tools
+   * come with `tools_enable`. Absent: every group's tools are there from the start, and so are their documents.
+   */
+  groups?: readonly { name: string; line: string }[];
+  /** The `canvas_*` tools are there (CNV-171): without `groups`, their rules go in the prompt. Default false. */
+  canvas?: boolean;
+  /** With `groups`: the groups whose documents go in the prompt (on, and not given by a `tools_enable` result in the context). */
+  groupDocs?: readonly ToolGroupName[];
+  /**
+   * The session's role (ROLE-186): its text and skill list (`rolePrompt`), put before the `# Rules` heading. Absent or
+   * empty (a base role): the prompt is as without roles.
+   */
+  role?: string;
+}
+
+/** The rules of group `name` for a session like `ctx` (TOOL-173): what `tools_enable` returns. */
+export function renderGroupDoc(name: ToolGroupName, ctx: PromptContext): string {
+  return renderPrompt(GROUP_DOCS[name], { cwd: ctx.chat ? "" : ctx.cwd, isChip: ctx.isChip, editMode: ctx.editMode, scratch: ctx.chat ? false : ctx.scratch, chat: ctx.chat });
+}
+
+/** The documents in a prompt: the ones asked for, or (no groups on demand) every group's the session has, as before TOOL-173. */
+function docsOf(ctx: PromptContext): string {
+  const names = ctx.groups
+    ? (ctx.groupDocs ?? [])
+    : LEGACY_DOC_ORDER.filter((g) => {
+        if (g === "tasks") return !ctx.chat && !ctx.scratch && !ctx.isChip;
+        if (g === "memory") return ctx.memory !== undefined;
+        if (g === "web") return !!ctx.web;
+        if (g === "browser") return !!ctx.browser;
+        // The dev server's line was in the tool list of a session with a folder (BRW-155); it is short.
+        if (g === "dev_server") return false;
+        // The canvas tools came after groups on demand (CNV-171): a daemon with every tool at once has them only
+        // when they were asked for, and then their rules.
+        if (g === "canvas") return !!ctx.canvas;
+        return true;
+      });
+  return names.map((g) => renderGroupDoc(g, ctx)).join("\n\n");
 }
 
 /**
@@ -114,10 +199,15 @@ export function systemPromptBuilder(
   // A chat session (POLISH-113) has a prompt of its own: nothing about files, folders or a repository.
   const chat = loadPromptTemplate(chatPath);
   const chatWithCode = insertSection(chat, code);
-  return ({ cwd, isChip, editMode, codeMode, scratch, chat: isChat, memory, search, web, browser }) =>
-    isChat
-      ? renderPrompt(codeMode ? chatWithCode : chat, { cwd: "", editMode, chat: true, memory, search: !!search, web: !!web, browser: !!browser })
-      : renderPrompt(codeMode ? withCode : template, { cwd, isChip, editMode, scratch, memory, web: !!web, browser: !!browser });
+  return (ctx) => {
+    const { cwd, isChip, editMode, codeMode, scratch, chat: isChat, memory, search, web, browser } = ctx;
+    const groups = ctx.groups?.map((g) => `- \`${g.name}\`: ${g.line}`).join("\n");
+    const groupDocs = docsOf(ctx);
+    const text = isChat
+      ? renderPrompt(codeMode ? chatWithCode : chat, { cwd: "", editMode, chat: true, memory, search: !!search, web: !!web, browser: !!browser, groups, groupDocs })
+      : renderPrompt(codeMode ? withCode : template, { cwd, isChip, editMode, scratch, memory, web: !!web, browser: !!browser, groups, groupDocs });
+    return ctx.role?.trim() ? insertSection(text, ctx.role).trimEnd() : text;
+  };
 }
 
 /** Puts `section` before the `# Rules` heading, or at the end when there is none (from the Code Mode spike). */

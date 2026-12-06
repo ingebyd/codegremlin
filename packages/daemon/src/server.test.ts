@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { PROTOCOL_VERSION, type ServerMessage } from "./protocol.ts";
+import { roleInfos } from "./roles.ts";
 import { CLOSE_AUTH_FAILED, startServer, type DaemonServer } from "./server.ts";
 import { SessionManager } from "./sessions.ts";
 import { localModel, probeModels } from "./models.ts";
@@ -61,6 +62,8 @@ describe("daemon WebSocket server", () => {
       openRouterKey: false,
       modelLoads: [],
       webSettings: { enabled: true, searxngUrl: null },
+      toolGroupsSettings: { startGroups: [] },
+      roles: roleInfos(),
     });
   });
 
@@ -364,6 +367,8 @@ describe("model server state", () => {
       openRouterKey: false,
       modelLoads: [],
       webSettings: { enabled: true, searxngUrl: null },
+      toolGroupsSettings: { startGroups: [] },
+      roles: roleInfos(),
     });
   });
 

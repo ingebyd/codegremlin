@@ -3,7 +3,7 @@
 // - `send`: the send button in the text's row, at the bottom right, padding [10, 10, 10, 14]: 48 tall
 //   for one line (GUI-031, Decisions 2026-11-24: mode and model moved to `ComposerBar` under the box).
 // The text grows with its lines.
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import s from "./Composer.module.css";
 
 export interface ComposerFrameProps {
@@ -25,6 +25,19 @@ export interface ComposerFrameProps {
   readOnly?: boolean;
   className?: string;
   autoFocus?: boolean;
+  /** Over the text, the box's whole width: the pictures of the draft (POLISH-176). */
+  top?: ReactNode;
+  /** ⌘V into the text (POLISH-176: a pasted picture). */
+  onPaste?(e: ClipboardEvent<HTMLTextAreaElement>): void;
+  /** Files dropped onto the box (POLISH-176). */
+  dropHandlers?: {
+    onDragEnter(e: DragEvent<HTMLElement>): void;
+    onDragOver(e: DragEvent<HTMLElement>): void;
+    onDragLeave(e: DragEvent<HTMLElement>): void;
+    onDrop(e: DragEvent<HTMLElement>): void;
+  };
+  /** Files are dragged over the box: it is marked as the place to drop them. */
+  dragging?: boolean;
 }
 
 export interface ComposerFrameHandle {
@@ -32,7 +45,7 @@ export interface ComposerFrameHandle {
 }
 
 export const ComposerFrame = forwardRef<ComposerFrameHandle, ComposerFrameProps>(function ComposerFrame(
-  { value, onChange, placeholder, onKeyDown, minTextHeight, controls, send, leading, dimmed, readOnly, className, autoFocus },
+  { value, onChange, placeholder, onKeyDown, minTextHeight, controls, send, leading, dimmed, readOnly, className, autoFocus, top, onPaste, dropHandlers, dragging },
   ref,
 ) {
   const area = useRef<HTMLTextAreaElement>(null);
@@ -73,7 +86,13 @@ export const ComposerFrame = forwardRef<ComposerFrameHandle, ComposerFrameProps>
   const inline = send !== undefined;
   const hint = keyHint(placeholder);
   return (
-    <div className={[s.frame, inline && s.inline, dimmed && s.dimmed, className].filter(Boolean).join(" ")} data-stroke="line">
+    <div
+      className={[s.frame, inline && s.inline, dimmed && s.dimmed, dragging && s.dropTarget, className].filter(Boolean).join(" ")}
+      data-stroke="line"
+      data-testid="composer-frame"
+      {...(dimmed ? {} : dropHandlers)}
+    >
+      {top}
       {inline && leading}
       <div className={s.textWrap}>
         <textarea
@@ -89,6 +108,7 @@ export const ComposerFrame = forwardRef<ComposerFrameHandle, ComposerFrameProps>
           spellCheck={false}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
         />
         {hint && value === "" && (
           <div className={s.hint} aria-hidden="true" data-testid="composer-hint">

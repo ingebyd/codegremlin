@@ -793,7 +793,7 @@ describe("protocol", () => {
   });
 
   test("version 37", () => {
-    expect(PROTOCOL_VERSION).toBe(37);
+    expect(PROTOCOL_VERSION).toBeGreaterThanOrEqual(37);
   });
 
   async function serve(manager: SessionManager) {

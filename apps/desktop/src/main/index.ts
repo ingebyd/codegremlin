@@ -17,7 +17,7 @@ import { appWindows } from "./appWindows";
 import { BROWSER_PARTITION, downloadDialog } from "./browser";
 import { registerBrowserHandlers, windowOfBrowserTab, type BrowserHandlers } from "./browserIpc";
 import { DRAWING_PARTITION, DRAWING_SCHEME, DrawingPages } from "./drawingPages";
-import { registerHtmlExportHandler } from "./htmlExportIpc";
+import { registerCanvasSnapshotHandler, registerHtmlExportHandler } from "./htmlExportIpc";
 import { registerHtmlPreviewHandlers } from "./htmlPreviewIpc";
 import { readHtml } from "./htmlPreview";
 import { runShutdown } from "./shutdown";
@@ -227,6 +227,8 @@ const htmlPreview = registerHtmlPreviewHandlers({
 });
 // «PNG» / «PDF» of the preview (DES-145): the same root, rendered in a hidden window of its own session.
 registerHtmlExportHandler({ folderOf: designFolderOf, fromAppPage, language: uiLanguage });
+// Snapshots of the canvas's frames (CNV-169): the same root and the same hidden window, no network.
+registerCanvasSnapshotHandler({ folderOf: designFolderOf, fromAppPage });
 
 /**
  * The browser's last address (BRW-154): a page that rewrites its address as the user types or scrolls must not rewrite

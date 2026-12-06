@@ -12,11 +12,13 @@
   },
   "dependencies": {
     "@code-gremlin/fast-jev-compaction": "workspace:*",
+    "@dagrejs/dagre": "^3.1.4",
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@mariozechner/pi-agent-core": "workspace:*",
     "@mariozechner/pi-ai": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
     "htmlparser2": "10.0.0",
+    "parse5": "8.1.1",
     "quickjs-emscripten-core": "0.32.0",
     "typebox": "^1.4.7"
   },

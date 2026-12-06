@@ -53,7 +53,7 @@ describe("model scan in the client", () => {
     const s = await waitFor(a, (s) => s.connectionModels.lm?.online === true, "lm scanned");
     expect(s.connectionModels.lm).toMatchObject({ id: "lm", reachable: true, canLoad: true });
     expect(s.connectionModels.lm!.models.map((m) => [m.id, m.type, m.contextWindow, m.loaded])).toEqual([
-      ["qwen", "llm", 262144, false],
+      ["qwen", "llm", 32768, false],
       ["nomic", "embedding", 2048, false],
     ]);
     lm!.lmModels[0]!.display_name = "Qwen renamed";

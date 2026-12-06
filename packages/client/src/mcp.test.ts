@@ -63,6 +63,24 @@ describe("MCP in the client", () => {
     await expect(c.removeMcpServer("fake")).rejects.toMatchObject({ command: "mcp.remove", error: { code: "unknown_mcp_server", params: { name: "fake" } } });
   });
 
+  test("the servers as JSON (MCP-182): read, check, save; secrets stay placeholders", async () => {
+    const { c, keys } = await connect();
+    await c.addMcpServer("fake", { command: process.execPath, args: [FAKE_MCP_STDIO], secretEnv: { TOKEN: "client-json-secret" } });
+    const doc = await c.mcpJson();
+    expect(doc.connectors).toEqual([]);
+    expect(doc.text).toContain('"TOKEN": "<secret:fake/TOKEN>"');
+    expect(doc.text).not.toContain("client-json-secret");
+    const bad = doc.text.replace('"mcpServers": {', '"mcpServers": {\n    "x": { "command": 1 },');
+    await expect(c.saveMcpJson(bad, doc.version)).rejects.toMatchObject({ command: "mcp.saveJson", error: { code: "mcp_json_invalid", params: { line: 3, reason: "field", name: "x", field: "command" } } });
+    const renamed = doc.text.replace('"fake":', '"renamed":');
+    expect(await c.saveMcpJson(renamed, doc.version, true)).toEqual({ added: ["renamed"], changed: [], removed: ["fake"] });
+    expect(await c.saveMcpJson(renamed, doc.version)).toEqual({ added: ["renamed"], changed: [], removed: ["fake"] });
+    await waitFor(c, (s) => s.mcp.servers.length === 1 && s.mcp.servers[0]!.name === "renamed", "renamed in the list");
+    expect([...keys.keys.values()]).toEqual(["client-json-secret"]);
+    await expect(c.saveMcpJson(renamed, doc.version)).rejects.toMatchObject({ error: { code: "mcp_json_stale" } });
+    expect(JSON.stringify(c.getState())).not.toContain("client-json-secret");
+  });
+
   test("project servers: approve and revoke resolve with the folder's list", async () => {
     const { c } = await connect();
     await writeFile(join(home!.project, ".mcp.json"), JSON.stringify({ mcpServers: { p: { command: process.execPath, args: [FAKE_MCP_STDIO] } } }));

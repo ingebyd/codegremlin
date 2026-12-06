@@ -96,6 +96,8 @@ function setup(opts: Partial<SessionManagerOptions> = {}) {
     connections: [{ id: "a" }, { id: "b" }],
     toolsFactory: () => [echo],
     taskTools: false,
+    // Groups on demand (TOOL-173): the drawing tools wait for `tools_enable`, the small window fits again.
+    toolGroups: {},
     ...opts,
   });
   managers.push(manager);

@@ -4,6 +4,8 @@ import { CompactionSettingsStore } from "./compaction/settings.ts";
 import { canEmbed, settingsEmbedder } from "./memory/embeddings.ts";
 import { MemorySettingsStore } from "./memory/settings.ts";
 import { normalizeSearxngUrl, WebSettingsStore } from "./web/settings.ts";
+import { ToolGroupsSettingsStore } from "./tool-groups-settings.ts";
+import { roleInfos } from "./roles.ts";
 import { searxngSearch } from "./web/search.ts";
 import { resolve } from "node:path";
 import { MEMORY_FILES, MEMORY_LIMITS, normalizeMemory, type MemoryFile, type MemoryStore } from "./memory/store.ts";
@@ -98,6 +100,11 @@ export interface DaemonServerOptions {
    * manager's web tools to its own store.
    */
   webSettings?: WebSettingsStore;
+  /**
+   * Tool group settings (TOOL-173). Default: in memory only, no groups from the start. Without them, the server wires
+   * the manager's start groups to its own store.
+   */
+  toolGroupsSettings?: ToolGroupsSettingsStore;
   /** How long `web.test` waits for SearXNG; default 15 s. For tests. */
   webTestTimeoutMs?: number;
   /** For `connections.test` (tests shorten the timeout). */
@@ -215,6 +222,9 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
   const webSettings = opts.webSettings ?? new WebSettingsStore();
   if (!opts.webSettings) manager.setWebSettings(() => webSettings.settings());
   const webMessage = (reqId?: string): ServerMessage => ({ t: "webSettings", ...(reqId !== undefined ? { reqId } : {}), settings: webSettings.settings() });
+  const toolGroupsSettings = opts.toolGroupsSettings ?? new ToolGroupsSettingsStore();
+  if (!opts.toolGroupsSettings) manager.setStartGroups(() => toolGroupsSettings.settings().startGroups);
+  const toolGroupsMessage = (reqId?: string): ServerMessage => ({ t: "toolGroupsSettings", ...(reqId !== undefined ? { reqId } : {}), settings: toolGroupsSettings.settings() });
   const memoryMessage = (reqId?: string): ServerMessage => {
     const index = manager.chatIndex?.stats();
     return { t: "memorySettings", ...(reqId !== undefined ? { reqId } : {}), settings: memorySettings.settings(), ...(index ? { index } : {}) };
@@ -625,7 +635,17 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       })
       .catch((err) => console.warn("[connectors] cannot list them:", (err as Error).message));
   };
+  /** A publish asked for in this tick: several changes at once (a JSON save, MCP-182) send one list. */
+  let globalMcpQueued = false;
   const publishGlobalMcp = (): void => {
+    if (globalMcpQueued) return;
+    globalMcpQueued = true;
+    queueMicrotask(() => {
+      globalMcpQueued = false;
+      publishGlobalMcpNow();
+    });
+  };
+  const publishGlobalMcpNow = (): void => {
     void mcp
       .list(null)
       .then(({ servers }) => {
@@ -647,6 +667,9 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     // Sessions between turns get (or lose) the web tools now, the others at their next turn.
     manager.webSettingsChanged();
     if (!closing) server.publish(TOPIC, JSON.stringify(webMessage()));
+  });
+  const unsubscribeToolGroups = toolGroupsSettings.subscribe(() => {
+    if (!closing) server.publish(TOPIC, JSON.stringify(toolGroupsMessage()));
   });
   const unsubscribeOpenRouter = openRouter.subscribe((hasKey) => {
     if (!closing) server.publish(TOPIC, JSON.stringify({ t: "openRouterKey", hasKey } satisfies ServerMessage));
@@ -756,6 +779,8 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         ...(manager.chatIndex ? { memorySettings: memorySettings.settings() } : {}),
         modelLoads: autoloader.states(),
         webSettings: webSettings.settings(),
+        toolGroupsSettings: toolGroupsSettings.settings(),
+        roles: roleInfos(),
       });
       ws.subscribe(TOPIC);
       if (discovered) send(ws, discoveryMessage(discovered));
@@ -802,6 +827,8 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
               connectionId,
               ...(chipConnectionId ? { chipConnectionId } : {}),
               ...(msg.permissionMode !== undefined ? { permissionMode: msg.permissionMode } : {}),
+              ...(msg.role !== undefined ? { role: msg.role } : {}),
+              ...(msg.images !== undefined ? { images: msg.images } : {}),
             },
             (id) => {
               // The session's model goes into memory now (CONN-120); its first turn waits for that.
@@ -889,15 +916,21 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       case "open": {
         // A window that opens a session runs its browser actions (BRW-157).
         manager.browser.opened(ws, msg.id);
-        const messages = manager.snapshot(msg.id);
-        const waiting = manager.waiting(msg.id);
+        const { messages, waiting } = manager.opening(msg.id);
         const devServers = manager.devServers.list(msg.id);
         send(ws, { t: "snapshot", id: msg.id, messages, ...(waiting.length > 0 ? { waiting } : {}), ...(devServers.length > 0 ? { devServers } : {}) });
         return;
       }
       case "prompt":
-        afterModelChange(ws, reqId, msg.id, () => manager.prompt(msg.id, msg.text));
+        afterModelChange(ws, reqId, msg.id, () => manager.prompt(msg.id, msg.text, msg.images));
         return;
+      // An image of the session's user messages (POLISH-176): from memory, answered by reqId.
+      case "image.read": {
+        const r = requireReqId(msg.reqId);
+        const image = manager.readImage(msg.id, msg.name);
+        send(ws, { t: "image", reqId: r, id: msg.id, ...image });
+        return;
+      }
       case "abort":
         // Prompts waiting behind a model change of the session are dropped too (codex round 2).
         if (typeof msg.id === "string") stopped.set(msg.id, (stopped.get(msg.id) ?? 0) + 1);
@@ -1030,6 +1063,18 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       case "questionReply":
         manager.questionReply(msg.id, msg.requestId, msg.answer);
         return;
+      case "setRole": {
+        const r = requireReqId(msg.reqId);
+        if (typeof msg.id !== "string") throw new DaemonError("invalid_message");
+        const id = msg.id;
+        const role = msg.role;
+        // After the session's model changes still being checked: the role is checked against the model they pick.
+        changeModel(ws, r, id, async () => {
+          const result = await manager.setRole(id, role);
+          send(ws, { t: "roleSet", reqId: r, id, role: result.role, pending: result.pending });
+        });
+        return;
+      }
       case "setPermissionMode":
         await manager.setPermissionMode(msg.id, msg.mode);
         if (reqId !== undefined) send(ws, { t: "permissionModeSet", reqId, id: msg.id, mode: msg.mode });
@@ -1205,6 +1250,23 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         });
         return;
       }
+      case "mcp.json": {
+        const r = requireReqId(msg.reqId);
+        send(ws, { t: "mcpJson", reqId: r, ...mcpRegistry.json() });
+        return;
+      }
+      case "mcp.saveJson": {
+        const r = requireReqId(msg.reqId);
+        // A preview never writes: a `dryRun` that is not a boolean is refused, not taken as a save (codex round 1).
+        if (typeof msg.text !== "string" || typeof msg.version !== "string" || (msg.dryRun !== undefined && typeof msg.dryRun !== "boolean")) throw new DaemonError("invalid_message");
+        const { text, version } = msg;
+        const dryRun = msg.dryRun === true;
+        detach(ws, r, async () => {
+          const changes = await mcpRegistry.saveJson(text, version, dryRun);
+          send(ws, { t: "mcpJsonSaved", reqId: r, ...(dryRun ? { dryRun: true } : {}), ...changes });
+        });
+        return;
+      }
       case "mcp.remove": {
         const r = requireReqId(msg.reqId);
         const name = requireText(msg.name);
@@ -1318,6 +1380,20 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         });
         return;
       }
+      case "toolGroups.settings": {
+        const r = requireReqId(msg.reqId);
+        const changes = msg.changes;
+        if (changes === undefined || changes === null) {
+          send(ws, toolGroupsMessage(r));
+          return;
+        }
+        if (typeof changes !== "object" || Array.isArray(changes)) throw new DaemonError("tool_groups_settings_invalid", { field: "changes" });
+        detach(ws, r, async () => {
+          await toolGroupsSettings.set(changes);
+          send(ws, toolGroupsMessage(r));
+        });
+        return;
+      }
       case "browser.host":
         // BRW-157: this client runs a window's built-in browser (`browserAction` to it, `browser.result` back).
         manager.browser.setHost(
@@ -1359,6 +1435,27 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         const r = requireReqId(msg.reqId);
         manager.reindexChats();
         send(ws, memoryMessage(r));
+        return;
+      }
+      // The canvas files (CNV-169): disk reads and writes, answered by reqId outside the socket's queue.
+      case "canvas.list": {
+        const r = requireReqId(msg.reqId);
+        if (typeof msg.id !== "string") throw new DaemonError("invalid_message");
+        detach(ws, r, async () => send(ws, { t: "canvasList", reqId: r, id: msg.id, canvases: await manager.canvases.list(msg.id) }));
+        return;
+      }
+      case "canvas.read": {
+        const r = requireReqId(msg.reqId);
+        if (typeof msg.id !== "string") throw new DaemonError("invalid_message");
+        detach(ws, r, async () => send(ws, { t: "canvas", reqId: r, id: msg.id, ...(await manager.canvases.read(msg.id, msg.path)) }));
+        return;
+      }
+      case "canvas.update": {
+        const r = requireReqId(msg.reqId);
+        if (typeof msg.id !== "string") throw new DaemonError("invalid_message");
+        if (msg.create !== undefined && typeof msg.create !== "boolean") throw new DaemonError("invalid_message");
+        const create = msg.create === true;
+        detach(ws, r, async () => send(ws, { t: "canvas", reqId: r, id: msg.id, ...(await manager.canvases.update(msg.id, msg.path, msg.ops, { create })) }));
         return;
       }
       case "memory.file": {
@@ -1584,6 +1681,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       unsubscribeOpenRouter();
       unsubscribeMemory();
       unsubscribeWeb();
+      unsubscribeToolGroups();
       mcp.setOAuthRedirectUrl(null);
       if (ownProfiles) profiles.close();
       if (ownMcp) await mcp.close();

@@ -130,11 +130,11 @@ test("the icons end the session's header, no panel button; closed, none is lit a
   expect(header.contains(tablist())).toBe(true);
   // At the right end of the row: the last thing in it.
   expect(header.lastElementChild).toBe(tablist());
-  expect(tabNames()).toEqual(["Среда", "Изменения", "Терминал", "Браузер"]);
+  expect(tabNames()).toEqual(["Среда", "Изменения", "Терминал", "Холст", "Браузер"]);
   expect(screen.queryByRole("button", { name: "Правая панель" })).toBeNull();
   expect(panel()).toBeNull();
   expect(selected()).toEqual([]);
-  expect(within(tablist()).getAllByRole("tab").map((x) => x.tabIndex)).toEqual([0, -1, -1, -1]);
+  expect(within(tablist()).getAllByRole("tab").map((x) => x.tabIndex)).toEqual([0, -1, -1, -1, -1]);
 });
 
 test("a click opens the panel on that tab; a click on another switches; a click on the open one closes it", async () => {
@@ -146,7 +146,7 @@ test("a click opens the panel on that tab; a click on another switches; a click 
   expect(usePanelStore.getState()).toMatchObject({ open: true, tab: "changes" });
   expect(panel()).not.toBeNull();
   expect(selected()).toEqual(["Изменения"]);
-  expect(within(tablist()).getAllByRole("tab").map((x) => x.tabIndex)).toEqual([-1, 0, -1, -1]);
+  expect(within(tablist()).getAllByRole("tab").map((x) => x.tabIndex)).toEqual([-1, 0, -1, -1, -1]);
   expect(saved.at(-1)).toMatchObject({ rightPanel: { open: true } });
 
   fireEvent.click(screen.getByRole("tab", { name: "Терминал" }));
@@ -170,7 +170,7 @@ test("a click opens the panel on that tab; a click on another switches; a click 
 test("the shown tab, not the picked one, closes: a chat shows «Среда» though «Терминал» was picked", async () => {
   usePanelStore.setState({ open: true, tab: "terminal" });
   await mount(new FakeDaemon({ sessions: [session({ chat: true, repoRoot: "", cwd: "" })] }));
-  expect(tabNames()).toEqual(["Среда", "Браузер"]);
+  expect(tabNames()).toEqual(["Среда", "Холст", "Браузер"]);
   expect(selected()).toEqual(["Среда"]);
   fireEvent.click(screen.getByRole("tab", { name: "Среда" }));
   await settle();
@@ -182,9 +182,9 @@ test("the «Изменения» icon shows with the panel closed: the header lo
   await mount(d);
   expect(panel()).toBeNull();
   expect(d.of("changes")).toHaveLength(1);
-  expect(tabNames()).toEqual(["Среда", "Терминал", "Браузер"]);
+  expect(tabNames()).toEqual(["Среда", "Терминал", "Холст", "Браузер"]);
   await answerChanges(d);
-  expect(tabNames()).toEqual(["Среда", "Изменения", "Терминал", "Браузер"]);
+  expect(tabNames()).toEqual(["Среда", "Изменения", "Терминал", "Холст", "Браузер"]);
   expect(panel()).toBeNull();
 });
 
@@ -236,7 +236,7 @@ test("a chip: «Чип» after «Остановить», at the end of its heade
   await mount(new FakeDaemon({ sessions: [session(), session({ id: "c1", parentId: "s1", title: "Чип", status: "running" })] }), "c1");
   const header = chatHeader("Чип");
   expect(header.lastElementChild).toBe(tablist());
-  expect(tabNames()).toEqual(["Чип", "Браузер"]);
+  expect(tabNames()).toEqual(["Чип", "Холст", "Браузер"]);
   const stop = within(header).getByRole("button", { name: "Остановить" });
   expect(stop.compareDocumentPosition(tablist()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "Чип" }));

@@ -104,7 +104,12 @@ export type BridgeEvent =
   | { ns: typeof BRIDGE_NS; type: "ready" }
   | { ns: typeof BRIDGE_NS; type: "pick"; target: BridgeTarget }
   | { ns: typeof BRIDGE_NS; type: "rects"; rects: BridgeAnchorRect[] }
-  | { ns: typeof BRIDGE_NS; type: "escape" };
+  | { ns: typeof BRIDGE_NS; type: "escape" }
+  /**
+   * Escape pressed in the page outside comment mode (CNV-169): the canvas leaves the frame it entered. The page still
+   * gets the key; the preview ignores it.
+   */
+  | { ns: typeof BRIDGE_NS; type: "exit" };
 
 /**
  * The bridge itself. Serialized with `toString` into the page, so it must stay self-contained: no imports, no names
@@ -551,7 +556,7 @@ export function commentBridge(cfg: { ns: string; limits: typeof BRIDGE_LIMITS })
       if (on && e.key === "Escape") {
         stop(e);
         post({ type: "escape" });
-      }
+      } else if (e.key === "Escape") post({ type: "exit" });
     },
     true,
   );

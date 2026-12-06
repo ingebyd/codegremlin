@@ -14,6 +14,8 @@ import { mcp052Ru } from "./mcp052";
 import { conn040Ru } from "./conn040";
 import { mcp051Ru } from "./mcp051";
 import { mcp055Ru } from "./mcp055";
+import { mcp181Ru } from "./mcp181";
+import { mcp182Ru } from "./mcp182";
 import { compactionRu } from "./compaction";
 import { compact060Ru } from "./compact060";
 import { compact063Ru } from "./compact063";
@@ -34,6 +36,9 @@ import { brw154Ru } from "./brw154";
 import { brw157Ru } from "./brw157";
 import { brw158Ru } from "./brw158";
 import { des144Ru } from "./des144";
+import { cnv169Ru } from "./cnv169";
+import { tool173Ru } from "./tool173";
+import { polish176Ru } from "./polish176";
 import { des145Ru } from "./des145";
 import { des146Ru } from "./des146";
 import { des149Ru } from "./des149";
@@ -41,7 +46,9 @@ import { talk120Ru } from "./talk120";
 import { talk121Ru } from "./talk121";
 import { talk122Ru } from "./talk122";
 import { conn120Ru } from "./conn120";
+import { conn169Ru } from "./conn169";
 import { conn140Ru } from "./conn140";
+import { polish175Ru } from "./polish175";
 import { conn141Ru } from "./conn141";
 import { polish083Ru } from "./polish083";
 import { panel090Ru } from "./panel090";
@@ -49,6 +56,7 @@ import { panel091Ru } from "./panel091";
 import { panel092Ru } from "./panel092";
 import { polish084Ru } from "./polish084";
 import { polish085Ru } from "./polish085";
+import { role187Ru } from "./role187";
 import { polish087Ru } from "./polish087";
 import { chat096Ru } from "./chat096";
 import { panel093Ru } from "./panel093";
@@ -78,6 +86,8 @@ export const ru = {
   ...conn040Ru,
   ...mcp051Ru,
   ...mcp055Ru,
+  ...mcp181Ru,
+  ...mcp182Ru,
   ...compactionRu,
   ...compact060Ru,
   ...compact063Ru,
@@ -98,6 +108,9 @@ export const ru = {
   ...brw157Ru,
   ...brw158Ru,
   ...des144Ru,
+  ...cnv169Ru,
+  ...tool173Ru,
+  ...polish176Ru,
   ...des145Ru,
   ...des146Ru,
   ...des149Ru,
@@ -105,7 +118,9 @@ export const ru = {
   ...talk121Ru,
   ...talk122Ru,
   ...conn120Ru,
+  ...conn169Ru,
   ...conn140Ru,
+  ...polish175Ru,
   ...conn141Ru,
   ...polish083Ru,
   ...panel090Ru,
@@ -113,6 +128,7 @@ export const ru = {
   ...panel092Ru,
   ...polish084Ru,
   ...polish085Ru,
+  ...role187Ru,
   ...polish087Ru,
   ...chat096Ru,
   ...panel093Ru,

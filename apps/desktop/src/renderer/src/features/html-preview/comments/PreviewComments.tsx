@@ -104,7 +104,7 @@ export function usePreviewComments(frame: RefObject<HTMLIFrameElement | null>, s
       } else if (ev.type === "pick") {
         // Picks count only in comment mode (the page could post one itself).
         if (onRef.current) setDraft({ target: ev.target, text: "" });
-      } else
+      } else if (ev.type === "rects")
         setRects((prev) => {
           const next: Record<string, BridgeAnchorRect> = {};
           for (const id of watched.current) if (prev[id]) next[id] = prev[id]!;

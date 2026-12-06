@@ -12,6 +12,8 @@ import { mcp052En } from "./mcp052";
 import { conn040En } from "./conn040";
 import { mcp051En } from "./mcp051";
 import { mcp055En } from "./mcp055";
+import { mcp181En } from "./mcp181";
+import { mcp182En } from "./mcp182";
 import { compactionEn } from "./compaction";
 import { compact060En } from "./compact060";
 import { compact063En } from "./compact063";
@@ -32,6 +34,9 @@ import { brw154En } from "./brw154";
 import { brw157En } from "./brw157";
 import { brw158En } from "./brw158";
 import { des144En } from "./des144";
+import { cnv169En } from "./cnv169";
+import { tool173En } from "./tool173";
+import { polish176En } from "./polish176";
 import { des145En } from "./des145";
 import { des146En } from "./des146";
 import { des149En } from "./des149";
@@ -39,7 +44,9 @@ import { talk120En } from "./talk120";
 import { talk121En } from "./talk121";
 import { talk122En } from "./talk122";
 import { conn120En } from "./conn120";
+import { conn169En } from "./conn169";
 import { conn140En } from "./conn140";
+import { polish175En } from "./polish175";
 import { conn141En } from "./conn141";
 import { polish083En } from "./polish083";
 import { panel090En } from "./panel090";
@@ -47,6 +54,7 @@ import { panel091En } from "./panel091";
 import { panel092En } from "./panel092";
 import { polish084En } from "./polish084";
 import { polish085En } from "./polish085";
+import { role187En } from "./role187";
 import { polish087En } from "./polish087";
 import { chat096En } from "./chat096";
 import { panel093En } from "./panel093";
@@ -82,6 +90,8 @@ export const en: PluralFree<Dictionary> = {
   ...conn040En,
   ...mcp051En,
   ...mcp055En,
+  ...mcp181En,
+  ...mcp182En,
   ...compactionEn,
   ...compact060En,
   ...compact063En,
@@ -102,6 +112,9 @@ export const en: PluralFree<Dictionary> = {
   ...brw157En,
   ...brw158En,
   ...des144En,
+  ...cnv169En,
+  ...tool173En,
+  ...polish176En,
   ...des145En,
   ...des146En,
   ...des149En,
@@ -109,7 +122,9 @@ export const en: PluralFree<Dictionary> = {
   ...talk121En,
   ...talk122En,
   ...conn120En,
+  ...conn169En,
   ...conn140En,
+  ...polish175En,
   ...conn141En,
   ...polish083En,
   ...panel090En,
@@ -117,6 +132,7 @@ export const en: PluralFree<Dictionary> = {
   ...panel092En,
   ...polish084En,
   ...polish085En,
+  ...role187En,
   ...polish087En,
   ...chat096En,
   ...panel093En,

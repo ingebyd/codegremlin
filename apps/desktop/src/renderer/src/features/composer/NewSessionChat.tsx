@@ -6,7 +6,7 @@
 // the text, and makes a chat session (a daemon before protocol 18 cannot).
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { CommandError, supportsChat, type ClientError, type DaemonClient, type ModelInfo, type PermissionMode } from "@code-gremlin/client";
+import { CommandError, supportsChat, supportsRoles, type ClientError, type RoleId, type DaemonClient, type ModelInfo, type PermissionMode } from "@code-gremlin/client";
 import { setDraftText, useNewSessionDraft } from "./draft";
 import { useConnection, useDaemonClient, useDaemonState, useModels, useSessions } from "@code-gremlin/client/react";
 import { useDaemonKnowsModes, useModeControl } from "@/features/permissions/ModeControl";
@@ -17,6 +17,8 @@ import { Button, Toggle } from "@/ui";
 import cs from "./Composer.module.css";
 import { ComposerFrame, Spacer, type ComposerFrameHandle } from "./ComposerFrame";
 import { lastUsedModel, useModelCatalog, type ModelCatalog, type ModelRef } from "./catalog";
+import { attachmentsOf, preparingOf, promptImages, setAttachments, useAttachmentsStore } from "./attachments";
+import { AttachmentStrip, useImageAttach, useImagesSupported } from "./ImageAttach";
 import { AttachButton, FolderButton, KeyHint, ModelButton, PickModelButton, SendButton } from "./controls";
 import { catalogDotState } from "./ModelDot";
 import { enterAction } from "./keys";
@@ -28,6 +30,9 @@ import { gitErrorKind, GitErrorActions, GitInitDialog } from "./GitInit";
 import { ChipModelDefault, Field, ModelValue, ModeValue, NewSessionForm, ProjectValue, ValueText } from "./NewSessionForm";
 import f from "./NewSessionForm.module.css";
 import { SHORTCUTS } from "@/app/shortcuts";
+import { useRoleControl } from "@/features/roles/RoleControl";
+import { baseRoleOf, offForWindow, rolesFor, useRoles, useRoleText } from "@/features/roles/roles";
+import { roleCreateErrorText } from "@/features/roles/SessionRole";
 
 /** The model list opened by itself on the first launch already (DESIGN-SPEC 10); once per app run. */
 let autoOpened = false;
@@ -51,13 +56,11 @@ export interface NewSessionChatProps {
   cwdSeq?: number;
   /** The session exists (it is in `sessions`); open it. */
   onCreated(sessionId: string): void;
-  /** «+» for attachments (M4). */
-  showAttach?: boolean;
   /** The «Чат» mode's new chat (POLISH-113): no folder, no chip model, a chat session. `cwd` is ignored. */
   chat?: boolean;
 }
 
-export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdIn, cwdSeq, onCreated, showAttach = false, chat = false }: NewSessionChatProps) {
+export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdIn, cwdSeq, onCreated, chat = false }: NewSessionChatProps) {
   const cwd = chat ? null : cwdIn;
   const { t } = useTranslation();
   const client = useDaemonClient();
@@ -164,8 +167,27 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
   // A chat (POLISH-113) needs a daemon that makes them; a project session needs its folder.
   const chatOk = useDaemonState((st) => supportsChat(st.protocol));
   const placeOk = chat ? chatOk : !!folder;
+  // The first message's pictures (POLISH-176): the new session's draft; none taken while `create` is on its way.
+  const imagesOk = useImagesSupported();
+  const attach = useImageAttach(null, imagesOk && !creating);
+  const sees = info ? info.capabilities?.vision === true : null;
+  const hasContent = text.trim() !== "" || attach.attachments.length > 0;
+  // The role of the new session (ROLE-187): the base role of its kind until the user picks one; only a picked role
+  // goes into `create`. A pick this kind of session or this model cannot have shows (and sends) the base role instead.
+  const allRoles = useRoles();
+  const roleText = useRoleText();
+  // By the screen, not the folder: a project screen without its folder yet starts nothing until one is picked.
+  const roleKind = chat ? "chat" : "code";
+  const kindRoles = allRoles ? rolesFor(allRoles, roleKind) : [];
+  const [pickedRole, setPickedRole] = useState<RoleId | null>(null);
+  const roleWindow = info?.contextWindow;
+  const pickedInfo = kindRoles.find((r) => r.id === pickedRole);
+  const pickedOk = !!pickedInfo && !offForWindow(pickedInfo, roleWindow);
+  const role = pickedOk ? pickedRole : allRoles ? baseRoleOf(allRoles, roleKind) : null;
+  const roleInfo = kindRoles.find((r) => r.id === role);
+  const showRole = !!allRoles && !!role && kindRoles.length > 1;
   // Without a folder no chip model is sent: its connection's scan is not waited for.
-  const canStart = connected && !!model && (!chipPending || !folder) && placeOk && text.trim() !== "" && !creating;
+  const canStart = connected && !!model && (!chipPending || !folder) && placeOk && hasContent && !creating && !attach.preparing;
 
   /**
    * `create`; `placeIn` overrides the toggle (the «Работать в папке» action of a git error). `afterInit`:
@@ -174,9 +196,10 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
   const start = async (placeIn = inPlace, afterInit = false) => {
     const draft = useNewSessionDraft.getState();
     const prompt = draft.text;
+    const images = promptImages(attachmentsOf(useAttachmentsStore.getState(), null));
     // Read now, not from the render: the daemon may have been replaced since.
     const chatNow = chat && supportsChat(client.getState().protocol);
-    if (!connected || !model || (chipPending && !chat) || (chat ? !chatNow : !folder) || !prompt.trim() || (draft.creating && !afterInit)) {
+    if (!connected || !model || (chipPending && !chat) || (chat ? !chatNow : !folder) || (!prompt.trim() && images.length === 0) || preparingOf(null) > 0 || (draft.creating && !afterInit)) {
       // After «git init» the draft is held by this call: let it go.
       if (afterInit) useNewSessionDraft.setState({ creating: false });
       return;
@@ -199,8 +222,11 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
         ...(!chat && folder && placeIn ? { inPlace: true } : {}),
         ...(!chat && folder && chipModel ? { chipModel: chipModel.modelId, ...(catalog.legacy ? {} : { chipConnectionId: chipModel.connectionId }) } : {}),
         ...(pickedMode && knowsModes ? { permissionMode: pickedMode } : {}),
+        ...(pickedOk && pickedRole && supportsRoles(client.getState().protocol) ? { role: pickedRole } : {}),
+        ...(images.length > 0 ? { images } : {}),
       });
       useNewSessionDraft.setState({ text: "", creating: false });
+      setAttachments(null, []);
       // The user may have opened another session meanwhile, or asked for a new one in a project with
       // its «+» (POLISH-109): the new one is in the sidebar then.
       if (mounted.current && sameScreen()) onCreated(id);
@@ -233,7 +259,8 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
   const confirmGitInit = async () => {
     const draft = useNewSessionDraft.getState();
     // Nothing could start after it (the model went away, the link dropped): no repository either.
-    if (!connected || !model || !folder || !draft.text.trim() || draft.creating) return;
+    const pictures = attachmentsOf(useAttachmentsStore.getState(), null).length;
+    if (!connected || !model || !folder || (!draft.text.trim() && pictures === 0) || draft.creating) return;
     useNewSessionDraft.setState({ creating: true });
     try {
       await client.gitInit(folder);
@@ -280,6 +307,14 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
                   settingsActions.open("connections");
                 }
           }
+          onSetupServer={
+            outdated
+              ? undefined
+              : (server) => {
+                  setMenuOpen(false);
+                  settingsActions.openNewConnection(server);
+                }
+          }
           notice={outdated ? t("connectionKind.outdated") : undefined}
           onClose={() => {
             setMenuOpen(false);
@@ -295,6 +330,13 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
     render: ({ open, toggle, ref }) => <ModeValue ref={ref} mode={mode} open={open} onClick={creating || !pickMode ? undefined : toggle} />,
   });
   const rowMode = useModeControl(mode, pickMode, { title: knowsModes ? undefined : t("modeMenu.unsupported") });
+  // The role dropdown (ROLE-187): a field of the form or next to the mode in the row.
+  const pickRole = (r: RoleId) => {
+    setPickedRole(r);
+    frame.current?.focus();
+  };
+  const formRole = useRoleControl({ roles: kindRoles, role: role ?? "coder", window: roleWindow, onChange: creating ? undefined : pickRole, placement: "below", field: true });
+  const rowRole = useRoleControl({ roles: kindRoles, role: role ?? "coder", window: roleWindow, onChange: creating ? undefined : pickRole });
 
   const chipMenuRef = useRef<HTMLDivElement>(null);
   const chipToggleRef = useRef<HTMLButtonElement>(null);
@@ -329,6 +371,14 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
                 settingsActions.open("connections");
               }
         }
+        onSetupServer={
+          outdated
+            ? undefined
+            : (server) => {
+                setChipMenuOpen(false);
+                settingsActions.openNewConnection(server);
+              }
+        }
         notice={outdated ? t("connectionKind.outdated") : undefined}
         onClose={() => {
           setChipMenuOpen(false);
@@ -351,7 +401,7 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
         ? t(`newSessionM3.${gitKind}`)
         : null
       : error
-        ? t(`newSession.errors.${errorKey(error)}`, { code: error.code })
+        ? (roleCreateErrorText(t, error) ?? t(`newSession.errors.${errorKey(error)}`, { code: error.code }))
         : null;
   const errorLine = errorText && (
     <div className={cs.error}>
@@ -433,6 +483,14 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
                     {formMode.menu}
                   </div>
                 </Field>
+                {showRole && (
+                  <Field label={t("roles.field")} hint={roleInfo ? roleText(roleInfo).description : undefined}>
+                    <div className={f.anchor}>
+                      {formRole.button}
+                      {formRole.menu}
+                    </div>
+                  </Field>
+                )}
                 <Field label={t("newSessionM3.branch")} hint={t(inPlace ? "newSessionM3.inPlaceOn" : "newSessionM3.inPlaceOff")}>
                   <Toggle checked={inPlace} onChange={setInPlace} label={t("newSessionM3.inPlace")} disabled={creating} />
                   <ValueText onClick={creating ? undefined : () => setInPlace((v) => !v)}>{t("newSessionM3.inPlace")}</ValueText>
@@ -452,9 +510,18 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
                   onKeyDown={onKeyDown}
                   dimmed={!connected}
                   autoFocus
+                  top={<AttachmentStrip attach={attach} noVision={sees === false} />}
+                  onPaste={attach.onPaste}
+                  dropHandlers={attach.dropHandlers}
+                  dragging={attach.dragging}
                   controls={
                     <>
-                      {showAttach && <AttachButton />}
+                      {imagesOk && (
+                        <>
+                          <AttachButton onClick={attach.pick} disabled={creating || !connected} />
+                          {attach.input}
+                        </>
+                      )}
                       <Spacer />
                       <KeyHint>{SHORTCUTS.start}</KeyHint>
                       <Button variant="primary" disabled={!canStart} onClick={() => void start()}>
@@ -494,6 +561,7 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
               <>
                 {menu(cs.menuAbove, "above")}
                 {rowMode.menu}
+                {showRole && rowRole.menu}
               </>
             }
           >
@@ -506,7 +574,18 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
               onKeyDown={onKeyDown}
               dimmed={!connected}
               autoFocus
-              leading={showAttach ? <AttachButton /> : undefined}
+              top={<AttachmentStrip attach={attach} noVision={sees === false} />}
+              onPaste={attach.onPaste}
+              dropHandlers={attach.dropHandlers}
+              dragging={attach.dragging}
+              leading={
+                imagesOk ? (
+                  <>
+                    <AttachButton onClick={attach.pick} disabled={creating || !connected} />
+                    {attach.input}
+                  </>
+                ) : undefined
+              }
               send={<SendButton state={!connected ? "disabled" : canStart ? "ready" : "empty"} onSend={() => void start()} />}
             />
             <ComposerBar
@@ -514,6 +593,7 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
               left={
                 <>
                   {rowMode.button}
+                  {showRole && rowRole.button}
                   {/* A chat has no folder (POLISH-113). */}
                   {!chat && <FolderButton label={folder ? folderName(folder) : undefined} onClick={() => void pickFolder()} />}
                 </>

@@ -33,6 +33,13 @@ function RequestRow({ request, onReply, busy }: PermissionCardProps) {
   // opened under the row; until then ↵ does not allow it (`data-permission-hidden`), only a click does.
   // The same element whether or not it can open: the size observer always watches what is mounted.
   const cmd = useRef<HTMLSpanElement>(null);
+  const allow = useRef<HTMLButtonElement>(null);
+  // The room a hidden «↵» gives the command: its width and the button's gap; nothing while it is shown.
+  const hintRoom = () => {
+    const key = allow.current?.querySelector<HTMLElement>('[data-button-hint="hidden"]');
+    if (!allow.current || !key) return 0;
+    return key.getBoundingClientRect().width + (parseFloat(getComputedStyle(allow.current).columnGap) || 0);
+  };
   const [cut, setCut] = useState(false);
   const [expanded, setExpanded] = useState(false);
   // MCP arguments open indented on several lines, but their row holds them all unless cut by the width.
@@ -41,8 +48,15 @@ function RequestRow({ request, onReply, busy }: PermissionCardProps) {
     const el = cmd.current;
     if (!el) return;
     // A row not laid out (zero width) says nothing: it does not clear an earlier «cut».
+    // «Cut» is measured as if the «↵» of «Разрешить» were shown: while it is hidden it takes no room
+    // (POLISH-183) and the command gets that room, so the hint's width and gap count against it here.
+    // Otherwise a command just a hint wide would flip: cut, hint gone, fits, hint back, cut again.
+    // The text's own width, not `scrollWidth`: that is never below the box, so a box grown by the
+    // hint's room would keep the command «cut» after the window is widened. The box in fractions too:
+    // a rounded `clientWidth` against a fractional hint could flip the answer as the hint comes and goes.
     const measure = () => {
-      if (el.isConnected && el.clientWidth > 0) setCut(el.scrollWidth > el.clientWidth + 0.5);
+      if (!el.isConnected || el.clientWidth <= 0) return;
+      setCut(textWidth(el) > el.getBoundingClientRect().width - hintRoom() + 0.5);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
@@ -104,13 +118,20 @@ function RequestRow({ request, onReply, busy }: PermissionCardProps) {
           {t("permission.always")}
         </Button>
       )}
-      <Button variant="soft" size="compact" hint={<span className={hidden ? s.hintOff : undefined}>↵</span>} disabled={busy} onClick={() => onReply?.("once")}>
+      <Button ref={allow} variant="soft" size="compact" hint="↵" hintHidden={hidden} disabled={busy} onClick={() => onReply?.("once")}>
         {t("permission.allow")}
       </Button>
       <WebWhy lines={webReasonLines(t, request)} />
       {more && expanded && <Details full={multiLine || cut ? subject.full : null} details={details} />}
     </div>
   );
+}
+
+/** The laid-out width of an element's text (an ellipsis only paints over it), or `scrollWidth` without Range boxes. */
+function textWidth(el: HTMLElement): number {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  return typeof range.getBoundingClientRect === "function" ? range.getBoundingClientRect().width : el.scrollWidth;
 }
 
 function DangerCard({ request, onReply, busy }: PermissionCardProps) {

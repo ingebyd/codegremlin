@@ -8,6 +8,7 @@ import { useDaemonStatusStore } from "@/app/daemonStatus";
 import { useOpenSessionId } from "@/app/openSession";
 import { ConnectedConnections } from "./connections/connected";
 import { ConnectedDefaults } from "./defaults/connected";
+import { ConnectedToolGroups } from "./toolGroups/connected";
 import { ConnectedGeneralSection, NotificationsSection } from "./sections";
 import { ConnectedAutoRules } from "./autoRules/connected";
 import { ConnectedProfiles } from "./profiles/connected";
@@ -54,7 +55,15 @@ export function ConnectedSettings() {
   return (
     <SettingsCard offline={offline}>
       {section === "connections" ? (
-        <ConnectedConnections defaults={<ConnectedDefaults />} />
+        <ConnectedConnections
+          defaults={
+            <>
+              <ConnectedDefaults />
+              {/* TOOL-173: the tool groups a new session starts with, next to the other defaults of new sessions. */}
+              <ConnectedToolGroups />
+            </>
+          }
+        />
       ) : section === "general" ? (
         <ConnectedGeneralSection version={window.agent?.appVersion || undefined} />
       ) : section === "profiles" ? (

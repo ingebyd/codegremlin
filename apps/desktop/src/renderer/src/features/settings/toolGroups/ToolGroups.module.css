@@ -1,0 +1,8 @@
+/* «Группы с начала сессии» (TOOL-173): the note under the title, as the status line of «Web». */
+.note {
+  margin: 0;
+  padding: 0 0 6px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
+}

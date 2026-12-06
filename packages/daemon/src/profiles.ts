@@ -87,12 +87,12 @@ export const LOCAL_COMPAT: { chat: Required<ChatCompat>; responses: Required<Res
 };
 
 /** Local servers known to send usage in a Chat stream (`stream_options.include_usage`), COMPACT-062. */
-const USAGE_IN_STREAM_APPS: readonly string[] = ["lmstudio", "llama.app"];
+const USAGE_IN_STREAM_APPS: readonly string[] = ["lmstudio", "llama.app", "omlx"];
 
 /**
  * Compat defaults of a model the daemon builds for `c`: the local ones, but a cloud OpenAI-compatible URL
  * asks for usage in streaming (Chat), so its token counts and prompt cache reach the session (CONN-044).
- * So do LM Studio and llama.app (COMPACT-062): without the server's counts the context fill is only an
+ * So do LM Studio, llama.app (COMPACT-062) and oMLX (CONN-169): without the server's counts the context fill is only an
  * estimate, and the compaction threshold could miss a context past the window (LM Studio then cuts it
  * silently). A profile turns it off for a server that refuses `stream_options`.
  */

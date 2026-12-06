@@ -25,6 +25,8 @@ const SIMPLE = [
   "mcp_oauth_state_invalid",
 ] as const;
 
+const JSON_REASONS = ["syntax", "end", "duplicate", "root", "servers", "entry", "name", "connector", "unknown_field", "transport_field", "field", "command", "projects", "secret", "size"];
+
 const FIELDS = ["name", "type", "command", "args", "env", "url", "headers", "timeoutMs"] as const;
 
 export function mcpErrorText(t: TFunction, error: ClientError): string {
@@ -35,9 +37,13 @@ export function mcpErrorText(t: TFunction, error: ClientError): string {
   switch (code) {
     case "mcp_login_url_invalid":
       return t("mcpLogin.urlInvalid");
+    // A limit to projects for a daemon before protocol 44 (MCP-181): the client sent nothing.
+    case "unsupported_by_daemon":
+      return t("mcpAccess.unsupported");
     case "mcp_server_invalid": {
       // `env.NAME` / `secretEnv.NAME` name one variable, `headers.Name` / `secretHeaders.Name` one header.
       const field = String(params.field ?? "");
+      if (field === "projects") return t("mcpAccess.invalid");
       const dot = field.indexOf(".");
       if (dot > 0) {
         const base = field.slice(0, dot);
@@ -48,6 +54,15 @@ export function mcpErrorText(t: TFunction, error: ClientError): string {
       const known = FIELDS.find((f) => f === field);
       return t("settingsMcp.errors.mcp_server_invalid", { label: known ? t(`settingsMcp.errors.fields.${known}`) : field });
     }
+    // The servers JSON (MCP-182): what is wrong, on which line.
+    case "mcp_json_invalid": {
+      const reason = String(params.reason ?? "");
+      const field = String(params.field ?? "");
+      const key = reason === "field" && field === "command" ? "command" : reason === "field" && field === "projects" ? "projects" : reason;
+      return JSON_REASONS.includes(key) ? tr(`mcpJson.errors.${key}`, { ...params }) : tr("mcpJson.errors.field", { ...params });
+    }
+    case "mcp_json_stale":
+      return t("mcpJson.stale");
     case "mcp_unavailable": {
       const ms = Number(params.retryInMs);
       return Number.isFinite(ms) && ms > 0 ? t("settingsMcp.errors.mcp_unavailable_retry", { seconds: Math.max(1, Math.ceil(ms / 1000)) }) : t("settingsMcp.errors.mcp_unavailable");

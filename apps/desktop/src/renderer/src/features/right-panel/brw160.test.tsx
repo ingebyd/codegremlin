@@ -121,7 +121,7 @@ test("icons, no text: each tab names itself in aria-label; the open one is selec
   const d = new FakeDaemon({ sessions: [session()] });
   await mount(d);
   await answerChanges(d);
-  expect(tabNames()).toEqual(["Среда", "Изменения", "Терминал", "Браузер"]);
+  expect(tabNames()).toEqual(["Среда", "Изменения", "Терминал", "Холст", "Браузер"]);
   for (const tab of within(tablist()).getAllByRole("tab")) {
     expect(tab.textContent).toBe("");
     expect(tab.querySelector("svg")).toBeTruthy();
@@ -160,28 +160,28 @@ test("the tooltip: the name under the icon on hover, gone on leave and after a c
 test("conditional tabs as before: no changes, no terminal or browser without main, a chat has «Среда» alone", async () => {
   agent({ terminal: false, browser: false });
   await mount(new FakeDaemon({ sessions: [session()] }));
-  expect(tabNames()).toEqual(["Среда"]);
+  expect(tabNames()).toEqual(["Среда", "Холст"]);
   cleanup();
   agent();
   await mount(new FakeDaemon({ sessions: [session({ chat: true, repoRoot: "", cwd: "" })] }));
-  expect(tabNames()).toEqual(["Среда", "Браузер"]);
+  expect(tabNames()).toEqual(["Среда", "Холст", "Браузер"]);
 });
 
 test("the preview tab when a file of the session is open, and a chip's tabs: «Чип» first, no heading", async () => {
   usePanelStore.setState({ preview: { sessionId: "s1", path: "/Users/me/dev/Code-Gremlin/index.html" } });
   await mount(new FakeDaemon({ sessions: [session()] }));
-  expect(tabNames()).toEqual(["Среда", "Терминал", "Просмотр", "Браузер"]);
+  expect(tabNames()).toEqual(["Среда", "Терминал", "Просмотр", "Холст", "Браузер"]);
   cleanup();
   usePanelStore.setState({ tab: "env", preview: null });
   await mount(new FakeDaemon({ sessions: [session(), session({ id: "c1", parentId: "s1", title: "Чип" })] }), "c1");
-  expect(tabNames()).toEqual(["Чип", "Браузер"]);
+  expect(tabNames()).toEqual(["Чип", "Холст", "Браузер"]);
   expect(screen.getByRole("tab", { name: "Чип" }).getAttribute("aria-selected")).toBe("true");
   expect(panelHeadings()).toEqual([]);
 });
 
 test("en: the names and the tooltip in English, no heading", async () => {
   await mount(new FakeDaemon({ sessions: [session()] }), "s1", "en");
-  expect(tabNames()).toEqual(["Environment", "Terminal", "Browser"]);
+  expect(tabNames()).toEqual(["Environment", "Terminal", "Canvas", "Browser"]);
   expect(panelHeadings()).toEqual([]);
   fireEvent.pointerEnter(screen.getByRole("tab", { name: "Browser" }));
   expect(screen.getByRole("tooltip").textContent).toBe("Browser");
@@ -189,7 +189,7 @@ test("en: the names and the tooltip in English, no heading", async () => {
 
 test("keyboard: only the open tab is in the Tab order, the arrows (Home, End) move the focus, Enter opens", async () => {
   await mount(new FakeDaemon({ sessions: [session()] }));
-  const [env, terminal, browser] = within(tablist()).getAllByRole("tab");
+  const [env, terminal, , browser] = within(tablist()).getAllByRole("tab");
   expect([env, terminal, browser].map((x) => x!.tabIndex)).toEqual([0, -1, -1]);
   env!.focus();
   fireEvent.keyDown(env!, { key: "ArrowRight" });
@@ -265,7 +265,7 @@ test("POLISH-165: no tab of the panel shows a heading; each icon keeps its name 
   await mount(d);
   await answerChanges(d);
   const names = tabNames();
-  expect(names).toEqual(["Среда", "Изменения", "Терминал", "Просмотр", "Браузер"]);
+  expect(names).toEqual(["Среда", "Изменения", "Терминал", "Просмотр", "Холст", "Браузер"]);
   // Closed first: a click on the open tab («Среда») would close the panel (POLISH-168).
   act(() => usePanelStore.setState({ open: false }));
   for (const name of names) {

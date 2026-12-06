@@ -167,4 +167,15 @@ describe("Drawing section (DES-142)", () => {
     expect(chat).not.toContain("```html");
     expect(code).not.toContain("design_write");
   });
+
+  test("code, chip, scratch and chat prompts: a small change goes through the point edits (CNV-170)", () => {
+    const build = systemPromptBuilder();
+    for (const ctx of [{ cwd: "/w" }, { cwd: "/w", isChip: true }, { cwd: "/s", scratch: true }, { cwd: "", chat: true }]) {
+      const p = build(ctx);
+      expect(p).toContain("- A small change to a drawing (text, color, attribute, one block): `design_edit`, `design_insert` or `design_remove`");
+      expect(p).toContain("a CSS selector of exactly one element");
+    }
+    expect(build({ cwd: "", chat: true })).toContain("not a new `design_write`");
+    expect(build({ cwd: "/w" })).toContain("not a rewrite of the whole file");
+  });
 });

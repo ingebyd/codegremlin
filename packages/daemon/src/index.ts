@@ -12,6 +12,7 @@ import { sessionModelHooks } from "./session-models.ts";
 import { answeringPorts, discoverServers } from "./discovery.ts";
 import { parseAllowedOrigins, startServer } from "./server.ts";
 import { systemPromptBuilder } from "./prompts/index.ts";
+import { ToolGroupsSettingsStore } from "./tool-groups-settings.ts";
 import { SessionManager, type SessionRecord } from "./sessions.ts";
 import { PermissionRules } from "./permissions/store.ts";
 import { describeMigration, legacyHome, migrateHome } from "./migrate-home.ts";
@@ -22,7 +23,7 @@ import { ChatIndex } from "./memory/chat-index.ts";
 import { canEmbed, settingsEmbedder } from "./memory/embeddings.ts";
 import { MemorySettingsStore } from "./memory/settings.ts";
 import { WebSettingsStore } from "./web/settings.ts";
-import { McpManager } from "./mcp/manager.ts";
+import { McpManager, folderOf } from "./mcp/manager.ts";
 import { McpRegistry } from "./mcp/registry.ts";
 import { sessionMcpRevision, sessionMcpTools } from "./mcp/tools.ts";
 
@@ -78,7 +79,7 @@ const permissions = await PermissionRules.load(configPath());
 for (const w of permissions.warnings) console.warn(w);
 
 // MCP servers (MCP-047): `mcpServers` and `mcpApprovals` in `config.json`, secret values in `secrets.json`.
-const { registry: mcpRegistry, warnings: mcpWarnings } = await McpRegistry.load({ path: configPath(), keys });
+const { registry: mcpRegistry, warnings: mcpWarnings } = await McpRegistry.load({ path: configPath(), keys, projectOf: async (p) => (await folderOf(p)).project });
 for (const w of mcpWarnings) console.warn(w);
 // Idle stdio servers stop after 10 minutes unless a session works in their folder (`manager` below).
 let folderBusy: (root: string | null) => boolean = () => false;
@@ -102,6 +103,10 @@ const chatIndex = new ChatIndex(undefined, { embedder: settingsEmbedder(() => me
 const { store: webSettings, warnings: webWarnings } = await WebSettingsStore.load(configPath());
 for (const w of webWarnings) console.warn(w);
 
+// Tool groups on demand (TOOL-173): `toolGroups` in `config.json`, «Группы с начала сессии».
+const { store: toolGroupsSettings, warnings: toolGroupsWarnings } = await ToolGroupsSettingsStore.load(configPath());
+for (const w of toolGroupsWarnings) console.warn(w);
+
 const sessionsDir = defaultSessionsDir();
 const manager = new SessionManager({
   // The files each turn of a session in git changed (CHAT-101).
@@ -110,6 +115,8 @@ const manager = new SessionManager({
   chapterCheck: true,
   // The window's built-in browser (BRW-157): the `browser_*` tools in every session.
   browserTools: true,
+  // The canvas (CNV-171): the `canvas_*` tools in every session, as the `canvas` group.
+  canvasTools: true,
   connections: registry.all(),
   // At create and restore: the model as far as it can be known; every run builds it again (`prepareRun`).
   modelFactory: hooks.modelFactory,
@@ -121,6 +128,8 @@ const manager = new SessionManager({
   memory: new MemoryStore(),
   chatIndex,
   web: { settings: () => webSettings.settings() },
+  // A session starts with its core tools; groups (browser, web, drawing, ...) come on demand (TOOL-173).
+  toolGroups: { startGroups: () => toolGroupsSettings.settings().startGroups },
   permissions: permissions.rules,
   // MCP tools reach the model before each turn (MCP-048); a removed worktree's servers stop.
   mcpTools: sessionMcpTools(mcp, () => mcpRegistry.settings()),
@@ -153,6 +162,7 @@ const server = startServer({
   openRouter,
   memorySettings,
   webSettings,
+  toolGroupsSettings,
 });
 
 // Clients find the port and the token here. Never printed: the file is owner-only.

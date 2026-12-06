@@ -1,0 +1,59 @@
+/*
+ * The picture viewer (POLISH-180), after Claude Code: the window dimmed, the picture centered and fitted to it with a
+ * margin, a round «×» over its top right corner. The backdrop is dark in both themes, so the colors over it are fixed.
+ * Not in design.pen.
+ */
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 48px;
+  background: rgb(0 0 0 / 0.72);
+  /* Over the title bar too, a click closes it instead of dragging the window. */
+  -webkit-app-region: no-drag;
+}
+.frame {
+  position: relative;
+  display: flex;
+  max-width: 100%;
+  max-height: 100%;
+}
+.image {
+  display: block;
+  max-width: calc(100vw - 96px);
+  max-height: calc(100vh - 96px);
+  object-fit: contain;
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.5);
+}
+.note {
+  padding: 12px 16px;
+  font-size: 12.5px;
+  color: #ededed;
+}
+.close {
+  position: absolute;
+  top: -14px;
+  right: -14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgb(255 255 255 / 0.22);
+  border-radius: 50%;
+  background: rgb(36 36 40 / 0.92);
+  color: #ededed;
+  cursor: pointer;
+}
+.close:hover {
+  background: rgb(60 60 66 / 0.96);
+}
+.close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

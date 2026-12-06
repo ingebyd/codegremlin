@@ -38,6 +38,25 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A row with a second line (ROLE-187): the label over a description, padding 5 8. */
+.twoLine {
+  height: auto;
+  min-height: 28px;
+  padding: 5px 8px;
+}
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.description {
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.35;
+  white-space: normal;
+}
 .key {
   color: var(--text-3);
   font-family: var(--mono);

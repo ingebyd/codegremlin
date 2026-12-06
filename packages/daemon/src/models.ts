@@ -48,60 +48,97 @@ function argValue(args: unknown[], long: string, short: string): unknown {
 /**
  * Context a request gets from a llama-server command line (llama.app and router mode list it in
  * `status.args`): `--ctx-size` / `-c`, split over the slots of `--parallel` / `-np` unless the KV cache is
- * shared (`--kv-unified` / `-kvu`), as llama.cpp does.
+ * shared (`--kv-unified` / `-kvu`; llama.cpp also shares it when the slot count is left to it), as llama.cpp
+ * does. `--kv-unified-per-slot N` limits each slot to N (with no `--ctx-size` the pool is sized to the slots
+ * times N). No size or `-c 0` means the trained size, but only with `--fit off` (or another off value): by default llama.cpp may lower
+ * it to fit memory, so the size is not known then. Every slot is capped at the trained size (`n_ctx_slot`).
  */
-function contextFromArgs(args: unknown): number | undefined {
-  if (!Array.isArray(args)) return undefined;
-  const total = positiveInt(argValue(args, "--ctx-size", "-c"));
-  if (total === undefined) return undefined;
-  const slots = positiveInt(argValue(args, "--parallel", "-np")) ?? 1;
-  const unified = args.some((a) => a === "--kv-unified" || a === "-kvu");
-  return unified || slots <= 1 ? total : Math.max(1, Math.floor(total / slots));
+/** What llama.cpp takes as off (`common_arg_utils::is_falsey`). */
+const FALSEY = new Set(["off", "disabled", "false", "0"]);
+
+function contextFromArgs(args: unknown[], trained: number | undefined): number | undefined {
+  const perSlot = positiveInt(argValue(args, "--kv-unified-per-slot", "--kv-unified-per-slot"));
+  const fit = argValue(args, "--fit", "-fit");
+  const fitOff = typeof fit === "string" && FALSEY.has(fit);
+  const explicit = positiveInt(argValue(args, "--ctx-size", "-c"));
+  // No size but a per-slot one: llama-server sizes the pool to the slots times it, so each slot gets it.
+  const total = explicit ?? (perSlot === undefined && fitOff ? trained : undefined);
+  let each: number | undefined = perSlot;
+  if (total !== undefined) {
+    const slots = positiveInt(argValue(args, "--parallel", "-np")) ?? 1;
+    const unified = args.some((a) => a === "--kv-unified" || a === "-kvu");
+    const split = unified || slots <= 1 ? total : Math.max(1, Math.floor(total / slots));
+    each = perSlot === undefined ? split : Math.min(split, perSlot);
+  }
+  return each === undefined || trained === undefined ? each : Math.min(each, trained);
 }
 
 const record = (v: unknown): Record<string, unknown> | undefined =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 
+/** A model's window and whether the server said it (`false`: a guess). */
+export interface ContextWindow {
+  contextWindow: number;
+  contextKnown: boolean;
+}
+
+/** The guess for a window the server does not say: 32768, or the model's own size when that is smaller. */
+export function guessedWindow(own: number | undefined): ContextWindow {
+  return { contextWindow: Math.min(DEFAULT_CONTEXT_WINDOW, own ?? DEFAULT_CONTEXT_WINDOW), contextKnown: false };
+}
+
 /**
- * Context size a server reports for a model in its `/models` entry, from every field the known servers
- * use: first the size requests get now (`n_ctx`, `--ctx-size` per slot in llama.app's `status.args`), then the
- * advertised one (`context_length` of llama.app, OpenRouter and others, `context_window`, vLLM
- * `max_model_len`, LM Studio `max_context_length`, `max_input_tokens`, OpenRouter
- * `top_provider.context_length`), last the trained one (llama-server `meta.n_ctx_train`). Undefined: none.
+ * The window of a model from its `/models` entry, from every field the known servers use: first the size
+ * requests get now (`n_ctx`; llama.app's `status.args`, see `contextFromArgs`), then the advertised one
+ * (`context_length` of OpenRouter and others, `context_window`, vLLM `max_model_len`, LM Studio
+ * `max_context_length`, `max_input_tokens`, OpenRouter `top_provider.context_length`), last the trained one
+ * (llama-server `meta.n_ctx_train`). A llama.app model (a `status` with `args`, or owned by `llamacpp`) whose size requests get is not
+ * known has a guess (`guessedWindow` of its own size), never its native size (CONN-178); so does one with no size
+ * at all.
  */
-export function contextOf(entry: unknown): number | undefined {
+export function windowOf(entry: unknown): ContextWindow {
   const m = record(entry);
-  if (!m) return undefined;
+  if (!m) return guessedWindow(undefined);
   const meta = record(m.meta);
   const status = record(m.status);
-  const candidates = [
-    () => m.n_ctx,
-    () => meta?.n_ctx,
-    () => contextFromArgs(status?.args),
-    () => m.context_length,
-    () => m.context_window,
-    () => m.max_model_len,
-    () => m.context_size,
-    () => m.max_context_length,
-    () => m.max_context_window,
-    () => m.max_input_tokens,
-    () => record(m.top_provider)?.context_length,
-    () => meta?.n_ctx_train,
-    () => m.n_ctx_train,
-  ];
-  for (const get of candidates) {
-    const n = positiveInt(get());
-    if (n !== undefined) return n;
+  const now = positiveInt(m.n_ctx) ?? positiveInt(meta?.n_ctx);
+  if (now !== undefined) return { contextWindow: now, contextKnown: true };
+  // llama.app and llama.cpp's router: a `status` with the command line, or with the state of a llama.cpp model.
+  if (status && (Array.isArray(status.args) || m.owned_by === "llamacpp")) {
+    const trained = positiveInt(m.context_length) ?? positiveInt(meta?.n_ctx_train) ?? positiveInt(m.n_ctx_train);
+    const slot = Array.isArray(status.args) ? contextFromArgs(status.args, trained) : undefined;
+    return slot === undefined ? guessedWindow(trained) : { contextWindow: slot, contextKnown: true };
   }
-  return undefined;
+  const candidates = [
+    m.context_length,
+    m.context_window,
+    m.max_model_len,
+    m.context_size,
+    m.max_context_length,
+    m.max_context_window,
+    m.max_input_tokens,
+    record(m.top_provider)?.context_length,
+    meta?.n_ctx_train,
+    m.n_ctx_train,
+  ];
+  for (const v of candidates) {
+    const n = positiveInt(v);
+    if (n !== undefined) return { contextWindow: n, contextKnown: true };
+  }
+  return guessedWindow(undefined);
+}
+
+/** The window a server reports for a model (`windowOf`); undefined when it is a guess. */
+export function contextOf(entry: unknown): number | undefined {
+  const w = windowOf(entry);
+  return w.contextKnown ? w.contextWindow : undefined;
 }
 
 /** One entry of an OpenAI-style `GET /models` (`data[]`), or null when it has no id. */
 export function openAIModelInfo(entry: unknown): ModelInfo | null {
   const m = record(entry);
   if (!m || typeof m.id !== "string") return null;
-  const ctx = contextOf(m);
-  const info: ModelInfo = { id: m.id, contextWindow: ctx ?? DEFAULT_CONTEXT_WINDOW, contextKnown: ctx !== undefined };
+  const info: ModelInfo = { id: m.id, ...windowOf(m) };
   const state = record(m.status)?.value;
   if (state === "loaded") info.loaded = true;
   else if (state === "unloaded") info.loaded = false;
@@ -129,7 +166,7 @@ export function bearer(apiKey: string | undefined): Record<string, string> {
  * loads a model. `loaded` is set only when the server reports a known state (llama.app `status.value`:
  * `loaded`; `unloaded` or `loading`, the latter also sets `loading`). Context sizes: `contextOf`.
  */
-export async function probeModels(baseUrl: string = LLM_URL, timeoutMs = 3000, apiKey?: string): Promise<ModelsProbe> {
+export async function probeModels(baseUrl: string = LLM_URL, timeoutMs = 3000, apiKey?: string, raw?: unknown[]): Promise<ModelsProbe> {
   const offline: ModelsProbe = { online: false, models: [] };
   try {
     // With a key, a redirect is not followed: it could take the key to another server.
@@ -143,6 +180,8 @@ export async function probeModels(baseUrl: string = LLM_URL, timeoutMs = 3000, a
     const body = (await res.json().catch(() => null)) as { data?: unknown } | null;
     if (!body || !Array.isArray(body.data)) return answered;
     const models: ModelInfo[] = [];
+    // The entries as the server sent them, for a caller that reads fields of its own (oMLX `model_type`).
+    raw?.push(...body.data);
     for (const m of body.data) {
       const info = openAIModelInfo(m);
       if (info) models.push(info);

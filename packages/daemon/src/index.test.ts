@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonInfo } from "./daemon-info.ts";
 import { PROTOCOL_VERSION, type ServerMessage } from "./protocol.ts";
+import { roleInfos } from "./roles.ts";
 
 const homes: string[] = [];
 const procs: Bun.Subprocess[] = [];
@@ -101,6 +102,9 @@ const INIT = {
   memorySettings: { embeddings: null },
   modelLoads: [],
   webSettings: { enabled: true, searxngUrl: null },
+  // No `toolGroups` in config.json: no groups from the start (TOOL-173).
+  toolGroupsSettings: { startGroups: [] },
+      roles: roleInfos(),
 };
 
 test("the daemon writes an owner-only daemon.json, checks the token and removes the file on stop", async () => {

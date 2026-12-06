@@ -7,11 +7,16 @@
 //       "web": { "type": "http", "url": "https://...", "headers": { "X": "y" }, "secretHeaders": { "Authorization": "<ref>" } }
 //     },
 //     "mcpApprovals": { "/path/to/repo": { "fs": ["<configHash>", ...] } }   // approved versions of the entry
+//
+// A global entry may carry `"projects": ["/path/to/repo", ...]` (MCP-181): it is then available only to the
+// sessions of those projects (a project: a repository's main folder, its worktrees included; a folder outside git:
+// that folder). No field: global, available everywhere (as every entry before MCP-181). Never an empty list.
 //   .mcp.json:
 //     { "mcpServers": { "fs": { "command": "...", "args": [...], "env": {...} }, "web": { "type": "http", "url": "...", "headers": {...} } } }
 //
 // `<ref>` names a value in `secrets.json` (the key store); secret values never go into `config.json`.
 import { createHash } from "node:crypto";
+import { isAbsolute } from "node:path";
 import { DaemonError } from "../errors.ts";
 import type { McpServerInput, McpToolSettings, McpTransport } from "../protocol.ts";
 
@@ -47,6 +52,41 @@ export interface McpServerConfig {
    * connector commands manage it; `mcp.update` refuses it.
    */
   connector?: string;
+  /**
+   * Global only (MCP-181): the projects (repository main folders, absolute paths) whose sessions get the server.
+   * Absent: every session (global). Not part of what runs: a change of it restarts nothing (`entryKey`).
+   */
+  projects?: string[];
+}
+
+/** Most projects one entry may name. */
+export const MAX_PROJECTS = 200;
+
+/**
+ * `projects` of an entry (MCP-181): a non-empty list of absolute paths, each without a trailing slash, no
+ * duplicates (order kept). Throws `mcp_server_invalid` (`projects`).
+ */
+export function checkProjects(v: unknown): string[] {
+  if (!Array.isArray(v) || v.length === 0 || v.length > MAX_PROJECTS) throw invalid("projects");
+  const out: string[] = [];
+  for (const p of v) {
+    // eslint-disable-next-line no-control-regex
+    if (typeof p !== "string" || !isAbsolute(p) || p.length > 4096 || /[\x00-\x1f]/.test(p)) throw invalid("projects");
+    const path = p.replace(/\/+$/, "") || "/";
+    if (!out.includes(path)) out.push(path);
+  }
+  return out;
+}
+
+/** Whether a session of `project` gets the entry: a global one always, a limited one only in its projects. */
+export function availableIn(c: McpServerConfig, project: string | null): boolean {
+  return c.projects === undefined || (project !== null && c.projects.includes(project));
+}
+
+/** What the entry runs: the entry without `projects` (who may use it changes nothing in a running server). */
+export function entryKey(c: McpServerConfig): string {
+  const { projects: _projects, ...rest } = c;
+  return JSON.stringify(rest);
 }
 
 /** A connector id of the catalog (`connector` of an entry). */
@@ -152,6 +192,7 @@ export function parseGlobalEntry(raw: unknown): McpServerConfig {
     if (!isConnectorId(r.connector)) throw invalid("connector");
     out.connector = r.connector;
   }
+  if (r.projects !== undefined) out.projects = checkProjects(r.projects);
   checkOverlap(out);
   return out;
 }
@@ -186,6 +227,7 @@ export function serializeEntry(c: McpServerConfig): Record<string, unknown> {
   if (c.secretHeaders && Object.keys(c.secretHeaders).length) out.secretHeaders = c.secretHeaders;
   if (c.timeoutMs !== undefined) out.timeoutMs = c.timeoutMs;
   if (c.connector !== undefined) out.connector = c.connector;
+  if (c.projects !== undefined) out.projects = c.projects;
   return out;
 }
 
@@ -263,6 +305,12 @@ export function applyInput(base: McpServerConfig | undefined, input: McpServerIn
   if (input.timeoutMs !== undefined) {
     if (input.timeoutMs === null) delete entry.timeoutMs;
     else entry.timeoutMs = checkTimeout(input.timeoutMs);
+  }
+  // Who may use it is not the transport's: kept across a change of transport.
+  if (base?.projects !== undefined) entry.projects = [...base.projects];
+  if (input.projects !== undefined) {
+    if (input.projects === null) delete entry.projects;
+    else entry.projects = checkProjects(input.projects);
   }
   // The names the entry will have as secrets once the changes are in (for the overlap check).
   const after: McpServerConfig = { ...entry };

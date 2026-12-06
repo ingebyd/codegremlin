@@ -81,10 +81,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-/* The ↵ of «Разрешить» keeps its place while ↵ waits (the row's width does not change). */
-.hintOff {
-  visibility: hidden;
-}
 /* Texts of a write / edit: name in text-3, text in mono, scrolls when long. */
 .detailsBoxed {
   display: flex;

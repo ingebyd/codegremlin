@@ -1,11 +1,11 @@
 // Window state the app remembers between launches (GUI-012): the last open session, the order of
 // projects in the sidebar and the collapsed ones (POLISH-081), the sidebar mode (POLISH-113), the UI language (POLISH-075), the theme (POLISH-116), automatic update checks (REL-129). Kept in Electron's userData, not in the daemon (docs/prd/gui.md, Decisions).
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isLanguageChoice } from "../shared/language";
 import { isThemeChoice } from "../shared/theme";
 import { webUrl } from "../shared/webUrl";
-import type { BrowserPrefs, DefaultsPrefs, DraftPrefs, ModelRefPrefs, RightPanelPrefs, UiPrefs } from "../shared/api";
+import type { BrowserPrefs, DefaultsPrefs, DraftImagePrefs, DraftPrefs, ModelRefPrefs, RightPanelPrefs, UiPrefs } from "../shared/api";
 
 const MAX_PROJECTS = 1000;
 const MAX_KEYS = 50;
@@ -113,12 +113,60 @@ function sanitizeDrafts(raw: unknown): DraftPrefs | undefined {
     for (const [k, v] of Object.entries(r.sessions as Record<string, unknown>)) if (k && typeof v === "string" && v) sessions[k] = v;
     out.sessions = sessions;
   }
+  const images = sanitizeDraftImageSets(r.images);
+  if (images) out.images = images;
   return out;
 }
 
+/** Pictures one draft keeps (POLISH-176): as many as a message takes. */
+const MAX_DRAFT_IMAGES = 4;
+/** Base64 length of one draft picture: as a message takes it (the daemon's `MAX_PROMPT_IMAGE_BASE64`). */
+const MAX_DRAFT_IMAGE_BASE64 = 3 * 1024 * 1024;
+const DRAFT_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+/** The pictures of the drafts (POLISH-176): well-formed ones only, at most `MAX_DRAFT_IMAGES` a draft. */
+function sanitizeDraftImageSets(raw: unknown): DraftPrefs["images"] | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: NonNullable<DraftPrefs["images"]> = {};
+  const newSession = sanitizeDraftImages(r.newSession);
+  if (newSession) out.newSession = newSession;
+  if (r.sessions && typeof r.sessions === "object" && !Array.isArray(r.sessions)) {
+    const sessions: Record<string, DraftImagePrefs[]> = {};
+    for (const [k, v] of Object.entries(r.sessions as Record<string, unknown>)) {
+      const list = k ? sanitizeDraftImages(v) : undefined;
+      if (list) sessions[k] = list;
+    }
+    if (Object.keys(sessions).length > 0) out.sessions = sessions;
+  }
+  return out.newSession || out.sessions ? out : undefined;
+}
+
+function sanitizeDraftImages(raw: unknown): DraftImagePrefs[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: DraftImagePrefs[] = [];
+  for (const v of raw) {
+    const x = v as Partial<DraftImagePrefs> | null;
+    if (!x || typeof x !== "object" || typeof x.name !== "string" || typeof x.mimeType !== "string" || typeof x.data !== "string") continue;
+    if (!DRAFT_IMAGE_TYPES.has(x.mimeType) || !x.data || x.data.length % 4 !== 0 || x.data.length > MAX_DRAFT_IMAGE_BASE64 || !/^[A-Za-z0-9+/]*={0,2}$/.test(x.data)) continue;
+    out.push({ name: x.name.slice(0, 200), mimeType: x.mimeType, data: x.data });
+    if (out.length >= MAX_DRAFT_IMAGES) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+/**
+ * The remembered window state (`ui-state.json`). The drafts' pictures (POLISH-176) live in a file of their own beside it
+ * (`ui-state-draft-images.json`): written only when they change (`draftImages` of a save), not with every keystroke.
+ */
 export class PrefsFile {
   private prefs: UiPrefs | undefined;
-  constructor(private readonly path: string) {}
+  private readonly imagesPath: string;
+  /** The pictures came from an older `ui-state.json`: they move to their own file at the next save. */
+  private imagesToMove = false;
+  constructor(private readonly path: string) {
+    this.imagesPath = path.replace(/\.json$/, "") + "-draft-images.json";
+  }
 
   static in(dir: string): PrefsFile {
     return new PrefsFile(join(dir, PREFS_FILE));
@@ -126,24 +174,55 @@ export class PrefsFile {
 
   load(): UiPrefs {
     if (!this.prefs) {
+      let prefs: UiPrefs;
       try {
-        this.prefs = sanitizePrefs(JSON.parse(readFileSync(this.path, "utf8")));
+        prefs = sanitizePrefs(JSON.parse(readFileSync(this.path, "utf8")));
       } catch {
-        this.prefs = {};
+        prefs = {};
       }
+      let images: DraftPrefs["images"];
+      try {
+        images = sanitizeDraftImageSets(JSON.parse(readFileSync(this.imagesPath, "utf8")));
+      } catch {
+        // No file of their own yet: those an older state kept, moved at the next save.
+        images = prefs.drafts?.images;
+        this.imagesToMove = images !== undefined;
+      }
+      this.prefs = withDraftImages(prefs, images);
     }
     return this.prefs;
   }
 
-  /** Merges `patch` (already sanitized fields win) and writes the file atomically. */
+  /** Merges `patch` (already sanitized fields win) and writes the file atomically; the pictures only when they changed. */
   save(patch: unknown): void {
     const p = patch && typeof patch === "object" ? (patch as Record<string, unknown>) : {};
-    const next: Record<string, unknown> = { ...this.load() };
+    const before = this.load();
+    const next: Record<string, unknown> = { ...before };
     for (const key of ["lastSessionId", "projectOrder", "collapsedProjects", "rightPanel", "drafts", "defaults", "language", "sidebarMode", "theme", "autoUpdate", "browser"] as const) if (key in p) next[key] = p[key];
-    this.prefs = sanitizePrefs(next);
+    const imagesChanged = "draftImages" in p;
+    const images = imagesChanged ? sanitizeDraftImageSets(p.draftImages) : before.drafts?.images;
+    const sanitized = sanitizePrefs(next);
+    this.prefs = withDraftImages(sanitized, images);
     mkdirSync(dirname(this.path), { recursive: true });
-    const tmp = `${this.path}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.prefs));
-    renameSync(tmp, this.path);
+    writeAtomic(this.path, JSON.stringify(withDraftImages(sanitized, undefined)));
+    if (imagesChanged || this.imagesToMove) {
+      this.imagesToMove = false;
+      if (images) writeAtomic(this.imagesPath, JSON.stringify(images));
+      else rmSync(this.imagesPath, { force: true });
+    }
   }
+}
+
+function writeAtomic(path: string, text: string): void {
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, path);
+}
+
+/** `prefs` with `images` as its drafts' pictures (none: without). */
+function withDraftImages(prefs: UiPrefs, images: DraftPrefs["images"]): UiPrefs {
+  const { images: _old, ...drafts } = prefs.drafts ?? {};
+  if (images) return { ...prefs, drafts: { ...drafts, images } };
+  if (!prefs.drafts) return prefs;
+  return { ...prefs, drafts };
 }

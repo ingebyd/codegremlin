@@ -46,6 +46,7 @@ export const permissionsRu = {
       web_tainted: "в контексте веб-данные",
       browser_input: "ввод на странице",
       web_unresolved: "адрес не проверен",
+      role_limit: "ограничение роли",
     },
     /** What happens if it is allowed, under the command of the dangerous card. */
     consequence: {
@@ -113,6 +114,7 @@ export const permissionsEn = {
       web_tainted: "web data in the context",
       browser_input: "input on a page",
       web_unresolved: "address not checked",
+      role_limit: "role limit",
     },
     consequence: {
       denylist: "A command from the dangerous list: its effect may not be undoable",

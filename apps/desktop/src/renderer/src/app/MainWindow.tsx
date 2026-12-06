@@ -13,6 +13,7 @@ import { usePanelStore } from "@/features/right-panel/panelStore";
 import { NewSessionChat } from "@/features/composer/NewSessionChat";
 import { SessionNotifications } from "@/features/notifications/SessionNotifications";
 import { DesignShowListener } from "@/features/html-preview/DesignShow";
+import { CanvasShowListener } from "@/features/canvas/CanvasShow";
 import { AgentBrowserHost } from "@/features/browser/AgentBrowserHost";
 import { QueueDispatcher } from "@/features/composer/QueueDispatcher";
 import { SessionComposer } from "@/features/composer/SessionComposer";
@@ -105,6 +106,7 @@ export function ConnectedMainWindow() {
       <QueueDispatcher />
       <SessionNotifications />
       <DesignShowListener />
+      <CanvasShowListener />
       <AgentBrowserHost />
       {/*
         Settings (DESIGN-SPEC 11.2): the menu takes the tree's place, one card, no right panel; the

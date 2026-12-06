@@ -10,11 +10,11 @@ import { ModelDot, type ModelDotState } from "./ModelDot";
 
 const cx = (...c: (string | false | undefined)[]) => c.filter(Boolean).join(" ");
 
-/** «+» (attachments, M4). */
+/** «+»: attach a picture (M4, shown since POLISH-176). */
 export function AttachButton({ onClick, disabled }: { onClick?(): void; disabled?: boolean }) {
   const { t } = useTranslation();
   return (
-    <button type="button" className={cx(s.btn, s.attach)} aria-label={t("composer.attach")} title={t("composer.attach")} disabled={disabled} onClick={onClick}>
+    <button type="button" className={cx(s.btn, s.attach)} aria-label={t("images.attach")} title={t("images.attach")} disabled={disabled} onClick={onClick}>
       <Icon icon={Plus} size={16} />
     </button>
   );

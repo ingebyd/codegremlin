@@ -7,6 +7,7 @@ import { ChipsTable } from "@/features/chips/ChipsTable";
 import { CompactionFailed, CompactionRunning, CompactionStrip } from "@/features/compaction/CompactionStrip";
 import { BriefCard, ChipStopped, ParentNote, Resumed, TaskNote, TaskQuestion, TaskReport } from "@/features/chips/TranscriptParts";
 import { ModelChangeStrip } from "@/features/model-change/ModelChangeStrip";
+import { RoleChangeStrip } from "@/features/roles/SessionRole";
 import { PermissionItem } from "@/features/permissions/PermissionCard";
 import { QuestionItem } from "@/features/questions/QuestionCard";
 import { PlanCard } from "@/features/plan/PlanCard";
@@ -20,6 +21,9 @@ import { HtmlFileCard } from "@/features/html-preview/HtmlFileCard";
 import { CommentsMessage } from "@/features/html-preview/comments/CommentsMessage";
 import { parseCommentsMessage } from "@/features/html-preview/comments/model";
 import { ModelLoadRow } from "./ModelLoadRow";
+import { ToolProgressRow } from "./ToolProgressRow";
+import { UserImages } from "./UserImages";
+import type { UserImage } from "@code-gremlin/client";
 import type { TranscriptItem } from "./model";
 import type { ShownItem, StepGroupItem } from "./steps";
 import { StepGroup } from "./StepGroup";
@@ -234,7 +238,7 @@ const Steps = memo(
 const Item = memo(function Item({ item, startedAt, endedAt }: { item: TranscriptItem; startedAt?: number; endedAt?: number }): ReactNode {
   switch (item.kind) {
     case "user":
-      return <UserMessage text={item.text} />;
+      return <UserMessage text={item.text} images={item.images} />;
     case "thinking":
       return <Thinking text={item.text} live={item.live} />;
     case "text":
@@ -311,6 +315,8 @@ const Item = memo(function Item({ item, startedAt, endedAt }: { item: Transcript
       return <CompactionStrip info={item.info} />;
     case "modelChange":
       return <ModelChangeStrip from={item.from} to={item.to} />;
+    case "roleChange":
+      return <RoleChangeStrip from={item.from} to={item.to} reason={item.reason} />;
     case "compacting":
       return <CompactionRunning method={item.method} startedAt={item.startedAt} queued={item.queued} />;
     case "compactionFailed":
@@ -321,6 +327,8 @@ const Item = memo(function Item({ item, startedAt, endedAt }: { item: Transcript
       return <Waiting item={item.item} />;
     case "modelLoad":
       return <ModelLoadRow item={item} />;
+    case "toolProgress":
+      return <ToolProgressRow item={item} />;
   }
 });
 
@@ -340,13 +348,19 @@ function Waiting({ item }: { item: Extract<TranscriptItem, { kind: "waiting" }>[
  * opens with a markdown quote (a reply to selected text, POLISH-079) shows the quote as a quote; comments sent from
  * the HTML preview (DES-146) show as a numbered list.
  */
-export function UserMessage({ text }: { text: string }) {
+export function UserMessage({ text, images }: { text: string; images?: readonly UserImage[] }) {
   // Comments on the HTML preview (DES-146): the comments numbered, the anchors muted.
   // Since DES-149 the typed text before them shows as any message's text (a quote stays a quote).
   const comments = parseCommentsMessage(text);
+  const bubble = text ? (
+    <div className={s.bubble}>{comments ? <CommentsMessage parsed={comments} typed={comments.text ? <UserText text={comments.text} /> : null} /> : <UserText text={text} />}</div>
+  ) : null;
+  // The user's pictures (POLISH-176) over the text, on the right too.
+  if (!images?.length) return <div className={s.user}>{bubble}</div>;
   return (
-    <div className={s.user}>
-      <div className={s.bubble}>{comments ? <CommentsMessage parsed={comments} typed={comments.text ? <UserText text={comments.text} /> : null} /> : <UserText text={text} />}</div>
+    <div className={`${s.user} ${s.userWithImages}`}>
+      <UserImages images={images} />
+      {bubble}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 // Add or change a global MCP server (MCP-051; not drawn in design.pen, built from screen 5's rows and the
 // connection form): name, type; stdio: command, arguments, environment variables; HTTP: address, headers,
-// token. A value marked «секрет» goes to the daemon's secrets.json and never comes back: a stored one is
+// token; who gets it (MCP-181: «Глобальный» or chosen projects). A value marked «секрет» goes to the daemon's secrets.json and never comes back: a stored one is
 // only «задан» with «Заменить» and «Убрать».
 import { useId, useState, type ReactNode } from "react";
 import { Check } from "lucide-react";
@@ -9,6 +9,7 @@ import type { ClientError, McpServerInfo, McpServerInput, McpTransport } from "@
 import { Button, Icon, type MenuEntry } from "@/ui";
 import { Dropdown } from "../Dropdown";
 import { SettingsInput, SettingsLink, SettingsRow, TextValue } from "../SettingsRows";
+import { AccessControl } from "./Access";
 import { mcpErrorText } from "./errors";
 import s from "./Mcp.module.css";
 
@@ -40,6 +41,12 @@ export interface McpServerFormProps {
   onCancel(): void;
   /** «Удалить сервер» (change only). */
   onRemove?(): void;
+  /** Projects to offer for «Доступ» (MCP-181): the folders sessions were made in. */
+  projectChoices?: readonly string[];
+  /** «Выбрать папку…» of «Доступ»: the folder picked, null when cancelled. */
+  onPickFolder?(): Promise<string | null>;
+  /** The daemon limits servers to projects (protocol 44): «Доступ» shown. Default true. */
+  access?: boolean;
 }
 
 let nextId = 1;
@@ -58,6 +65,8 @@ const sameMap = (a: Record<string, string>, b: Record<string, string> | undefine
   return ka.length === Object.keys(bb).length && ka.every((k) => bb[k] === a[k]);
 };
 const sameList = (a: readonly string[], b: readonly string[] | undefined) => a.length === (b?.length ?? 0) && a.every((x, i) => b![i] === x);
+/** The same access (MCP-181): both global, or the same projects in any order. */
+const sameAccess = (a: readonly string[] | null, b: readonly string[] | undefined) => (a === null || b === undefined ? a === null && b === undefined : a.length === b.length && a.every((x) => b.includes(x)));
 
 /** Plain values of the named rows. */
 function plainMap(rows: readonly Pair[]): Record<string, string> {
@@ -86,7 +95,7 @@ function secretChanges(rows: readonly Pair[], before: readonly string[], all: bo
   return out;
 }
 
-export function McpServerForm({ server, busy, error, onSubmit, onCancel, onRemove }: McpServerFormProps) {
+export function McpServerForm({ server, busy, error, onSubmit, onCancel, onRemove, projectChoices = [], onPickFolder = async () => null, access = true }: McpServerFormProps) {
   // Changes are against the server as the form opened (a change from elsewhere meanwhile is not reverted).
   const [sv] = useState(server);
   const { t } = useTranslation();
@@ -100,6 +109,7 @@ export function McpServerForm({ server, busy, error, onSubmit, onCancel, onRemov
   const [headers, setHeaders] = useState<Pair[]>(() => initialPairs(sv?.headers, sv?.secretHeaders, TOKEN_HEADER));
   const hadToken = !!sv?.secretHeaders?.includes(TOKEN_HEADER);
   const [token, setToken] = useState<TokenState>(hadToken ? { kind: "keep" } : { kind: "new", value: "" });
+  const [projects, setProjects] = useState<string[] | null>(sv?.projects ? [...sv.projects] : null);
   const [missing, setMissing] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
 
@@ -134,18 +144,24 @@ export function McpServerForm({ server, busy, error, onSubmit, onCancel, onRemov
       const sh = secretChanges(headers, before, all, tokenChange);
       if (Object.keys(sh).length) out.secretHeaders = sh;
     }
+    // Who gets it goes when it changed (a new server: only when limited). Also after a reconnect to a daemon without
+    // it (`access` false): the client refuses it then, rather than the server becoming global (codex round 2).
+    if (!sv ? projects !== null : !sameAccess(projects, sv.projects)) out.projects = projects;
     return out;
   };
 
   const submit = () => {
     if (busy) return;
     // Plain variables and headers go as a whole map: a change made elsewhere since the form opened would be undone.
-    if (sv && server && JSON.stringify([server.env, server.headers, server.secretEnv, server.secretHeaders]) !== JSON.stringify([sv.env, sv.headers, sv.secretEnv, sv.secretHeaders])) {
+    // So does the project list (MCP-181) when it goes: a project removed elsewhere would come back.
+    const accessGoes = access && !sameAccess(projects, sv?.projects);
+    const changedElsewhere = (x: McpServerInfo) => [x.env, x.headers, x.secretEnv, x.secretHeaders, ...(accessGoes ? [x.projects] : [])];
+    if (sv && server && JSON.stringify(changedElsewhere(server)) !== JSON.stringify(changedElsewhere(sv))) {
       setMissing(null);
       setConflict(true);
       return;
     }
-    const need = !sv && !name.trim() ? "name" : stdio && !command.trim() ? "command" : !stdio && !url.trim() ? "url" : null;
+    const need = !sv && !name.trim() ? "name" : stdio && !command.trim() ? "command" : !stdio && !url.trim() ? "url" : access && projects !== null && projects.length === 0 ? "projects" : null;
     setMissing(need);
     if (need) return;
     onSubmit(sv?.name ?? name.trim(), input());
@@ -225,11 +241,25 @@ export function McpServerForm({ server, busy, error, onSubmit, onCancel, onRemov
             </SettingsRow>
           </>
         )}
+        {access && (
+        <SettingsRow label={t("mcpAccess.row")} hint={t("mcpAccess.rowHint")}>
+          <AccessControl
+            projects={projects}
+            choices={projectChoices}
+            invalid={missing === "projects"}
+            onChange={(next) => {
+              setProjects(next);
+              if (missing === "projects") setMissing(null);
+            }}
+            onPickFolder={onPickFolder}
+          />
+        </SettingsRow>
+        )}
       </div>
       <p className={s.formNote}>{t("settingsMcp.form.secretHint")}</p>
       {missing && (
         <p className={s.error} role="alert">
-          {t("settingsMcp.form.required", { label: t(`settingsMcp.form.${missing as "name" | "command" | "url"}`) })}
+          {missing === "projects" ? t("mcpAccess.required") : t("settingsMcp.form.required", { label: t(`settingsMcp.form.${missing as "name" | "command" | "url"}`) })}
         </p>
       )}
       {conflict && (

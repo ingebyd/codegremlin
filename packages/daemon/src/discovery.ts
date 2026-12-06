@@ -4,10 +4,11 @@ import type { ConnectionConfig } from "./connections.ts";
 import { urlOf } from "./connections.ts";
 import { portOf } from "./models.ts";
 import { isInstalled, lmStudioList, offHint, type ServerApp } from "./model-scan.ts";
+import { detectOmlx } from "./omlx.ts";
 import type { ConnectionType, DiscoveredServer, ServerHint, ServerKind } from "./protocol.ts";
 
-/** SPEC 4.2: llama.app, LM Studio, Ollama, llama-server. */
-export const DISCOVERY_PORTS: readonly number[] = [9931, 1234, 11434, 8080];
+/** SPEC 4.2: llama.app, LM Studio, Ollama, llama-server; oMLX (CONN-169). */
+export const DISCOVERY_PORTS: readonly number[] = [9931, 1234, 11434, 8080, 8000];
 
 /** The app whose server listens on a port by default. */
 const APP_PORTS: Record<number, ServerApp> = { 9931: "llama.app", 1234: "lmstudio" };
@@ -57,9 +58,12 @@ async function json(res: Response): Promise<Record<string, unknown> | undefined>
  * Which model server answers at `http://<host>:<port>`, by asking in turn:
  * 1. LM Studio's native `GET /api/v1/models` (a `models` list; a 401/403 there on its own port 1234: LM
  *    Studio with a token);
- * 2. Ollama's `GET /api/version` (`{ version }`);
- * 3. `GET /v1/models` (a `data` list): llama.app on its port, llama-server when the models say
- *    `owned_by: llamacpp` or carry `meta`, else an OpenAI-compatible server; 401/403: one that needs a key.
+ * 2. oMLX's `GET /health` (no key needed; CONN-169): then `GET /v1/models` gives its models, or 401/403: oMLX
+ *    that needs a key (`authRequired`, the model menu offers the connection form);
+ * 3. Ollama's `GET /api/version` (`{ version }`);
+ * 4. `GET /v1/models` (a `data` list): llama.app on its port, llama-server when the models say
+ *    `owned_by: llamacpp` or carry `meta`, oMLX when they say `owned_by: omlx`, else an OpenAI-compatible
+ *    server; 401/403: one that needs a key.
  * `"silent"`: nothing answers on the port; `null`: something answers, but not a model server.
  */
 export async function detectServer(host: string, port: number, opts: DiscoverOptions = {}): Promise<DiscoveredServer | "silent" | null> {
@@ -80,6 +84,18 @@ export async function detectServer(host: string, port: number, opts: DiscoverOpt
   };
   if (native.kind === "auth" && app === "lmstudio" && (await guardsApiOnly())) return { url, port, type: "lmstudio", server: "lmstudio", authRequired: true };
 
+  // oMLX by its own health answer, whatever its port (8000 is shared by many programs).
+  if (await detectOmlx(host, port, timeoutMs)) {
+    const list = await get(`${url}/models`, timeoutMs);
+    const omlx = { url, port, type: "omlx" as const, server: "omlx" as const };
+    if (list && (list.status === 401 || list.status === 403)) {
+      await list.body?.cancel().catch(() => {});
+      return { ...omlx, authRequired: true };
+    }
+    const body = list ? await json(list) : undefined;
+    return Array.isArray(body?.data) ? { ...omlx, modelCount: body.data.length } : omlx;
+  }
+
   const version = await get(`${root}/api/version`, timeoutMs);
   const ollama = version ? await json(version) : undefined;
   const isOllama = typeof ollama?.version === "string";
@@ -96,6 +112,8 @@ export async function detectServer(host: string, port: number, opts: DiscoverOpt
   const body = await json(res);
   if (!body || !Array.isArray(body.data)) return null;
   const data = body.data.map(record).filter((m): m is Record<string, unknown> => !!m && typeof m.id === "string");
+  // oMLX whose health answer was not seen (a proxy passing only `/v1`): its models say so, on any port.
+  if (!isOllama && data.length > 0 && data.every((m) => m.owned_by === "omlx")) return { url, port, type: "omlx", server: "omlx", modelCount: data.length };
   let server: ServerKind = type;
   if (isOllama) server = "ollama";
   else if (type !== "llama.app" && data.some((m) => m.owned_by === "llamacpp" || record(m.meta))) server = "llama-server";

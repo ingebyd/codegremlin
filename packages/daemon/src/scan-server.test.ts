@@ -118,8 +118,8 @@ describe("model scan of every connection", () => {
     expect(lmState).toMatchObject({ t: "connectionModels", reqId: "m1", id: "lm", online: true, reachable: true, canLoad: true });
     expect(lmState.models.map((m) => [m.id, m.type, m.contextWindow, m.loaded, m.quantization, m.sizeBytes, m.capabilities])).toEqual([
       ["nomic", "embedding", 2048, false, "4bit", 16081498475, { vision: true, tools: true }],
-      ["qwen", "llm", 262144, false, "4bit", 16081498475, { vision: true, tools: true }],
-      ["gpt-oss", "llm", 131072, false, "4bit", 16081498475, { vision: true, tools: true }],
+      ["qwen", "llm", 32768, false, "4bit", 16081498475, { vision: true, tools: true }],
+      ["gpt-oss", "llm", 32768, false, "4bit", 16081498475, { vision: true, tools: true }],
     ]);
     expect(lm.log.every((r) => r.auth === "Bearer lm-token")).toBe(true);
 
@@ -200,9 +200,9 @@ describe("model profiles (CONN-036) take their context default from the scan", (
     await a.waitFor("connectionModels", (m) => m.id === "lm" && m.models.some((x) => x.loaded));
     a.send({ t: "profiles.get", reqId: "p1", connectionId: "lm", modelId: "qwen" });
     expect(await a.waitFor("profile", (m) => m.reqId === "p1")).toMatchObject({ profile: {}, defaults: { contextWindow: 32768 } });
-    // Not loaded: the most the model takes, from the native list.
+    // Not loaded: a guess of 32k, not the most the model takes (131072, CONN-178).
     a.send({ t: "profiles.get", reqId: "p2", connectionId: "lm", modelId: "gpt-oss" });
-    expect(await a.waitFor("profile", (m) => m.reqId === "p2")).toMatchObject({ defaults: { contextWindow: 131072 } });
+    expect(await a.waitFor("profile", (m) => m.reqId === "p2")).toMatchObject({ defaults: { contextWindow: 32768 } });
     a.send({ t: "models.load", reqId: "l1", connectionId: "lm", modelId: "gpt-oss", contextLength: 16384 });
     await a.waitFor("modelLoaded", (m) => m.reqId === "l1");
     a.send({ t: "profiles.get", reqId: "p3", connectionId: "lm", modelId: "gpt-oss" });

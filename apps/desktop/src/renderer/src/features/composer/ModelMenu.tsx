@@ -2,7 +2,8 @@
 // (context, loaded), a server that is off with a hint, then «Найти серверы снова» and
 // «Добавить подключение». Highlight follows the pointer and the arrow keys, Enter picks, Escape closes.
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import { Plus, Radar } from "lucide-react";
+import { KeyRound, Plus, Radar } from "lucide-react";
+import type { ConnectionType } from "@code-gremlin/client";
 import { useTranslation } from "react-i18next";
 import { Icon } from "@/ui";
 import s from "./ModelMenu.module.css";
@@ -32,6 +33,17 @@ export interface ModelMenuGroup {
   hint?: string;
   /** Text on the right of an off group instead of «сервер выключен» (a cloud connection: «нет ключа»). */
   meta?: string;
+  /**
+   * A found server that wants a key (CONN-169): a row «oMLX найден, нужен ключ» that opens the connection form
+   * with the server's type and address (`onSetupServer`).
+   */
+  setup?: { label: string; title?: string; server: ServerDraft };
+}
+
+/** What a new connection's form starts with: a found server's type and address. */
+export interface ServerDraft {
+  type: ConnectionType;
+  url: string;
 }
 
 /** A model of a connection (`{connectionId, modelId}`): what the list picks. */
@@ -48,6 +60,8 @@ export interface ModelMenuProps {
   onRediscover?(): void;
   /** «Добавить подключение» (M4): the row shows only with a handler. */
   onAddConnection?(): void;
+  /** A found server's «нужен ключ» row (CONN-169): the row shows only with a handler. */
+  onSetupServer?(server: ServerDraft): void;
   /** A line at the end instead of an action the daemon cannot take (POLISH-066: a daemon from before M4). */
   notice?: string;
   onClose?(): void;
@@ -63,10 +77,10 @@ export interface ModelMenuProps {
 }
 
 /** Gap kept between the list and the edge of the card that clips it. */
-const EDGE_GAP = 12;
+export const EDGE_GAP = 12;
 
 /** The nearest ancestor that clips its content (the chat card). */
-function clippingAncestor(el: HTMLElement): HTMLElement | null {
+export function clippingAncestor(el: HTMLElement): HTMLElement | null {
   for (let p = el.parentElement; p; p = p.parentElement) {
     const { overflow, overflowY } = getComputedStyle(p);
     if (overflow !== "visible" || overflowY !== "visible") return p;
@@ -75,19 +89,20 @@ function clippingAncestor(el: HTMLElement): HTMLElement | null {
 }
 
 const modelRow = (connectionId: string, modelId: string) => `model:${JSON.stringify([connectionId, modelId])}`;
+const setupRow = (groupId: string) => `setup:${groupId}`;
 
 /** «64k» from 65536 tokens. */
 export function contextLabel(tokens: number): string {
   return String(Math.round(tokens / 1024));
 }
 
-export function ModelMenu({ groups, selected, onSelect, onRediscover, onAddConnection, notice, onClose, defaultOption, placement = "above", className, style }: ModelMenuProps) {
+export function ModelMenu({ groups, selected, onSelect, onRediscover, onAddConnection, onSetupServer, notice, onClose, defaultOption, placement = "above", className, style }: ModelMenuProps) {
   const { t } = useTranslation();
   const ref = useRef<HTMLDivElement>(null);
   const baseId = useId();
   const rows = [
     ...(defaultOption ? ["action:default"] : []),
-    ...groups.flatMap((g) => g.models.map((m) => modelRow(g.id, m.id))),
+    ...groups.flatMap((g) => [...g.models.map((m) => modelRow(g.id, m.id)), ...(g.setup && onSetupServer ? [setupRow(g.id)] : [])]),
     ...(onRediscover ? ["action:rediscover"] : []),
     ...(onAddConnection ? ["action:add"] : []),
   ];
@@ -134,6 +149,10 @@ export function ModelMenu({ groups, selected, onSelect, onRediscover, onAddConne
     else if (row === "action:default") defaultOption?.onSelect();
     else if (row === "action:rediscover") onRediscover?.();
     else if (row === "action:add") onAddConnection?.();
+    else if (row.startsWith("setup:")) {
+      const server = groups.find((g) => setupRow(g.id) === row)?.setup?.server;
+      if (server) onSetupServer?.(server);
+    }
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -200,6 +219,13 @@ export function ModelMenu({ groups, selected, onSelect, onRediscover, onAddConne
               </button>
             );
           })}
+          {g.setup && onSetupServer && (
+            <button {...rowProps(setupRow(g.id))} title={g.setup.title} className={[s.row, s.action, setupRow(g.id) === highlight && s.highlighted].filter(Boolean).join(" ")}>
+              <Icon icon={KeyRound} size={14} className={s.actionIcon} />
+              {g.setup.label}
+            </button>
+          )}
+          {g.setup && !onSetupServer && <div className={s.hint}>{g.setup.label}</div>}
           {g.hint && <div className={s.hint}>{g.hint}</div>}
         </div>
       ))}

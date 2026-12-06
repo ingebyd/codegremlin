@@ -3,13 +3,14 @@
 // the open session's project servers from `.mcp.json` with approval and revocation; how tools reach the
 // model. Presentational: data and actions come through props (connected.tsx, the stand).
 import type { ReactNode } from "react";
-import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { Braces, ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ClientError, McpServerInfo, McpServerState, McpToolInfo, McpToolMode, McpToolSettings } from "@code-gremlin/client";
 import { Button, Icon, type MenuEntry } from "@/ui";
 import { Dropdown } from "../Dropdown";
 import { SettingsBlock, SettingsError, SettingsPage, SettingsRow, TextValue } from "../SettingsRows";
 import c from "../connections/Connections.module.css";
+import { AccessLabel } from "./Access";
 import { mcpErrorText } from "./errors";
 import { ThresholdField } from "./ThresholdField";
 import s from "./Mcp.module.css";
@@ -67,6 +68,8 @@ export interface McpViewProps {
   onApprove(server: McpServerInfo): void;
   onRevoke(server: McpServerInfo): void;
   onAdd(): void;
+  /** «Редактировать JSON» (MCP-182); absent: not offered (a daemon before protocol 45). */
+  onEditJson?(): void;
   onMode(mode: McpToolMode): void;
   /** A new threshold; null: what was typed is not a whole number from 1 to 1000 (not sent). */
   onThreshold(value: number | null): void;
@@ -74,6 +77,8 @@ export interface McpViewProps {
   addForm?: ReactNode;
   /** The form of a global server under its footer while open. */
   editForm?(name: string): ReactNode;
+  /** The daemon limits servers to projects (MCP-181, protocol 44): «Глобальный» / «N проектов» shown. Default true. */
+  access?: boolean;
 }
 
 const MODES: readonly McpToolMode[] = ["auto", "direct", "code"];
@@ -85,9 +90,16 @@ export function McpView(p: McpViewProps) {
       title={t("settings.sections.mcp")}
       subtitle={t("settingsMcp.subtitle")}
       actions={
-        <Button variant="primary" icon={Plus} onClick={p.onAdd}>
-          {t("settingsMcp.add")}
-        </Button>
+        <>
+          {p.onEditJson && (
+            <Button icon={Braces} onClick={p.onEditJson}>
+              {t("mcpJson.open")}
+            </Button>
+          )}
+          <Button variant="primary" icon={Plus} onClick={p.onAdd}>
+            {t("settingsMcp.add")}
+          </Button>
+        </>
       }
     >
       <SettingsBlock title={t("settingsMcp.global.title")}>
@@ -212,6 +224,7 @@ function ServerRow({ server: x, ...p }: McpViewProps & { server: McpServerInfo }
         )}
         <span className={`${c.dot} ${s.dot}`} data-dot={dotOf(state)} />
         <span className={c.name}>{x.name}</span>
+        {!project && p.access !== false && <AccessLabel projects={x.projects} />}
         <span className={c.url} title={serverTarget(x)}>
           {serverTarget(x)}
         </span>

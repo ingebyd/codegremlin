@@ -300,7 +300,7 @@ describe("sessions with memory", () => {
     expect(prompt).toMatch(/- \d{4}-\d\d-\d\d «Castles»: Средние века/);
     expect(prompt).not.toContain("«Greeting»");
     expect(prompt).not.toContain("projects.md:");
-    expect(toolNames(llm.calls[2]!)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "memory_read", "memory_write", "design_list", "design_read", "design_write", "design_show"]);
+    expect(toolNames(llm.calls[2]!)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "memory_read", "memory_write", "design_list", "design_read", "design_write", "design_edit", "design_insert", "design_remove", "design_show"]);
     // The first chat's own prompt had no earlier chats.
     expect(llm.calls[0]!.systemPrompt).toContain("No earlier chats.");
   });

@@ -39,6 +39,8 @@ async function startDaemon(llm: FakeLlm, opts: { permissions?: PermissionRules; 
   const manager = new SessionManager({
     streamFn: llm.streamFn,
     modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+    // Groups on demand (TOOL-173): the start fits a 4K window again.
+    toolGroups: {},
     toolsFactory: createTools,
     store,
     systemPrompt: systemPromptBuilder(),
@@ -99,7 +101,7 @@ describe("session without a folder", () => {
     const { id } = await d.client.waitFor("created");
     await d.client.waitFor("session", (m) => m.session.id === id && m.session.status === "done");
     const call = llm.calls[0]!;
-    expect(call.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_show", "dev_server"]);
+    expect(call.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "ask_user", "chapter", "update_plan", "turn_summary", "tools_enable"]);
     expect(call.systemPrompt).toContain(`Working folder: ${join(scratchDir, id)}`);
     expect(call.systemPrompt).toContain("own empty folder");
     for (const word of ["start_task", "message_task", "list_tasks", "worktree", "branch", "Tasks", "{{"]) {
@@ -144,6 +146,8 @@ describe("session without a folder", () => {
     const manager = new SessionManager({
       streamFn: llm.streamFn,
       modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+      // Groups on demand (TOOL-173): the start fits a 4K window again.
+      toolGroups: {},
       toolsFactory: createTools,
       systemPrompt: systemPromptBuilder(),
       scratchDir,
@@ -299,7 +303,7 @@ describe("session without a folder", () => {
     expect(snap.messages[0]).toMatchObject({ role: "user", text: "first" });
     d2.client.send({ t: "prompt", id, text: "second" });
     await d2.client.waitFor("session", (m) => m.session.id === id && m.session.status === "done");
-    expect(llm2.calls[0]!.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_show", "dev_server"]);
+    expect(llm2.calls[0]!.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "ask_user", "chapter", "update_plan", "turn_summary", "tools_enable"]);
     expect(llm2.calls[0]!.systemPrompt).not.toContain("start_task");
     expect(await readFile(join(dir, "a.txt"), "utf8")).toBe("a");
     await stopDaemon(d2);
@@ -399,6 +403,8 @@ describe("session without a folder", () => {
     const manager = new SessionManager({
       streamFn: llm.streamFn,
       modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+      // Groups on demand (TOOL-173): the start fits a 4K window again.
+      toolGroups: {},
       toolsFactory: createTools,
       systemPrompt: systemPromptBuilder(),
       scratchDir,
@@ -448,6 +454,8 @@ describe("session without a folder", () => {
     const manager = new SessionManager({
       streamFn: llm.streamFn,
       modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+      // Groups on demand (TOOL-173): the start fits a 4K window again.
+      toolGroups: {},
       toolsFactory: createTools,
       systemPrompt: systemPromptBuilder(),
       scratchDir,
@@ -522,6 +530,8 @@ describe("session without a folder", () => {
     const manager = new SessionManager({
       streamFn: llm.streamFn,
       modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+      // Groups on demand (TOOL-173): the start fits a 4K window again.
+      toolGroups: {},
       toolsFactory: createTools,
       systemPrompt: systemPromptBuilder(),
       scratchDir,
@@ -611,6 +621,8 @@ describe("session without a folder", () => {
     const manager = new SessionManager({
       streamFn: llm.streamFn,
       modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+      // Groups on demand (TOOL-173): the start fits a 4K window again.
+      toolGroups: {},
       toolsFactory: createTools,
       systemPrompt: systemPromptBuilder(),
       scratchDir,
@@ -707,9 +719,10 @@ describe("system prompt of a session without a folder", () => {
     const rootPrompt = renderPrompt(template, { cwd: "/s" });
     const chip = renderPrompt(template, { cwd: "/s", isChip: true });
     expect(scratch).toContain("# Folder");
-    expect(scratch).not.toContain("# Tasks");
+    expect(scratch).not.toContain("[from task");
     expect(scratch).not.toContain("# Task\n");
-    expect(rootPrompt).toContain("# Tasks");
+    // The tasks' rules are the `tasks` group's (TOOL-173); the root prompt keeps what a task report is.
+    expect(rootPrompt).toContain("[from task");
     expect(rootPrompt).not.toContain("# Folder");
     expect(chip).not.toContain("# Folder");
   });

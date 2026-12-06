@@ -186,6 +186,32 @@ describe("connected card", () => {
     expect(d.of("prompt").map((m) => m.text)).toEqual(["подожди"]);
   });
 
+  test("↵ and Esc on the focused web shield do not answer the card (POLISH-184)", async () => {
+    const d = new FakeDaemon({ sessions: [waiting(NORMAL, { webTaint: [{ kind: "fetch", domain: "a.test" }] })] });
+    await mount(d, chat());
+    const shield = document.querySelector<HTMLElement>("[data-web-taint]")!;
+    act(() => shield.focus());
+    fireEvent.keyDown(shield, { key: "Enter" });
+    fireEvent.keyDown(shield, { key: "Escape" });
+    expect(d.of("permissionReply")).toHaveLength(0);
+    expect(shield.querySelector("[role=tooltip]")).toBeNull();
+  });
+
+  test("Esc from the composer closes the hovered web shield's tooltip first, then denies (POLISH-184)", async () => {
+    const d = new FakeDaemon({ sessions: [waiting(NORMAL, { webTaint: [{ kind: "fetch", domain: "a.test" }] })] });
+    await mount(d, chat());
+    const shield = document.querySelector<HTMLElement>("[data-web-taint]")!;
+    const box = screen.getByRole("textbox");
+    act(() => box.focus());
+    fireEvent.mouseEnter(shield);
+    expect(shield.querySelector("[role=tooltip]")).not.toBeNull();
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(shield.querySelector("[role=tooltip]")).toBeNull();
+    expect(d.of("permissionReply")).toHaveLength(0);
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(d.of("permissionReply").map((m) => m.decision)).toEqual(["deny"]);
+  });
+
   test("a multi-line command: ↵ waits until the hidden lines are opened", async () => {
     const d = new FakeDaemon({ sessions: [waiting({ ...NORMAL, args: { command: "echo a\nrm -rf ~/x" } })] });
     await mount(d, chat());

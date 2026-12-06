@@ -116,6 +116,10 @@ export function useSessionModel(sessionId: string): { button: React.ReactNode; m
           setOpen(false);
           settingsActions.open("connections");
         }}
+        onSetupServer={(server) => {
+          setOpen(false);
+          settingsActions.openNewConnection(server);
+        }}
         onClose={() => {
           setOpen(false);
           toggleRef.current?.focus();

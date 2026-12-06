@@ -8,7 +8,7 @@ import { create } from "zustand";
 import { Button, Dialog } from "@/ui";
 import { useDefaultsStore } from "../defaults/defaultsStore";
 import { chatModels, profileContext } from "@/features/composer/catalog";
-import { settingsActions } from "../settingsStore";
+import { settingsActions, useSettingsStore, type ConnectionDraft } from "../settingsStore";
 import { ConnectionForm } from "./ConnectionForm";
 import { ConnectionsView, modelKey, type ConnectionsBusy, type ConnectionsViewProps } from "./ConnectionsView";
 import { errorText } from "./errors";
@@ -34,8 +34,8 @@ export interface ConnectedConnectionsProps {
 
 type TestState = { running: boolean; result?: ConnectionTestResult; error?: ClientError } | null;
 
-/** The open form: a new connection, or the settings of one. */
-type FormState = { kind: "add" } | { kind: "edit"; id: string } | null;
+/** The open form: a new connection (with a found server's type and address, CONN-169), or the settings of one. */
+type FormState = { kind: "add"; draft?: ConnectionDraft } | { kind: "edit"; id: string } | null;
 
 export function ConnectedConnections({ defaults }: ConnectedConnectionsProps) {
   const { model: mainRef, chipModel: chipsRef } = useDefaultsStore();
@@ -46,6 +46,8 @@ export function ConnectedConnections({ defaults }: ConnectedConnectionsProps) {
   const outdated = useConnection().status === "connected" && !loaded;
   // `kind` of a connection: protocol 2 (POLISH-066); an older daemon would drop it without a word.
   const knowsKind = (useDaemonState((st) => st.protocol?.daemon) ?? 0) >= 2;
+  // Type `omlx`: protocol 43 (CONN-169).
+  const knowsOmlx = (useDaemonState((st) => st.protocol?.daemon) ?? 0) >= 43;
   const profiles = useDaemonState((st) => st.profiles.list);
   const models = useDaemonState((s) => s.connectionModels);
   const discovery = useDaemonState((s) => s.discovery);
@@ -130,6 +132,11 @@ export function ConnectedConnections({ defaults }: ConnectedConnectionsProps) {
   // «Добавить» on a found server: one request per server at a time; a failure stays beside it.
   const [foundErrors, setFoundErrors] = useState<Record<string, ClientError>>({});
   const onAddFound = (server: DiscoveredServer) => {
+    // A server that wants a key: the form with its type and address, the user types their key (CONN-169).
+    if (server.authRequired) {
+      openForm({ kind: "add", draft: { type: server.type, url: server.url } });
+      return;
+    }
     if (busy.adding?.has(server.url)) return;
     const setAdding = (on: boolean) =>
       setBusy((b) => {
@@ -170,6 +177,15 @@ export function ConnectedConnections({ defaults }: ConnectedConnectionsProps) {
     setFormError(null);
     setTest(null);
   };
+  // The model menu asked for a new connection to a found server (CONN-169): its form opens here, once.
+  const draft = useSettingsStore((st) => st.draft);
+  useEffect(() => {
+    if (!draft) return;
+    settingsActions.clearDraft();
+    if (!outdated) openForm({ kind: "add", draft });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, outdated]);
+
   // A connection removed elsewhere closes its form.
   useEffect(() => {
     if (form?.kind === "edit" && !list.some((c) => c.id === form.id)) setForm(null);
@@ -241,6 +257,9 @@ export function ConnectedConnections({ defaults }: ConnectedConnectionsProps) {
     form?.kind === "add" && !outdated ? (
       <section className={s.server} data-stroke="line" data-edge="top">
         <ConnectionForm
+          key={form.draft ? `draft:${form.draft.type}:${form.draft.url}` : "add"}
+          initial={form.draft}
+          knowsOmlx={knowsOmlx}
           busy={formBusy}
           error={formError}
           test={test}
@@ -262,6 +281,7 @@ export function ConnectedConnections({ defaults }: ConnectedConnectionsProps) {
         <ConnectionForm
           key={id}
           connection={c}
+          knowsOmlx={knowsOmlx}
           busy={formBusy}
           error={formError}
           test={test}

@@ -5,7 +5,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { typeOf, urlOf, type ConnectionConfig } from "./connections.ts";
 import { DaemonError } from "./errors.ts";
-import { DEFAULT_CONTEXT_WINDOW, bearer, portOf, positiveInt, probeModels, type ModelsProbe } from "./models.ts";
+import { bearer, guessedWindow, portOf, positiveInt, probeModels, type ModelsProbe } from "./models.ts";
+import { omlxStatus, withOmlxState } from "./omlx.ts";
 import type { ModelCapabilities, ModelInfo, ModelInstance, ServerHint } from "./protocol.ts";
 
 /** Desktop apps whose server the daemon can tell is installed but off. */
@@ -60,7 +61,8 @@ const record = (v: unknown): Record<string, unknown> | undefined =>
 
 /**
  * One model of LM Studio's `GET /api/v1/models`. The id is its `key` (what `/v1/chat/completions` takes).
- * `contextWindow`: the loaded instance's `context_length` (what requests get now), else `max_context_length`.
+ * `contextWindow`: the loaded instance's `context_length` (what requests get now), else a guess (`guessedWindow`
+ * of `max_context_length`) until it is loaded.
  */
 export function lmStudioModelInfo(entry: unknown): ModelInfo | null {
   const m = record(entry);
@@ -79,8 +81,8 @@ export function lmStudioModelInfo(entry: unknown): ModelInfo | null {
   const max = positiveInt(m.max_context_length);
   // Requests to the model's own id go to the instance of that id; others have identifiers of their own.
   const own = instances.find((i) => i.id === id) ?? instances.find((i) => i.contextLength !== undefined);
-  const ctx = own?.contextLength ?? max;
-  const info: ModelInfo = { id, contextWindow: ctx ?? DEFAULT_CONTEXT_WINDOW, contextKnown: ctx !== undefined };
+  // Not loaded: a load on the first request takes LM Studio's default size, not the most it takes (CONN-178).
+  const info: ModelInfo = { id, ...(own?.contextLength !== undefined ? { contextWindow: own.contextLength, contextKnown: true } : guessedWindow(max)) };
   if (max !== undefined) info.maxContextWindow = max;
   if (Array.isArray(m.loaded_instances)) {
     info.loaded = instances.length > 0;
@@ -179,6 +181,8 @@ export function withServable(inventory: ModelInfo[], served: ModelInfo[]): Model
  * - LM Studio: native `GET /api/v1/models` with the key as `LM_API_TOKEN` (type, quantization, size,
  *   context, capabilities, loaded instances; `canLoad`). An LM Studio without the native API (before
  *   0.4) is asked `GET /v1/models` instead.
+ * - oMLX: `GET /v1/models` with the key, joined with `GET /v1/models/status` (in memory, loading; CONN-169).
+ *   Without the status list the models have no load state.
  * - llama.app, Ollama and any other: `GET /v1/models` (`probeModels`).
  * A server that does not answer at all gets `offHint` when its app is installed here.
  */
@@ -196,6 +200,10 @@ export async function scanModels(c: ConnectionConfig, apiKey: string | undefined
     if (native.kind === "auth") return { online: false, reachable: true, models: [], hint: { code: "auth_required", params: { port: portOf(url) } } };
     // Also after no answer at all: a proxy may pass the chat API (and its model list) but not the native one.
     state = await probeModels(url, timeoutMs, apiKey);
+  } else if (type === "omlx") {
+    const raw: unknown[] = [];
+    state = await probeModels(url, timeoutMs, apiKey, raw);
+    if (state.online) state = { ...state, models: withOmlxState(state.models, raw, await omlxStatus(url, apiKey, timeoutMs)) };
   } else {
     state = await probeModels(url, timeoutMs, apiKey);
   }

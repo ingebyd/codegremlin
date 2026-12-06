@@ -84,7 +84,7 @@ import { DEFAULT_CONTEXT_WINDOW, LOCAL_CONNECTION_ID, localModel } from "./model
 import { browserNavigateTarget, decide, type CallContext, type Decision } from "./permissions/policy.ts";
 import { isPermissionMode, PermissionRules } from "./permissions/store.ts";
 import { REASONING_LEVEL, type RunSettings } from "./profiles.ts";
-import { MAX_RESULT_IMAGE_BASE64, MAX_RESULT_IMAGES, MAX_RESULT_IMAGES_BASE64, MAX_SNAPSHOT_IMAGES_BASE64 } from "./protocol.ts";
+import { MAX_RESULT_IMAGE_BASE64, MAX_RESULT_IMAGES, MAX_RESULT_IMAGES_BASE64, MAX_SNAPSHOT_IMAGES_BASE64, type PromptImage } from "./protocol.ts";
 import type {
   ContextUsage,
   McpScope,
@@ -139,8 +139,15 @@ import type {
   HtmlLintSummary,
   WebSearchResult,
   WebSettings,
+  ToolGroupName,
+  ToolGroupUsage,
 } from "./protocol.ts";
+import { ROLE_IDS, SMALL_WINDOW, TOOL_GROUP_NAMES, type RoleChangeReason, type RoleId } from "./protocol.ts";
+import { autoGroups, cleanGroups, groupDef, groupOfTool, isToolGroupName, TOOLS_ENABLE_TOOL } from "./tool-groups.ts";
+import { createToolsEnableTool } from "./tools/tools-enable.ts";
+import { renderGroupDoc } from "./prompts/index.ts";
 import { gremlinHome } from "./store.ts";
+import { ToolProgressTracker } from "./tool-progress.ts";
 import { isOutput, outputTokensOf, summarizeTurn, turnStatsOf, type RequestTiming } from "./turn-stats.ts";
 import { loopHintText, loopStopText, ToolLoopGuard, type LoopVerdict } from "./tool-loop.ts";
 import { guardTextLoop } from "./text-loop.ts";
@@ -155,13 +162,31 @@ import { createDesignShowTool, type DesignShowHost } from "./tools/design-show.t
 import { createDevServerTool } from "./tools/dev-server.ts";
 import { DevServerManager, type DevServerManagerOptions } from "./dev-servers.ts";
 import { designRoot, designsDir, resolveDesignPath, strictDesignRoot, type DesignPathError } from "./design-path.ts";
+import { CanvasService } from "./canvas/service.ts";
+import { CANVAS_WRITE_TOOLS, createCanvasTools } from "./canvas/tools.ts";
 import { CHAPTER_CHECK_MAX_TOKENS, CHAPTER_CHECK_TIMEOUT_MS, chapterCheckContext, parseChapterCheck } from "./chapter-check.ts";
 import { createPlanTool, UPDATE_PLAN_TOOL, type PlanHost } from "./tools/plan.ts";
 import { createProposeChipTool, PROPOSE_CHIP_TOOL, type ChipProposalHost } from "./tools/propose-chip.ts";
 import { createTurnSummaryTool, TURN_SUMMARY_TOOL } from "./tools/turn-summary.ts";
 import { createDrawingTools } from "./drawing/tools.ts";
 import { lintAfterWrite } from "./html-lint.ts";
-import { chatDesignsDir, createDesignWriteTool, DESIGN_WRITE_TOOL, type HtmlAfterWrite } from "./drawing/write.ts";
+import {
+  findUserImage,
+  imageFileName,
+  IMAGES_DIR,
+  promptImagesOf,
+  saveImages,
+  ownImagesDir,
+  type ImagesPlace,
+  sessionImagesPlace,
+  takenImageNames,
+  userContent,
+  userImagesOf,
+  withoutUserImages,
+  type SavedImage,
+} from "./user-images.ts";
+import { chatDesignsDir, createDesignWriteTool, DESIGN_WRITE_TOOL, MAX_DESIGN_BYTES, type HtmlAfterWrite } from "./drawing/write.ts";
+import { createDesignEditTools, DESIGN_EDIT_TOOLS } from "./drawing/edit.ts";
 import { createMemoryTools, MEMORY_WRITE_TOOL } from "./tools/memory.ts";
 import { chatDigest, codeDigest } from "./memory/digest.ts";
 import type { MemoryStore } from "./memory/store.ts";
@@ -176,6 +201,9 @@ import { BROWSER_ACTION_TIMEOUT_MS, BrowserBridge } from "./browser/bridge.ts";
 import { BROWSER_NAVIGATE_TOOL, BROWSER_PINNED_TOOLS, createBrowserTools, isBrowserTool, NO_BROWSER_TEXT, type BrowserPin, type BrowserToolsHost } from "./browser/tools.ts";
 import { deriveTaint, forwardTaint, mergeTaint, restoreTaint, sameTaint, taintReason } from "./web/taint.ts";
 import { modelChangeMessage, modelRefOf, restoreModelChanges, sameModel, type ModelChangeRecord } from "./model-change.ts";
+import { baseRole, isRoleId, restoreRoleChanges, roleChangeMessage, roleDef, rolePrompt, roleRefusal, roleRefusalText, roleUnavailable, roleWindow, sessionKindOf, type RoleChangeRecord, type RoleRefusal, type RoleToolName } from "./roles.ts";
+import { createSkillReadTool } from "./tools/skill-read.ts";
+import { createColorContrastTool } from "./tools/color-contrast.ts";
 import {
   COMMIT_MESSAGE_MAX_TOKENS,
   COMMIT_MESSAGE_TIMEOUT_MS,
@@ -232,6 +260,8 @@ export interface SessionRecord extends SessionMeta {
   truncations?: TruncationRecord[];
   /** Changes of the session's model (POLISH-085), oldest first. Absent: none. */
   modelChanges?: ModelChangeRecord[];
+  /** Changes of the session's role (ROLE-186), oldest first. Absent: none. */
+  roleChanges?: RoleChangeRecord[];
   /**
    * Progress notes of the session's chips (`notify_parent`, TALK-122) that its model has not read yet, oldest
    * first: they come at the start of its next turn. Absent: none.
@@ -301,13 +331,41 @@ export interface SessionManagerOptions {
   prepareRun?: (connectionId: string, modelId: string) => Promise<{ model: Model<any>; apiKey?: string; run?: RunSettings }>;
   /** LLM stream function. Default: pi `streamSimple`. Tests pass a fake. */
   streamFn?: StreamFn;
+  /** Spacing of `toolCallProgress` updates of one call, ms (POLISH-175). Default: `TOOL_PROGRESS_INTERVAL_MS`. */
+  toolProgressIntervalMs?: number;
   /** API key for the provider. Local servers ignore it, but pi refuses to call without one. */
   apiKey?: string;
   /**
    * System prompt of a session, or a builder that gets the session's working folder, whether the
    * session is a chip (chips have no chip tools) and its model's edit mode (`write`: no `edit` tool).
    */
-  systemPrompt?: string | ((ctx: { cwd: string; isChip: boolean; editMode: EditMode; codeMode?: boolean; scratch?: boolean; chat?: boolean; memory?: string; search?: boolean; web?: boolean; browser?: boolean }) => string);
+  systemPrompt?:
+    | string
+    | ((ctx: {
+        cwd: string;
+        isChip: boolean;
+        editMode: EditMode;
+        codeMode?: boolean;
+        scratch?: boolean;
+        chat?: boolean;
+        memory?: string;
+        search?: boolean;
+        web?: boolean;
+        browser?: boolean;
+        /** Tool groups on demand (TOOL-173): the session's groups, a line each. */
+        groups?: readonly { name: string; line: string }[];
+        /** With `groups`: the groups whose rules go in the prompt. */
+        groupDocs?: readonly ToolGroupName[];
+        /** The session's role (ROLE-186): its text and skill list; absent for a base role. */
+        role?: string;
+      }) => string);
+  /**
+   * Tool groups on demand (TOOL-173, SPEC 6.15): a session starts with its core tools and `tools_enable`, its prompt
+   * lists the groups; a group's tools and rules come when the model turns it on, when the parent names it
+   * (`start_task`), when a rule of the daemon finds it in a user's message, or from `startGroups` («Группы с начала
+   * сессии», for a model window over `SMALL_WINDOW`). Absent: every tool and its rules from the start, as before.
+   */
+  toolGroups?: { startGroups?: () => readonly ToolGroupName[] };
   /**
    * The agent's memory (MEM-128): every session gets `memory_read` and `memory_write`, its system prompt the memory
    * digest (taken again at the start of each turn), and a project session's folder its line in `projects.md`.
@@ -347,10 +405,17 @@ export interface SessionManagerOptions {
   /** Every session gets `turn_summary` (CHAT-100). Default true. */
   turnSummaryTool?: boolean;
   /**
-   * Every session gets `design_list`, `design_read` and `design_show`, a chat also `design_write` (DES-142, DES-144).
+   * Every session gets `design_list`, `design_read`, `design_show` and the point edits `design_edit`, `design_insert`,
+   * `design_remove` (CNV-170); a chat also `design_write` (DES-142, DES-144).
    * Default true.
    */
   drawingTools?: boolean;
+  /**
+   * Every session gets the `canvas_*` tools (CNV-171), chats and chips included: they read and write the session's
+   * canvas files through `canvases`. Default false: the daemon (`index.ts`) turns it on; tests of other things keep their
+   * small windows free of them.
+   */
+  canvasTools?: boolean;
   /** Every session with a folder gets `dev_server` (BRW-155); a chat does not. Default true. */
   devServerTool?: boolean;
   /**
@@ -366,7 +431,15 @@ export interface SessionManagerOptions {
   devServers?: Omit<DevServerManagerOptions, "onChange">;
   /** Folder of the chats' drawings (`design_write`), one folder per chat. Default: `<GREMLIN_HOME>/designs`. */
   designsDir?: string;
-  /** Runs after `design_write` wrote an `.html` file; its result is added to the tool's. Default: the HTML linter (DES-143). */
+  /**
+   * Folder of the images of user messages (POLISH-176), one folder per session other than a chat (a chat keeps them in
+   * its drawings folder, `images`). Default: `<GREMLIN_HOME>/images`.
+   */
+  imagesDir?: string;
+  /**
+   * Runs after `design_write` or a point edit (`design_edit`, `design_insert`, `design_remove`, CNV-170) wrote an `.html`
+   * file; its result is added to the tool's. Default: the HTML linter (DES-143).
+   */
   htmlAfterWrite?: HtmlAfterWrite;
   /**
    * Sessions in git get the files each turn changed (CHAT-101). Default false: the daemon (`index.ts`) turns it on;
@@ -436,6 +509,8 @@ export interface CreateSessionInput {
   chipModel?: string;
   /** Connection of `chipModel`. Default: the session's connection. */
   chipConnectionId?: string;
+  /** Pictures of the first message (POLISH-176): unchecked input, `promptImagesOf` checks it; the prompt may then be blank. */
+  images?: unknown;
   /** Permission mode; default the rules' default mode. Chips always get their parent's. */
   permissionMode?: PermissionMode;
   /**
@@ -445,6 +520,13 @@ export interface CreateSessionInput {
   parentId?: string;
   /** Session title; default: made from the prompt. Internal (`start_task`). */
   title?: string;
+  /** Internal (`start_task`, TOOL-173): tool groups the chip starts with. */
+  toolGroups?: ToolGroupName[];
+  /**
+   * The session's role (ROLE-186): unchecked input; absent, the kind's base role. `unknown_role`, `role_unavailable`
+   * (a chip's from `start_task` too).
+   */
+  role?: unknown;
   /** Provider connection of the model. Default: the parent's for a chip, else `local`. */
   connectionId?: string;
   /**
@@ -492,6 +574,8 @@ interface LiveSession {
   webTools: AgentTool<any>[];
   /** The web tools are on for the current turn (taken at each new turn's start). */
   webOn: boolean;
+  /** `tools_enable` (TOOL-173) as it is now, made again when the session's groups change (they are in its description). */
+  enableTool?: { groups: string; tool: AgentTool<any> };
   /** The web settings as of the current turn's start: its tools search and read by these. */
   webSettings: WebSettings;
   /**
@@ -645,10 +729,18 @@ interface LiveSession {
   runSeq: number;
   /** Identical tool calls in a row of the model (MCP-056). */
   loop: ToolLoopGuard;
+  /** The tool call the model is writing, for `toolCallProgress` (POLISH-175). */
+  toolProgress: ToolProgressTracker;
   /** Its context compactions (M6), oldest first, as saved with the record. */
   compactions: CompactionRecord[];
   /** Changes of its model (POLISH-085), oldest first, as saved with the record. */
   modelChanges: ModelChangeRecord[];
+  /** Changes of its role (ROLE-186), oldest first, as saved with the record. */
+  roleChanges: RoleChangeRecord[];
+  /** `skill_read` (ROLE-186) of the role it was made for: the same tool while the role stays. */
+  skillTool?: { role: RoleId; tool: AgentTool<any> };
+  /** The tools of the role it was made for (ROLE-191): the same ones while the role stays. */
+  roleTools?: { role: RoleId; tools: AgentTool<any>[] };
   /**
    * The model changed since the last request (POLISH-085): the next one checks that the history fits the new
    * model's window and compacts it first (trigger `overflow`) when it does not.
@@ -743,7 +835,13 @@ const TITLE_MAX_CHARS = 60;
  * A pi user message with the daemon's `origin` mark and, for a message from another session, its `source`
  * (TALK-120); both kept in the transcript, ignored by providers. The model reads the source in the text.
  */
-type MarkedUserMessage = Extract<AgentMessage, { role: "user" }> & { origin?: MessageOrigin; source?: MessageSource; web?: WebTaintSource[] };
+type MarkedUserMessage = Extract<AgentMessage, { role: "user" }> & {
+  origin?: MessageOrigin;
+  source?: MessageSource;
+  web?: WebTaintSource[];
+  /** Names of the user's pictures (POLISH-176), by the order of the content's image blocks. */
+  images?: string[];
+};
 
 /** A pi reply with the daemon's mark of who stopped it (kept in the transcript, ignored by providers). */
 /**
@@ -854,6 +952,10 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   private readonly scratchDir: string;
   /** Folder of the chat sessions' drawings (DES-142, DES-144). */
   private readonly designsDir: string;
+  /** Folder of the user messages' images of sessions other than chats (POLISH-176). */
+  private readonly imagesDir: string;
+  /** The sessions' canvas files (CNV-169): read, checked, written, changes broadcast. */
+  readonly canvases: CanvasService;
   private readonly maxActiveTasks: number;
   /** `start_task` calls still making their chip's worktree, per parent: they count toward the limit. */
   private readonly startingTasks = new Map<string, number>();
@@ -890,6 +992,19 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     this.worktreesDir = resolve(opts.worktreesDir ?? join(gremlinHome(), "worktrees"));
     this.scratchDir = resolve(opts.scratchDir ?? join(gremlinHome(), "scratch"));
     this.designsDir = resolve(opts.designsDir ?? designsDir(gremlinHome()));
+    this.imagesDir = resolve(opts.imagesDir ?? join(gremlinHome(), IMAGES_DIR));
+    this.canvases = new CanvasService({
+      rootOf: (id) => this.designRootRef(id),
+      emit: (msg) => this.emit(msg),
+      // A canvas edit from «Холст» follows the session branch contract (REL-193): its first change of files makes the
+      // branch, as the agent's canvas tools do (`beforeTool`, CHIP-112).
+      beforeUserWrite: async (id) => {
+        const s = this.sessions.get(id);
+        if (!s || s.deleted || !needsBranch(s.meta)) return false;
+        await this.ensureBranch(s);
+        return true;
+      },
+    });
     this.maxActiveTasks = Math.max(1, opts.maxActiveTasks ?? MAX_ACTIVE_TASKS);
   }
 
@@ -920,7 +1035,11 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
 
   /** Transcript of a session in the client format; images within `MAX_SNAPSHOT_IMAGES_BASE64`, newest first. */
   snapshot(id: string): ChatMessage[] {
-    const s = this.require(id);
+    return capSnapshotImages(this.transcriptOf(this.require(id)));
+  }
+
+  /** The transcript of `s` in the client format, every image with its data. */
+  private transcriptOf(s: LiveSession): ChatMessage[] {
     const url = s.agent.state.model.baseUrl;
     // Each compaction (M6) and each change of the model (POLISH-085) stands where it happened: the GUI draws its
     // bar there. At one place, in the order they happened.
@@ -928,6 +1047,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     const marks = [
       ...s.compactions.map((r) => ({ at: r.at, timestamp: r.timestamp, message: () => compactionMessage(r) })),
       ...s.modelChanges.map((r) => ({ at: r.at, timestamp: r.timestamp, message: () => modelChangeMessage(r) })),
+      ...s.roleChanges.map((r) => ({ at: r.at, timestamp: r.timestamp, message: () => roleChangeMessage(r) })),
     ].sort((a, b) => a.at - b.at || a.timestamp - b.timestamp);
     let k = 0;
     s.agent.state.messages.forEach((m, i) => {
@@ -941,7 +1061,20 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       if (c) out.push(c);
     });
     while (k < marks.length) out.push(marks[k++]!.message());
-    return capSnapshotImages(out);
+    return out;
+  }
+
+  /**
+   * What `open` sends (POLISH-176): the transcript and the waiting messages, their images within one
+   * `MAX_SNAPSHOT_IMAGES_BASE64` together (the waiting ones are the newest: first in), the rest read with `image.read`.
+   */
+  opening(id: string): { messages: ChatMessage[]; waiting: ChatMessage[] } {
+    const s = this.require(id);
+    // Capped once, over both: a picture the transcript alone would drop may keep its data when room is left.
+    const messages = this.transcriptOf(s);
+    const waiting = this.waitingChat(s, this.waitingOf(s), false);
+    const capped = capSnapshotImages([...messages, ...waiting]);
+    return { messages: capped.slice(0, messages.length), waiting: capped.slice(messages.length) };
   }
 
   /**
@@ -965,12 +1098,14 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     return [...s.carried, ...steered, ...followUps, ...(s.turnCarry ? s.pending.filter((m) => m !== s.autoResume) : [])];
   }
 
-  private waitingChat(s: LiveSession, messages: AgentMessage[]): ChatMessage[] {
+  private waitingChat(s: LiveSession, messages: AgentMessage[], cap = true): ChatMessage[] {
     const url = s.agent.state.model.baseUrl;
-    return messages.flatMap((m) => {
+    const out = messages.flatMap((m) => {
       const c = toChatMessage(m, url);
       return c?.role === "user" ? [c] : [];
     });
+    // Their pictures (POLISH-176) within the snapshot's budget, as one frame sends them all.
+    return cap ? capSnapshotImages(out) : out;
   }
 
   /** Tells the clients when the waiting messages of `s` changed (POLISH-121). */
@@ -991,6 +1126,24 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
    * `onCreated` runs before any event about the new session is emitted.
    */
   async create(input: CreateSessionInput, onCreated?: (id: string) => void): Promise<SessionMeta> {
+    // The first message's pictures (POLISH-176): checked before anything is made, saved once the session has its id; a
+    // create that fails after that takes its images folder away.
+    const pictures = promptImagesOf(input.images);
+    let made: { id: string; place: ImagesPlace } | undefined;
+    try {
+      return await this.createSession(input, onCreated, pictures, (id, place) => (made = { id, place }));
+    } catch (err) {
+      if (made && !this.sessions.has(made.id)) await this.removeImages(made.id, made.place);
+      throw err;
+    }
+  }
+
+  private async createSession(
+    input: CreateSessionInput,
+    onCreated: ((id: string) => void) | undefined,
+    pictures: readonly PromptImage[],
+    onImagesDir: (id: string, place: ImagesPlace) => void,
+  ): Promise<SessionMeta> {
     this.assertOpen();
     const parent = input.parentId === undefined ? undefined : this.require(input.parentId);
     if (parent?.deleting) throw new DaemonError("unknown_session", { id: parent.meta.id });
@@ -1001,7 +1154,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     // Blank checks only: the path and the text are used exactly as the user gave them.
     const picked = parent ? parent.meta.cwd : scratch || chat ? "" : absolutePath(input.cwd);
     const prompt = typeof input.prompt === "string" ? input.prompt : "";
-    if (!prompt.trim()) throw new DaemonError("prompt_required");
+    if (!prompt.trim() && pictures.length === 0) throw new DaemonError("prompt_required");
     const modelId = typeof input.model === "string" ? input.model.trim() : "";
     if (!modelId) throw new DaemonError("no_model");
 
@@ -1009,11 +1162,28 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     if (input.permissionMode !== undefined && !isPermissionMode(input.permissionMode)) {
       throw new DaemonError("invalid_permission_mode", { mode: String(input.permissionMode) });
     }
+    // The role (ROLE-186): checked before anything is made, against the kind of session and its model's window.
+    const kind = sessionKindOf({ ...(chat ? { chat: true as const } : {}), ...(scratch ? { scratch: true as const } : {}), parentId: parent ? parent.meta.id : null });
+    let role = baseRole(kind);
+    if (input.role !== undefined && input.role !== null) {
+      if (!isRoleId(input.role)) throw new DaemonError("unknown_role", { role: String(input.role) });
+      const refusal = roleRefusal(input.role, kind, roleWindow(this.modelFactory(modelId, connectionId).contextWindow));
+      if (refusal) throw roleUnavailable(input.role, refusal);
+      role = input.role;
+    }
     const chipModelId = !parent && !scratch && !chat && typeof input.chipModel === "string" ? input.chipModel.trim() : "";
     const chipConnectionId = input.chipConnectionId?.trim() || connectionId;
 
     const id = randomUUID();
-    const title = normalizeTitle(input.title) ? makeTitle(normalizeTitle(input.title)) : makeTitle(prompt);
+    const title = normalizeTitle(input.title)
+      ? makeTitle(normalizeTitle(input.title))
+      : makeTitle(prompt) || (pictures[0] ? imageFileName(pictures[0].name, pictures[0].mimeType) : "");
+    let images: SavedImage[] = [];
+    if (pictures.length > 0) {
+      const place = this.imagesPlaceOf({ id, chat });
+      onImagesDir(id, place);
+      images = saveImages(place, pictures, new Set());
+    }
     let place: Pick<SessionMeta, "repoRoot" | "cwd" | "branch" | "isolation" | "worktree" | "scratch" | "chat" | "base"> = {
       repoRoot: picked,
       cwd: picked,
@@ -1110,6 +1280,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       ...(chipModelId ? { chipModel: { connectionId: chipConnectionId, modelId: chipModelId } } : {}),
       // A chip works under its parent's mode (SPEC 7).
       permissionMode: parent ? parent.meta.permissionMode : (input.permissionMode ?? this.permissions.getDefaultMode()),
+      role,
       status: "queued",
       recap: "",
       createdAt: now,
@@ -1125,25 +1296,77 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       }
     }
     const s = this.attach(meta, []);
+    // Tool groups from the start (TOOL-173): the settings' for a model window over `SMALL_WINDOW`, and the parent's.
+    if (this.opts.toolGroups) {
+      const window = s.agent.state.model.contextWindow;
+      const start = window > SMALL_WINDOW ? cleanGroups(this.opts.toolGroups.startGroups?.() ?? []) : [];
+      // The role's groups (ROLE-186) after them, by the same rule as the start groups: only where they fit.
+      const own = window > SMALL_WINDOW ? roleDef(role).groups : [];
+      this.turnOnGroups(s, [...start, ...cleanGroups(input.toolGroups ?? []), ...own], false);
+    }
     onCreated?.(id);
     this.emit({ t: "session", session: { ...meta } });
     if (parent) {
       const source = parentSource(parent.meta);
       this.enqueuePrompt(s, prompt, { kind: "parent", parentId: parent.meta.id }, false, source, forwardTaint(mergeTaint(input.briefWeb, parent.meta.webTaint ?? []), source));
     }
-    else this.enqueuePrompt(s, prompt);
+    else this.enqueuePrompt(s, prompt, undefined, false, undefined, undefined, images);
     return { ...s.meta };
   }
 
-  /** Sends a user message to a session: queued for idle sessions, a follow-up for running ones. */
-  prompt(id: string, text: string): void {
+  /**
+   * Sends a user message to a session: queued for idle sessions, a follow-up for running ones. `images` (POLISH-176):
+   * pictures with it (`promptImagesOf`), saved in the session's images folder; the text may then be blank.
+   */
+  prompt(id: string, text: string, images?: unknown): void {
     this.assertOpen();
     const s = this.require(id);
     if (s.deleting) throw new DaemonError("unknown_session", { id });
     const body = typeof text === "string" ? text : "";
-    if (!body.trim()) throw new DaemonError("text_required");
+    const pictures = promptImagesOf(images);
+    if (!body.trim() && pictures.length === 0) throw new DaemonError("text_required");
     this.assertWorktree(s);
-    this.enqueuePrompt(s, body);
+    const saved = saveImages(this.imagesPlaceOf(s.meta), pictures, this.takenImages(s));
+    this.enqueuePrompt(s, body, undefined, false, undefined, undefined, saved);
+  }
+
+  /** The images folder of a session (POLISH-176): a chat's `<designs>/<id>/images`, else `<images>/<id>`. */
+  private imagesPlaceOf(meta: { id: string; chat?: boolean }): ImagesPlace {
+    return sessionImagesPlace(meta, { images: this.imagesDir, designs: this.designsDir });
+  }
+
+  /**
+   * Removes a session's images folder (POLISH-176) when it is there and its own (`ownImagesDir`: no part of the way to it
+   * is a link). A failure is only logged.
+   */
+  private async removeImages(id: string, place: ImagesPlace): Promise<void> {
+    try {
+      const dir = ownImagesDir(place, false);
+      if (dir) await rm(dir, { recursive: true, force: true });
+    } catch (err) {
+      console.warn(`[sessions] cannot remove the images of ${id}:`, err instanceof Error ? err.message : err);
+    }
+  }
+
+  /**
+   * The session's messages that may carry the user's pictures (POLISH-176): the transcript and those still waiting for
+   * the agent, also the ones a turn carries across a wait for its server (`carried`), as `waiting` shows them.
+   */
+  private imageMessages(s: LiveSession): AgentMessage[] {
+    return [...s.agent.state.messages, ...s.carried, ...s.pending, ...s.inAgentQueue];
+  }
+
+  /** Names of the images the session's messages carry, sent or still waiting for the agent (POLISH-176). */
+  private takenImages(s: LiveSession): Set<string> {
+    return takenImageNames(this.imageMessages(s));
+  }
+
+  /** An image of the session's user messages by its name (`image.read`, POLISH-176). */
+  readImage(id: string, name: string): { name: string; mimeType: string; data: string } {
+    const s = this.require(id);
+    const found = typeof name === "string" ? findUserImage(this.imageMessages(s), name) : undefined;
+    if (!found?.data) throw new DaemonError("image_not_found", { name: typeof name === "string" ? name : "" });
+    return { name: found.name, mimeType: found.mimeType, data: found.data };
   }
 
   /** Appends user messages that never ran to an idle session's transcript and tells clients. */
@@ -1239,6 +1462,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       // The prompts stay in the transcript without a reply (as the saved record and a restart already
       // had them): `resume` then continues with the task, e.g. a chip's brief that never ran.
       this.keepInTranscript(s, dropped);
+      // A role chosen during a turn an outage interrupted (ROLE-186): that turn ends here.
+      if (s.meta.pendingRole && !s.idleCompaction) this.applyPendingRole(s, { save: false });
       this.setStatus(s, "stopped", undefined, stop);
       void this.persist(s);
       this.notifyParent(s, { status: "stopped" });
@@ -1267,7 +1492,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
    * the parent's chip model (else its model) unless `model` is given. Resolves once the chip exists and its brief is queued.
    * Errors are for the model: plain text, or a `DaemonError` the tool explains.
    */
-  async startTask(parentId: string, input: { title: string; brief: string; model?: string }, signal?: AbortSignal): Promise<SessionMeta> {
+  async startTask(parentId: string, input: { title: string; brief: string; model?: string; groups?: readonly string[]; role?: string }, signal?: AbortSignal): Promise<SessionMeta> {
     this.assertOpen();
     const parent = this.require(parentId);
     if (parent.meta.parentId !== null) throw new Error("A task cannot start tasks of its own (one level of nesting).");
@@ -1280,10 +1505,25 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
           `Wait until one finishes (you will get a message), then start the next one.`,
       );
     }
+    // The tool groups the parent names (TOOL-173): known ones only, an unknown name is the model's error to fix.
+    const groups = input.groups ?? [];
+    if (!Array.isArray(groups)) throw new Error("`groups` must be a list of tool group names.");
+    const unknown = groups.filter((g) => !isToolGroupName(g));
+    if (unknown.length > 0) throw new Error(`Unknown tool group ${unknown.map((g) => `"${String(g)}"`).join(", ")}. Groups: ${TOOL_GROUP_NAMES.join(", ")}.`);
     const own = typeof input.model === "string" && input.model.trim() ? input.model.trim() : null;
+    const chipModel = this.chipModelOf(parent, own);
+    // The chip's role (ROLE-186): the parent names it, an unknown or unfit one is the model's error to fix.
+    const role = typeof input.role === "string" && input.role.trim() ? input.role.trim() : undefined;
+    if (role !== undefined) {
+      const roles = ROLE_IDS.filter((r) => roleDef(r).kinds.includes("chip"));
+      if (!isRoleId(role)) throw new Error(`Unknown role "${role}". Roles of a task: ${roles.join(", ")}.`);
+      const window = roleWindow(this.modelFactory(chipModel.model, chipModel.connectionId ?? parent.meta.model.connectionId).contextWindow);
+      const refusal = roleRefusal(role, "chip", window);
+      if (refusal) throw new Error(`${roleRefusalText(role, refusal)} Roles of a task: ${roles.join(", ")}.`);
+    }
     const release = this.holdTaskPlace(parentId);
     try {
-      return await this.create({ cwd: parent.meta.cwd, prompt: brief, parentId, title: input.title, signal, ...this.chipModelOf(parent, own) });
+      return await this.create({ cwd: parent.meta.cwd, prompt: brief, parentId, title: input.title, signal, ...(groups.length > 0 ? { toolGroups: cleanGroups(groups) } : {}), ...(role !== undefined ? { role } : {}), ...chipModel });
     } finally {
       release();
     }
@@ -1770,9 +2010,13 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     }
     if (s.deleted) return;
     s.deleted = true;
+    s.toolProgress.reset();
     s.chapterCheck?.abort();
     // No dev server for it from now on (one started meanwhile stops too).
     void this.devServers.stopSession(id);
+    // Its pictures go with it (POLISH-176), also those of prompts it dropped before they ran: its own images folder,
+    // never one reached through a link.
+    await this.removeImages(id, this.imagesPlaceOf(s.meta));
     // The «Всегда» rules of a session without a folder were for its folder alone: they go with it, saved
     // before the delete is reported. A failed save is only logged: the session is gone either way, and the
     // next start removes them again (`pruneScratchRules`).
@@ -1818,8 +2062,11 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         console.warn(`[sessions] skipping saved session ${record.id}: not a session record`);
         continue;
       }
-      const { messages, compactions, discardedUsage, truncations, modelChanges, taskNotes, parentOwes, recapWeb, ...saved } = record;
+      const { messages, compactions, discardedUsage, truncations, modelChanges, roleChanges, taskNotes, parentOwes, recapWeb, ...saved } = record;
       const meta: SessionMeta = { ...saved };
+      // A role change that waited for the turn the daemon died with (ROLE-186): applied below, if the session can have it.
+      const pendingRole = isRoleId(meta.pendingRole) ? meta.pendingRole : null;
+      delete meta.pendingRole;
       // A change that waited for the turn the daemon died with (POLISH-085): applied below, if it is one.
       const pendingModel = modelRefOf(meta.pendingModel);
       delete meta.pendingModel;
@@ -1910,6 +2157,14 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         meta.error = { code: "worktree_missing", params: { path: meta.cwd } };
         delete meta.stop;
       }
+      // The role (ROLE-186): a known one for this kind of session, else (a record from before roles, an edited one) the
+      // kind's base role. The model's window is checked once the session is back.
+      const kind = sessionKindOf(meta);
+      if (!isRoleId(meta.role) || !roleDef(meta.role).kinds.includes(kind)) meta.role = baseRole(kind);
+      // The tool groups that were on (TOOL-173): known names only, each once.
+      const groups = cleanGroups(meta.toolGroups);
+      if (groups.length > 0) meta.toolGroups = groups;
+      else delete meta.toolGroups;
       try {
         const unused = discardedUsage && typeof discardedUsage === "object" ? usageOfCounts(discardedUsage) : undefined;
         const s = this.attach(
@@ -1919,6 +2174,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
           unused,
           restoreTruncations(truncations, messages ?? []),
           restoreModelChanges(modelChanges, (messages ?? []).length),
+          restoreRoleChanges(roleChanges, (messages ?? []).length),
         );
         // Its chips' notes it has not read yet (TALK-122) wait for its next turn again.
         s.taskNotes = restoreTaskNotes(taskNotes);
@@ -1939,11 +2195,20 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         if (lastChange && !s.agent.state.messages.slice(lastChange.at).some((m) => m.role === "assistant")) s.fitAfterSwitch = true;
         // The turn it waited for is over (the daemon died with it): the session goes on on the new model.
         const applied = pendingModel !== null && !sameModel(pendingModel, s.meta.model);
-        if (applied) this.applyModel(s, pendingModel);
+        if (applied) this.applyModel(s, pendingModel, { save: false });
+        // Likewise a role chosen during that turn (ROLE-186), then a model window now too small for the role (a profile
+        // changed while the daemon was down).
+        if (pendingRole !== null && pendingRole !== s.meta.role) {
+          s.meta.pendingRole = pendingRole;
+          this.applyPendingRole(s, { save: false });
+        }
+        // Not saved for this alone (a record from before roles, a model now too small): derived again at each start, so a
+        // transient restore error (a missing worktree) is not written over the saved status.
+        this.fitRoleToModel(s, { save: false });
         restored.push({ ...s.meta });
         // A run the daemon died with: saved as stopped now, so the stop keeps its first time.
         // (Not a missing worktree: that may come back with its disk.)
-        if ((meta.status === "stopped" && saved.status !== "stopped") || applied || saved.pendingModel !== undefined) void this.persist(s);
+        if ((meta.status === "stopped" && saved.status !== "stopped") || applied || saved.pendingModel !== undefined || saved.pendingRole !== undefined) void this.persist(s);
       } catch (err) {
         // One bad record must not keep the daemon from starting.
         console.warn(`[sessions] skipping saved session ${record.id}: ${err instanceof Error ? err.message : String(err)}`);
@@ -2463,6 +2728,13 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     return designRoot(meta, this.designsDir);
   }
 
+  /** Session `id`'s drawings root and whether it is a folder the app made (CNV-169); null once deleted. */
+  designRootRef(id: string): { root: string; strict: boolean } | null {
+    const s = this.require(id);
+    if (s.deleted) return null;
+    return { root: this.designRootOf(s.meta), strict: strictDesignRoot(s.meta) };
+  }
+
   /** `design_show` (DES-144): a drawing of the session's root, shown in every client's preview. */
   async showDesign(sessionId: string, path: string): Promise<{ ok: true; path: string; root: string } | { ok: false; code: DesignPathError }> {
     const s = this.require(sessionId);
@@ -2472,6 +2744,13 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     if (!r.ok) return r;
     this.emit({ t: "designShow", id: s.meta.id, path: r.path });
     return { ok: true, path: r.path, root };
+  }
+
+  /** `canvas_show` (CNV-171): canvas `path` (relative to the session's root, read by the tool) shown in every client. */
+  showCanvas(sessionId: string, path: string): void {
+    const s = this.require(sessionId);
+    if (s.deleted) return;
+    this.emit({ t: "canvasShow", id: s.meta.id, path });
   }
 
   /** A new turn starts with a new message: the last turn's plan stays only in its transcript (CHAT-098). */
@@ -2778,6 +3057,125 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   }
 
   /**
+   * Changes the role of session `id` (ROLE-186), a root session or a chip. Between turns it applies at once; while a
+   * turn is under way it waits in `pendingRole` and applies when that ends. Refused for a role the session's kind or
+   * model window does not allow (`role_unavailable`). Clients get the `session` event at once; the promise settles after
+   * the save and fails with `save_failed` if it did not land (the change holds in memory).
+   */
+  async setRole(id: string, to: unknown): Promise<{ role: RoleId; pending: boolean }> {
+    this.assertOpen();
+    const s = this.require(id);
+    if (s.deleting || s.deleted) throw new DaemonError("unknown_session", { id });
+    if (!isRoleId(to)) throw new DaemonError("unknown_role", { role: String(to) });
+    const current = this.roleOf(s);
+    if (to === current) {
+      // The role it has: a change waiting for the turn is taken back.
+      if (s.meta.pendingRole) {
+        delete s.meta.pendingRole;
+        this.emit({ t: "session", session: { ...s.meta } });
+      }
+    } else {
+      // Checked on the model the next turn has: a model chosen during the turn applies before the role.
+      const pending = s.meta.pendingModel;
+      const window = pending ? this.modelFactory(pending.modelId, pending.connectionId).contextWindow : undefined;
+      const refusal = this.roleRefusalOf(s, to, window);
+      if (refusal) throw roleUnavailable(to, refusal);
+      // A turn an outage cut (`turnCarry`) is under way too: its resume goes on in the role it had.
+      if (this.turnUnderWay(s) || s.turnCarry) {
+        if (s.meta.pendingRole !== to) {
+          s.meta.pendingRole = to;
+          this.emit({ t: "session", session: { ...s.meta } });
+        }
+      } else {
+        this.applyRole(s, to, "user", { save: false });
+      }
+    }
+    // Saved even when unchanged: retrying after a failed save must reach the disk.
+    const saveError = await this.persist(s);
+    if (saveError !== null) throw new DaemonError("save_failed", { id }, saveError);
+    return { role: this.roleOf(s), pending: s.meta.pendingRole !== undefined };
+  }
+
+  /** The role session `s` works as now (a record from before ROLE-186 has the base role of its kind). */
+  private roleOf(s: LiveSession): RoleId {
+    return s.meta.role ?? baseRole(sessionKindOf(s.meta));
+  }
+
+  /** Why session `s` on its model now cannot work as `role`; null when it can. */
+  private roleRefusalOf(s: LiveSession, role: RoleId, window = s.agent.state.model.contextWindow): RoleRefusal | null {
+    return roleRefusal(role, sessionKindOf(s.meta), roleWindow(window));
+  }
+
+  /**
+   * Puts session `s` in role `to` now (ROLE-186): its transcript gets the change where it stands, the role's groups turn
+   * on, its tools and prompt (text, `skill_read`) are made again for the next request. `save: false`: the caller saves.
+   */
+  private applyRole(s: LiveSession, to: RoleId, reason: RoleChangeReason, opts: { save?: boolean } = {}): void {
+    const from = this.roleOf(s);
+    // A fallback keeps a pending role the model allows (`fitRoleToModel` drops the others): it applies when the turn ends.
+    if (s.meta.pendingRole === to) delete s.meta.pendingRole;
+    if (from === to) {
+      if (opts.save !== false) void this.persist(s);
+      return;
+    }
+    const record: RoleChangeRecord = { at: s.agent.state.messages.length, from, to, reason, timestamp: Date.now() };
+    s.meta.role = to;
+    s.roleChanges.push(record);
+    // The role's groups (TOOL-173) stay on, like any group, until the session ends. As the start groups: only for a
+    // model window over `SMALL_WINDOW`, else they come on demand.
+    const groups = s.agent.state.model.contextWindow > SMALL_WINDOW ? roleDef(to).groups : [];
+    if (this.opts.toolGroups && groups.length > 0) {
+      const before = s.meta.toolGroups;
+      this.turnOnGroups(s, groups, false);
+      if (s.meta.toolGroups === before) this.composeTools(s);
+    } else this.composeTools(s);
+    this.measureContext(s);
+    // Not activity: `updatedAt` stays, so the sidebar order does not jump.
+    this.emit({ t: "session", session: { ...s.meta } });
+    this.emit({ t: "message", id: s.meta.id, message: roleChangeMessage(record) });
+    if (opts.save !== false) void this.persist(s);
+  }
+
+  /**
+   * A role chosen during the turn (ROLE-186) applies when it ends, if the session can still have it (its model may have
+   * changed meanwhile). `save: false`: the caller saves.
+   */
+  private applyPendingRole(s: LiveSession, opts: { save?: boolean } = {}): void {
+    const to = s.meta.pendingRole;
+    if (!to || s.deleted) return;
+    if (this.roleRefusalOf(s, to)) {
+      delete s.meta.pendingRole;
+      this.emit({ t: "session", session: { ...s.meta } });
+      if (opts.save !== false) void this.persist(s);
+      return;
+    }
+    this.applyRole(s, to, "user", opts);
+  }
+
+  /**
+   * The session's model window is now below what its role needs (ROLE-186): it goes back to the base role of its kind,
+   * with a `roleChange` of reason `small_model`; a pending role that needs more goes too. Returns whether it changed.
+   */
+  private fitRoleToModel(s: LiveSession, opts: { save?: boolean } = {}): boolean {
+    if (s.deleted) return false;
+    let changed = false;
+    if (s.meta.pendingRole && this.roleRefusalOf(s, s.meta.pendingRole)?.reason === "small_model") {
+      delete s.meta.pendingRole;
+      changed = true;
+    }
+    const role = this.roleOf(s);
+    if (this.roleRefusalOf(s, role)?.reason === "small_model") {
+      this.applyRole(s, baseRole(sessionKindOf(s.meta)), "small_model", opts);
+      return true;
+    }
+    if (changed) {
+      this.emit({ t: "session", session: { ...s.meta } });
+      if (opts.save !== false) void this.persist(s);
+    }
+    return changed;
+  }
+
+  /**
    * Keeps a queued session from starting while a model change of it is being checked (POLISH-085, codex round 2):
    * the turn it waits with goes to the model the change picks. Returns the release (which starts the queue).
    */
@@ -2829,6 +3227,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     // Not activity: `updatedAt` stays, so the sidebar order does not jump.
     this.emit({ t: "session", session: { ...s.meta } });
     this.emit({ t: "message", id: s.meta.id, message: modelChangeMessage(record) });
+    // A model too small for the role (ROLE-186): back to the base role, after the model's line.
+    this.fitRoleToModel(s, { save: false });
     // Waiting for a slot or a server of the old connection: the new one's now.
     if (opts.pump !== false && this.queue.includes(s.meta.id)) this.pump();
     if (opts.save !== false) void this.persist(s);
@@ -3107,8 +3507,13 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       const taint = s.meta.webTaint;
       if (taint?.length) call.taint = taintReason(taint);
       else delete call.taint;
+      // A role that does not write code (ROLE-186): the role the turn works as (a change waits for the turn's end).
+      const role = s.meta.role;
+      const writes = role ? roleDef(role).writes : "any";
+      if (role && writes !== "any") call.roleLimit = { role, writes };
+      else delete call.roleLimit;
       const decision = await decide({ ...call, mode }, this.permissions);
-      if (mode === s.meta.permissionMode && revision === this.permissions.revision && taint === s.meta.webTaint) {
+      if (mode === s.meta.permissionMode && revision === this.permissions.revision && taint === s.meta.webTaint && role === s.meta.role) {
         call.mode = mode;
         return decision;
       }
@@ -3142,6 +3547,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   private async callContext(s: LiveSession, tool: string, args: unknown, toolCallId?: string, signal?: AbortSignal): Promise<CallContext> {
     const { cwd, worktree, permissionMode } = s.meta;
     const call: CallContext = { mode: permissionMode, tool, args, cwd, scope: worktree ?? cwd, project: await this.projectOf(s) };
+    if (s.meta.chat) call.chat = true;
     const m = s.mcp?.calls.get(tool);
     if (m) call.mcp = { server: m.server, scope: m.scope, tool: m.tool, readOnly: m.readOnly };
     // Web data in the context (WEB-135 layer 3, WEB-137): its risky calls ask, naming the latest read.
@@ -3415,6 +3821,11 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
 
   /** Where the threshold of the automatic compaction comes from from now on (`compactionThreshold`). */
   /** Where the web settings come from from now on (WEB-135); the network parts the manager got stay. */
+  /** «Группы с начала сессии» (TOOL-173) for new sessions; only with groups on demand and no start groups of its own. */
+  setStartGroups(startGroups: () => readonly ToolGroupName[]): void {
+    if (this.opts.toolGroups && !this.opts.toolGroups.startGroups) this.opts.toolGroups = { ...this.opts.toolGroups, startGroups };
+  }
+
   setWebSettings(settings: () => WebSettings): void {
     this.opts.web = { ...this.opts.web, settings };
     this.webSettingsChanged();
@@ -3464,7 +3875,10 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       this.runs.delete(job);
       if (s.idleCompaction === job) s.idleCompaction = undefined;
       // A model chosen during the compaction (POLISH-085) applies now, before the prompts that waited start.
-      if (s.meta.pendingModel && !s.deleted && !s.idleCompaction && !this.running.has(s.meta.id)) this.applyModel(s, s.meta.pendingModel);
+      // A role chosen then too (ROLE-186), before the queue starts: the model first without starting it.
+      const idle = !s.deleted && !s.idleCompaction && !this.running.has(s.meta.id);
+      if (s.meta.pendingModel && idle) this.applyModel(s, s.meta.pendingModel, { pump: false });
+      if (s.meta.pendingRole && idle) this.applyPendingRole(s);
       // Prompts sent meanwhile waited for it.
       this.pump();
       this.startIdleCompaction(s);
@@ -3542,6 +3956,12 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
    */
   private async contextFor(s: LiveSession, messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> {
     if (!s.deleted && !this.closed && !signal?.aborted) {
+      // Groups on demand (TOOL-173): the window is measured with the prompt this context gets (a `tools_enable` result
+      // made in the last step carries the rules the prompt had until now), not the one composed while it ran.
+      if (this.opts.toolGroups) {
+        const prompt = this.promptOf(s, this.viewOf(s, messages));
+        if (prompt !== undefined) s.agent.state.systemPrompt = prompt;
+      }
       // The first request after a change of the model (POLISH-085): a history over the new window is compacted
       // as after an overflow, whatever the threshold says.
       const overSwitch = s.fitAfterSwitch === true && this.overWindow(s, messages);
@@ -3559,8 +3979,27 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       }
       // What a compaction could not make small enough: the latest step's results (COMPACT-063).
       s.overWindow = this.fitStep(s, messages, false) === "over";
+      // Groups on demand (TOOL-173): a compaction or a cut that shortened a `tools_enable` result puts its rules back in
+      // the prompt; the step is fitted again with that prompt (once: a second change is caught by an overflow).
+      if (this.opts.toolGroups) {
+        const prompt = this.promptOf(s, this.viewOf(s, messages));
+        if (prompt !== undefined && prompt !== s.agent.state.systemPrompt) {
+          s.agent.state.systemPrompt = prompt;
+          s.overWindow = this.fitStep(s, messages, false) === "over";
+        }
+      }
     }
-    return this.foreignMarked(s, this.viewOf(s, messages));
+    return this.modelFacing(s, this.viewOf(s, messages));
+  }
+
+  /**
+   * What the model reads of `view`: other connections' replies marked (`foreignMarked`), and for a model without vision
+   * (POLISH-176) a line in place of each picture the user sent. At every request, the first and an overflow retry, so the
+   * pictures go as pictures after a change to a model that sees them.
+   */
+  private modelFacing(s: LiveSession, view: AgentMessage[]): AgentMessage[] {
+    const marked = this.foreignMarked(s, view);
+    return s.agent.state.model.input.includes("image") ? marked : withoutUserImages(marked);
   }
 
   /**
@@ -3725,7 +4164,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
 
   private contextOf(s: LiveSession): ContextUsage {
     const messages = s.agent.state.messages;
-    const { view, fill } = this.fillOf(s, messages);
+    const { measured: view, fill } = this.fillOf(s, messages);
     const mcp = new Set<unknown>([...(s.mcp?.tools ?? []), ...(s.mcp?.direct?.values() ?? [])]);
     const code = !!s.mcp?.code;
     // Code Mode: `script` comes with the MCP tools (MCP-050), it is how the model calls them.
@@ -3742,7 +4181,19 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       window,
       threshold: this.threshold(),
       ...(s.memory ? { memory: s.memory } : {}),
+      ...(this.groupUsage(s) ?? {}),
     });
+  }
+
+  /** The groups that are on with their tools and rules in tokens (TOOL-173); undefined when none is. */
+  private groupUsage(s: LiveSession): { groups: ToolGroupUsage[] } | undefined {
+    if (!this.opts.toolGroups) return undefined;
+    const available = this.availableGroups(s);
+    const on = (s.meta.toolGroups ?? []).filter((g) => available.includes(g));
+    if (on.length === 0) return undefined;
+    const ctx = this.promptContext(s);
+    const tools = s.agent.state.tools;
+    return { groups: on.map((g) => ({ name: g, tokens: estimateOverhead(renderGroupDoc(g, ctx), tools.filter((t) => groupOfTool(t.name) === g)) })) };
   }
 
   /**
@@ -3761,6 +4212,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     if (model.contextWindow === s.agent.state.model.contextWindow) return;
     s.agent.state.model = model;
     this.measureContext(s);
+    // A profile or a scan made the window too small for the role (ROLE-186).
+    this.fitRoleToModel(s);
   }
 
   /** Measures every session again (the threshold of the automatic compaction changed). */
@@ -3768,20 +4221,44 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     for (const s of this.sessions.values()) this.measureContext(s);
   }
 
-  /** The model's view of `messages` and how full a request with it is. */
-  private fillOf(s: LiveSession, messages: readonly AgentMessage[]): { view: AgentMessage[]; fill: Fill; overhead: number } {
+  /**
+   * The model's view of `messages` and how full a request with it is. The fill counts what the model gets (REL-193):
+   * for a model without vision the line in place of each picture the user sent, not the picture (`modelFacing`); the
+   * view keeps the pictures, for a later model that sees them. `measured` is the view as counted.
+   */
+  private fillOf(s: LiveSession, messages: readonly AgentMessage[]): { view: AgentMessage[]; measured: AgentMessage[]; fill: Fill; overhead: number } {
     const latest = latestView(s.compactions);
     const view = this.viewOf(s, messages);
+    const model = s.agent.state.model;
+    const measured = model.input.includes("image") ? view : withoutUserImages(view);
+    // Pictures the model gets as lines (REL-193, codex round 1): a count made with them as pictures (a compaction's own,
+    // a reply of another model) is too large; only this model's replies after the last other one's count.
+    const lines = measured.some((m, i) => m !== view[i]);
     const overhead = estimateOverhead(s.agent.state.systemPrompt, s.agent.state.tools);
     const usable = latest !== undefined && latest.at <= messages.length;
     const tail = usable ? messages.length - latest.at : 0;
     // Replies made before the latest compaction counted a larger context.
-    const trustFrom = usable ? view.length - tail : 0;
+    let trustFrom = usable ? view.length - tail : 0;
+    if (lines) {
+      // Another model, or the same one on another connection (which may see pictures: codex round 2), as `foreignMarked`.
+      const current = s.meta.model.connectionId;
+      let index: Map<AgentMessage, number> | undefined;
+      const other = measured.findLastIndex((m) => {
+        if (m.role !== "assistant") return false;
+        const a = m as AssistantMessage;
+        if (a.model !== model.id || a.provider !== model.provider) return true;
+        if (s.modelChanges.length === 0) return false;
+        index ??= new Map(messages.map((x, i) => [x, i]));
+        const at = index.get(m);
+        return at !== undefined && connectionAt(s.modelChanges, at) !== current;
+      });
+      trustFrom = Math.max(trustFrom, other + 1);
+    }
     // The compaction's own count of its view holds until a result of that view is cut later (COMPACT-063, astra
     // round 2): then it counts the uncut result, and the estimate of the view as it is now is what holds.
     const stale = usable && s.truncations.some((r) => r.index < latest.at && r.timestamp >= latest.timestamp);
-    const fill = measureFill(view, overhead, trustFrom, usable && !stale ? { tokensAfter: latest.tokensAfter, tail } : undefined);
-    return { view, fill, overhead };
+    const fill = measureFill(measured, overhead, trustFrom, usable && !stale && !lines ? { tokensAfter: latest.tokensAfter, tail } : undefined);
+    return { view, measured, fill, overhead };
   }
 
   /**
@@ -3857,7 +4334,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         trigger,
         at,
         tokensBefore: fill.tokens,
-        tokensAfter: Math.round(fill.scale * (overhead + estimateMessages(result.messages))),
+        // In the units of `tokensBefore` (codex round 2): the lines a model without vision gets for kept pictures.
+        tokensAfter: Math.round(fill.scale * (overhead + estimateMessages(s.agent.state.model.input.includes("image") ? result.messages : withoutUserImages(result.messages)))),
         window,
         kept,
         summarized: Math.max(0, at - kept),
@@ -4008,7 +4486,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
               const replaced = e.type === "done" ? e.message : e.type === "error" ? e.error : undefined;
               if (replaced?.usage) this.addDiscardedUsage(s, usageOfCounts(replaced.usage));
               const view = this.viewOf(s, messages);
-              const again: Context = { ...context, messages: this.foreignMarked(s, view).filter(isLlmMessage) };
+              const again: Context = { ...context, messages: this.modelFacing(s, view).filter(isLlmMessage) };
               ended = false;
               // The reply comes from this request (POLISH-083): its wait is timed from here, not from the
               // refused one before the compaction (the turn's duration still holds both).
@@ -4022,6 +4500,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
                   scratchError = encodeUserError(err);
                 }
               }
+              // Groups on demand (TOOL-173): the prompt made for the compacted view (rules whose result it dropped).
+              if (this.opts.toolGroups) this.syncRequest(s, again);
               await pipe(scratchError !== undefined ? failedReply(model, scratchError) : await stream(model, stableContext(model, again), request));
               return;
             }
@@ -4067,6 +4547,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     discardedUsage?: TokenUsage,
     truncations: TruncationRecord[] = [],
     modelChanges: ModelChangeRecord[] = [],
+    roleChanges: RoleChangeRecord[] = [],
   ): LiveSession {
     const apiKey = this.opts.apiKey ?? "local";
     const prompt = this.opts.systemPrompt;
@@ -4101,9 +4582,21 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       tools.push(...createDrawingTools());
       // A chat has no folder and no `write`: it saves drawings into its own drawings folder.
       if (meta.chat) tools.push(createDesignWriteTool({ dir: chatDesignsDir(this.designsDir, meta.id), afterWrite: this.opts.htmlAfterWrite ?? lintDesignWrite }));
+      // Point edits of a drawing (CNV-170): a chat's in its drawings folder, any other session's in its working folder.
+      tools.push(
+        ...createDesignEditTools({
+          root: () => this.designRootOf(meta),
+          strictRoot: strictDesignRoot(meta),
+          chat: meta.chat === true,
+          afterWrite: this.opts.htmlAfterWrite ?? (meta.chat ? lintDesignWrite : lintDesignEdit),
+          ...(meta.chat ? { maxBytes: MAX_DESIGN_BYTES } : {}),
+        }),
+      );
       // Every session shows its drawings in the clients' preview (DES-144); a chat's root is the folder above.
       tools.push(createDesignShowTool(this, meta.id));
     }
+    // The canvas (CNV-171): in every session, its canvas files in the same root as its drawings.
+    if (this.opts.canvasTools === true) tools.push(...createCanvasTools(this, meta.id));
     // The project's dev server in the background (BRW-155): a chat has no folder to run it in.
     if (!meta.chat && this.opts.devServerTool !== false) tools.push(createDevServerTool(this.devServers, meta.id, meta.cwd, { browser: this.opts.browserTools === true }));
     // The window's built-in browser (BRW-157): in every session, chats and chips included.
@@ -4125,7 +4618,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       initialState: {
         systemPrompt:
           typeof prompt === "function"
-            ? prompt({ cwd: meta.cwd, isChip, editMode: "edit", ...placeOf(meta), ...(memory !== undefined ? { memory } : {}), ...(meta.chat && chatIndex ? { search: true } : {}), ...(webOn ? { web: true } : {}), ...(this.opts.browserTools === true ? { browser: true } : {}) })
+            ? prompt({ cwd: meta.cwd, isChip, editMode: "edit", ...placeOf(meta), ...roleOfPrompt(meta), ...(memory !== undefined ? { memory } : {}), ...(meta.chat && chatIndex ? { search: true } : {}), ...(webOn ? { web: true } : {}), ...(this.opts.browserTools === true ? { browser: true } : {}), ...(this.opts.canvasTools === true ? { canvas: true } : {}) })
             : (prompt ?? ""),
         model,
         tools: webOn ? [...tools, ...webTools] : tools,
@@ -4170,7 +4663,12 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         withRepeatPenalty(request, model, run?.repeatPenalty);
         // Timed from here (POLISH-083): the first output and the end come with the agent's events.
         if (live) live.request = { sentAt: Date.now() };
-        if (live) syncDescribed(live, context.tools);
+        if (live) {
+          // Groups on demand (TOOL-173): the request has the session's tools and prompt as they are now (a group turned
+          // on in the last step, rules that left the context with a compaction).
+          if (this.opts.toolGroups) this.syncRequest(live, context);
+          else syncDescribed(live, context.tools);
+        }
         const first = stream(model, stableContext(model, context), request);
         // A server that refuses the request as too long: compact and ask once more (M6).
         // A reply that loops is cut and ends the turn (POLISH-088).
@@ -4235,9 +4733,13 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       unsubscribe: () => {},
       runSeq: 0,
       loop: new ToolLoopGuard(),
+      toolProgress: new ToolProgressTracker((p) => {
+        if (!s.deleted) this.emit({ t: "toolCallProgress", id: s.meta.id, ...p });
+      }, this.opts.toolProgressIntervalMs, undefined, () => s.meta.chat === true),
       loopVerdicts: new WeakMap(),
       compactions,
       modelChanges,
+      roleChanges,
       ...(discardedUsage ? { discardedUsage } : {}),
       truncations,
       cuts: new WeakMap(),
@@ -4247,6 +4749,9 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     live = s;
     s.unsubscribe = agent.subscribe((event) => this.onAgentEvent(s, event));
     this.sessions.set(meta.id, s);
+    // Tool groups on demand (TOOL-173): the core, `tools_enable`, the groups that are on, and a prompt that lists them.
+    // A role with skills (ROLE-186): `skill_read`; with tools of its own (ROLE-191): those.
+    if (this.opts.toolGroups || roleSkillsOf(meta).length > 0 || roleToolNamesOf(meta).length > 0) this.composeTools(s);
     this.measureContext(s, false);
     return s;
   }
@@ -4264,7 +4769,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   /** Runs a git change after the earlier ones have settled. */
   /**
    * pi's `beforeToolCall` of the session (and of the calls a `script` makes): the permission check, then, for an
-   * allowed `write` or `edit` of a root session still without its branch, the branch before the file changes (CHIP-112).
+   * allowed `write`, `edit`, point edit of a drawing (CNV-170) or canvas change (CNV-171) of a root session still without its branch, the branch before the file changes (CHIP-112).
    */
   private async beforeTool(
     s: LiveSession,
@@ -4274,7 +4779,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   ): Promise<BeforeToolCallResult | undefined> {
     const result = await this.checkPermission(s, ctx, signal, parentToolCallId);
     const tool = ctx.toolCall.name;
-    if (result?.block || (tool !== "write" && tool !== "edit") || !needsBranch(s.meta)) return result;
+    // The point edits of a drawing (CNV-170) and the canvas changes (CNV-171) change a file too.
+    if (result?.block || (tool !== "write" && tool !== "edit" && !DESIGN_EDIT_TOOLS.has(tool) && !CANVAS_WRITE_TOOLS.has(tool)) || !needsBranch(s.meta)) return result;
     try {
       await this.ensureBranch(s);
     } catch (err) {
@@ -4447,8 +4953,20 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
    * Queues a user message: a follow-up of a running session (or steering with `steer`: read after the
    * current tool calls), else a new run. `origin` marks a message the daemon wrote for someone else.
    */
-  private enqueuePrompt(s: LiveSession, text: string, origin?: MessageOrigin, steer = false, source?: MessageSource, web?: WebTaintSource[]): void {
-    const msg: MarkedUserMessage = { role: "user", content: source ? withSourceMarker(source, text) : text, timestamp: Date.now() };
+  private enqueuePrompt(
+    s: LiveSession,
+    text: string,
+    origin?: MessageOrigin,
+    steer = false,
+    source?: MessageSource,
+    web?: WebTaintSource[],
+    images: readonly SavedImage[] = [],
+  ): void {
+    // The user's words (or the parent's, for a chip) turn groups on before the model reads them (TOOL-173).
+    if (!origin || origin.kind === "parent") this.autoEnableGroups(s, text);
+    const msg: MarkedUserMessage = { role: "user", content: userContent(source ? withSourceMarker(source, text) : text, images), timestamp: Date.now() };
+    // The pictures' names (POLISH-176): the transcript shows them, a model without vision reads them in its line.
+    if (images.length > 0) msg.images = images.map((x) => x.name);
     if (origin) msg.origin = origin;
     if (source) msg.source = source;
     // From a session with web data in its context (WEB-137): this one has it too from now. Added after the chips'
@@ -4728,6 +5246,12 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       this.emitUnreportedFailure(s);
       this.applyModel(s, s.meta.pendingModel, { save: false, pump: false });
     }
+    // A role chosen during the turn (ROLE-186): the next turn works as it.
+    if (s.meta.pendingRole && !s.deleted && !lost) {
+      // The turn's failed reply goes to clients before the change, where the snapshot has it.
+      this.emitUnreportedFailure(s);
+      this.applyPendingRole(s, { save: false });
+    }
     if (lost) {
       this.waitForServer(s);
       return;
@@ -4983,6 +5507,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
 
   /** How the run ended; the session itself is not changed. */
   private finishRun(s: LiveSession): RunOutcome {
+    s.toolProgress.reset();
     this.emitUnreportedFailure(s);
     const lastAssistant = findLast(s.agent.state.messages, (m): m is AssistantMessage => m.role === "assistant");
     this.markTurnChanges(s, lastAssistant);
@@ -5133,6 +5658,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       s.agent.state.model = model;
       s.apiKey = apiKey;
       this.applyRunSettings(s, run);
+      // The model as the server has it now may be too small for the role (ROLE-186): the turn starts in the base role.
+      this.fitRoleToModel(s, { save: false });
       return true;
     } catch (err) {
       s.preparing = undefined;
@@ -5162,38 +5689,184 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
    * session gets `script` to call them, and the system prompt its Code Mode section.
    */
   private applyTools(s: LiveSession): void {
+    this.composeTools(s);
+    this.measureContext(s);
+  }
+
+  /**
+   * The agent's tools and system prompt as `applyTools` describes them. With groups on demand (TOOL-173) the own tools
+   * are the core and `tools_enable` first, then the MCP tools, then the groups that are on in the order they came on
+   * (a group turned on changes the end of the list, so the prompt cache keeps as much as it can).
+   */
+  private composeTools(s: LiveSession): void {
     const base = s.editMode === "write" ? s.tools.filter((t) => t.name !== "edit") : s.tools;
     // The web tools (WEB-135) are the session's own while on (the Code Mode sandbox exposes only the file tools).
     const own = s.webOn ? [...base, ...s.webTools] : base;
+    let core = own;
+    let extra: AgentTool<any>[] = [];
+    if (this.opts.toolGroups) {
+      const available = this.availableGroups(s);
+      core = own.filter((t) => groupOfTool(t.name) === undefined);
+      if (available.length > 0) core.push(this.enableToolOf(s, available));
+      const on = (s.meta.toolGroups ?? []).filter((g) => available.includes(g));
+      extra = on.flatMap((g) => own.filter((t) => groupOfTool(t.name) === g));
+    }
+    // The role's skills (ROLE-186): `skill_read` in the core while the role has some.
+    const skill = this.skillToolOf(s);
+    if (skill) core = [...core, skill];
+    // The role's own tools (ROLE-191), in the core after `skill_read`.
+    core = [...core, ...this.roleToolsOf(s)];
     const code = s.mcp?.code;
     if (code) {
       const script = createScriptTool({
         cwd: s.meta.cwd,
-        tools: own,
+        tools: [...core, ...extra],
         mcp: code,
         gate: this.scriptGate(s),
         onCall: (e) => this.emitScriptCall(s, e),
         onDone: (id, details) => s.scripts.set(id, details),
       });
-      s.agent.state.tools = [...own, script, ...s.mcp!.tools, ...describedTools(s)];
+      s.agent.state.tools = [...core, script, ...s.mcp!.tools, ...extra, ...describedTools(s)];
     } else {
-      s.agent.state.tools = s.mcp ? [...own, ...s.mcp.tools] : own;
+      s.agent.state.tools = s.mcp ? [...core, ...s.mcp.tools, ...extra] : [...core, ...extra];
     }
+    const prompt = this.promptOf(s, modelView(s.agent.state.messages, latestView(s.compactions)));
+    if (prompt !== undefined) s.agent.state.systemPrompt = prompt;
+  }
+
+  /**
+   * The session's system prompt for a request with `messages` in its context (undefined: a fixed prompt). With groups on
+   * demand (TOOL-173) it lists the session's groups and carries the rules of those that are on and whose `tools_enable`
+   * result is not among `messages` (turned on by a rule, or the result gone with a compaction).
+   */
+  private promptOf(s: LiveSession, messages: readonly { role: string }[]): string | undefined {
     const prompt = this.opts.systemPrompt;
-    if (typeof prompt === "function") {
-      s.agent.state.systemPrompt = prompt({
-        cwd: s.meta.cwd,
-        isChip: s.meta.parentId !== null,
-        editMode: s.editMode,
-        codeMode: !!code,
-        ...placeOf(s.meta),
-        ...(s.memory !== undefined ? { memory: s.memory } : {}),
-        ...(s.meta.chat && this.opts.chatIndex ? { search: true } : {}),
-        ...(s.webOn ? { web: true } : {}),
-        ...(this.opts.browserTools === true ? { browser: true } : {}),
-      });
+    if (typeof prompt !== "function") return undefined;
+    const ctx = this.promptContext(s);
+    if (this.opts.toolGroups) {
+      const available = this.availableGroups(s);
+      const given = enabledByResult(messages);
+      ctx.groups = available.map((g) => ({ name: g, line: groupDef(g).line }));
+      ctx.groupDocs = (s.meta.toolGroups ?? []).filter((g) => available.includes(g) && !given.has(g));
     }
-    this.measureContext(s);
+    return prompt(ctx);
+  }
+
+  private promptContext(s: LiveSession): Parameters<Extract<NonNullable<SessionManagerOptions["systemPrompt"]>, Function>>[0] {
+    return {
+      cwd: s.meta.cwd,
+      isChip: s.meta.parentId !== null,
+      editMode: s.editMode,
+      codeMode: !!s.mcp?.code,
+      ...placeOf(s.meta),
+      ...roleOfPrompt(s.meta),
+      ...(s.memory !== undefined ? { memory: s.memory } : {}),
+      ...(s.meta.chat && this.opts.chatIndex ? { search: true } : {}),
+      ...(s.webOn ? { web: true } : {}),
+      ...(this.opts.browserTools === true ? { browser: true } : {}),
+      ...(this.opts.canvasTools === true ? { canvas: true } : {}),
+    };
+  }
+
+  /** The groups session `s` has now (TOOL-173): those with a tool among its own (the web tools while on), in registry order. */
+  private availableGroups(s: LiveSession): ToolGroupName[] {
+    const own = s.webOn ? [...s.tools, ...s.webTools] : s.tools;
+    const names = new Set(own.map((t) => groupOfTool(t.name)));
+    return TOOL_GROUP_NAMES.filter((g) => names.has(g));
+  }
+
+  /** `tools_enable` naming `available` (TOOL-173): the same tool while the list stays. */
+  private enableToolOf(s: LiveSession, available: readonly ToolGroupName[]): AgentTool<any> {
+    const key = available.join(",");
+    if (s.enableTool?.groups !== key) s.enableTool = { groups: key, tool: createToolsEnableTool(this, s.meta.id, available) };
+    return s.enableTool.tool;
+  }
+
+  /** `skill_read` for the session's role now (ROLE-186): the same tool while the role stays; none for a role without skills. */
+  private skillToolOf(s: LiveSession): AgentTool<any> | undefined {
+    const role = s.meta.role ?? baseRole(sessionKindOf(s.meta));
+    const skills = roleDef(role).skills;
+    if (skills.length === 0) return undefined;
+    if (s.skillTool?.role !== role) s.skillTool = { role, tool: createSkillReadTool(this, s.meta.id, skills.map((k) => k.name)) };
+    return s.skillTool.tool;
+  }
+
+  /** The tools of the session's role now (ROLE-191): the same ones while the role stays; none for a base role. */
+  private roleToolsOf(s: LiveSession): AgentTool<any>[] {
+    const role = s.meta.role ?? baseRole(sessionKindOf(s.meta));
+    if (s.roleTools?.role !== role) s.roleTools = { role, tools: roleDef(role).tools.map((name) => ROLE_TOOLS[name]()) };
+    return s.roleTools.tools;
+  }
+
+  /** `skill_read` (ROLE-186): see `SkillReadHost`. */
+  readRoleSkill(sessionId: string, name: string): { role: RoleId; skill: string; doc: string } {
+    const s = this.require(sessionId);
+    const role = s.meta.role ?? baseRole(sessionKindOf(s.meta));
+    const skills = roleDef(role).skills;
+    const skill = skills.find((k) => k.name === name);
+    if (!skill) throw new Error(skills.length === 0 ? `Your role has no skills.` : `Unknown skill "${name}". Skills of your role: ${skills.map((k) => k.name).join(", ")}.`);
+    return { role, skill: skill.name, doc: skill.doc };
+  }
+
+  /**
+   * A request about to go out (TOOL-173): its prompt made for its context and its tools (pi's array of the run, which pi
+   * also looks the calls up in) set in place to the session's.
+   */
+  private syncRequest(s: LiveSession, context: Context): void {
+    const prompt = this.promptOf(s, context.messages);
+    if (prompt !== undefined) {
+      s.agent.state.systemPrompt = prompt;
+      context.systemPrompt = prompt;
+    }
+    const tools = s.agent.state.tools;
+    if (!context.tools) return;
+    if (tools.length === context.tools.length && tools.every((t, i) => t === context.tools![i])) return;
+    context.tools.splice(0, context.tools.length, ...(tools as Context["tools"] & object));
+  }
+
+  /** `tools_enable` (TOOL-173): see `ToolsEnableHost`. */
+  enableToolGroup(sessionId: string, name: string): { group: ToolGroupName; doc: string; already: boolean } {
+    const s = this.require(sessionId);
+    const available = this.availableGroups(s);
+    if (!isToolGroupName(name)) throw new Error(`Unknown tool group "${name}". Groups: ${available.join(", ")}.`);
+    if (!available.includes(name)) {
+      const why = name === "web" && s.webTools.length > 0 ? " now: web search is off in the settings" : "";
+      throw new Error(`The group "${name}" is not available in this session${why}. Groups: ${available.join(", ")}.`);
+    }
+    const already = (s.meta.toolGroups ?? []).includes(name);
+    if (!already) this.turnOnGroups(s, [name]);
+    return { group: name, doc: renderGroupDoc(name, this.promptContext(s)), already };
+  }
+
+  /**
+   * Turns groups on in session `s` (TOOL-173): the ones it has and that are not on yet, after those that are. Clients
+   * hear of it, and it is saved at once (a restart keeps it). `emit` false: a session being made, the caller tells the
+   * clients and its first save keeps them.
+   */
+  private turnOnGroups(s: LiveSession, names: readonly ToolGroupName[], emit = true): void {
+    if (!this.opts.toolGroups || s.deleted) return;
+    // Only the groups the session has now (the web tools while web is on): a group turned on stays in the record.
+    const possible = new Set(this.availableGroups(s));
+    const current = s.meta.toolGroups ?? [];
+    const add = names.filter((g, i) => possible.has(g) && !current.includes(g) && names.indexOf(g) === i);
+    if (add.length === 0) return;
+    s.meta.toolGroups = [...current, ...add];
+    // A session being made: its usage goes out with its first `session` event, after `created`.
+    this.composeTools(s);
+    this.measureContext(s, emit);
+    if (!emit) return;
+    this.emit({ t: "session", session: { ...s.meta } });
+    void this.persist(s);
+  }
+
+  /**
+   * A message from the user (or the parent, for a chip) turns on the groups it asks for (TOOL-173): words and links by
+   * `autoGroups`, and the preview's comments (`drawing`). No model call.
+   */
+  private autoEnableGroups(s: LiveSession, text: string): void {
+    if (!this.opts.toolGroups) return;
+    const add = autoGroups(text, new Set(this.availableGroups(s)));
+    if (add.length > 0) this.turnOnGroups(s, add);
   }
 
   /**
@@ -5511,6 +6184,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     if (s.discardedUsage) record.discardedUsage = { ...s.discardedUsage };
     if (s.truncations.length > 0) record.truncations = s.truncations.map((r) => ({ ...r }));
     if (s.modelChanges.length > 0) record.modelChanges = s.modelChanges.map((r) => ({ ...r, from: { ...r.from }, to: { ...r.to } }));
+    if (s.roleChanges.length > 0) record.roleChanges = s.roleChanges.map((r) => ({ ...r }));
     if (s.taskNotes.length > 0) record.taskNotes = s.taskNotes.map((n) => ({ ...n }));
     if (s.recapWeb?.length) record.recapWeb = s.recapWeb.map((x) => ({ ...x }));
     if (s.parentOwes?.length) record.parentOwes = s.parentOwes.map(({ requestId, question, why }) => ({ requestId, question, ...(why ? { why } : {}) }));
@@ -5593,9 +6267,11 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         }
         if (e.type === "text_delta") this.emit({ t: "delta", id, kind: "text", delta: e.delta });
         else if (e.type === "thinking_delta") this.emit({ t: "delta", id, kind: "thinking", delta: e.delta });
+        else s.toolProgress.event(e);
         break;
       }
       case "message_end": {
+        s.toolProgress.reset();
         this.questionSeen(event.message);
         const queued = s.inAgentQueue.indexOf(event.message);
         if (queued >= 0) s.inAgentQueue.splice(queued, 1);
@@ -6077,6 +6753,22 @@ function describedTools(s: LiveSession): AgentTool<any>[] {
 }
 
 /**
+ * The groups whose rules a `tools_enable` result among `messages` gives the model (TOOL-173): the result as it was made,
+ * not one a cut or a compaction shortened (it keeps its details, but no longer the rules).
+ */
+export function enabledByResult(messages: readonly { role: string }[]): Set<ToolGroupName> {
+  const out = new Set<ToolGroupName>();
+  for (const m of messages) {
+    if (m.role !== "toolResult") continue;
+    const r = m as { toolName?: string; isError?: boolean; content?: unknown; details?: { group?: unknown; doc?: unknown; chars?: unknown } };
+    if (r.toolName !== TOOLS_ENABLE_TOOL || r.isError || r.details?.doc !== true || !isToolGroupName(r.details.group)) continue;
+    const text = Array.isArray(r.content) ? r.content.map((c: { type?: string; text?: string }) => (c.type === "text" ? (c.text ?? "") : "")).join("") : "";
+    if (typeof r.details.chars === "number" && text.length === r.details.chars) out.add(r.details.group);
+  }
+  return out;
+}
+
+/**
  * The tools of a request as the session has them now (MCP-110): pi takes the agent's tools once, at the start
  * of a run, and looks a call's tool up in that same array, so the described tools go into it (in place) before
  * each request, and the ones no longer described leave it.
@@ -6205,20 +6897,22 @@ export function resultImages(content: readonly { type: string; data?: unknown; m
  */
 export function capSnapshotImages(messages: ChatMessage[], budget = MAX_SNAPSHOT_IMAGES_BASE64): ChatMessage[] {
   let left = budget;
-  const out = messages.slice();
-  for (let i = out.length - 1; i >= 0; i--) {
-    const m = out[i]!;
-    if (m.role !== "toolResult" || !m.images?.some((x) => x.data !== undefined)) continue;
-    const images = m.images.map((x) => {
+  const fit = <T extends { data?: string }>(images: readonly T[]): T[] =>
+    images.map((x) => {
       if (x.data === undefined) return x;
       if (x.data.length <= left) {
         left -= x.data.length;
         return x;
       }
       const { data: _data, ...named } = x;
-      return named;
+      return named as T;
     });
-    out[i] = { ...m, images };
+  const out = messages.slice();
+  for (let i = out.length - 1; i >= 0; i--) {
+    const m = out[i]!;
+    // The user's pictures (POLISH-176) share the budget; one left without data is read with `image.read`.
+    if ((m.role !== "toolResult" && m.role !== "user") || !m.images?.some((x) => x.data !== undefined)) continue;
+    out[i] = m.role === "user" ? { ...m, images: fit(m.images) } : { ...m, images: fit(m.images) };
   }
   return out;
 }
@@ -6228,6 +6922,8 @@ export function toChatMessage(m: AgentMessage, llmUrl = ""): ChatMessage | null 
   switch (m.role) {
     case "user": {
       const msg: ChatMessage = { role: "user", text: textOf(m.content), timestamp: m.timestamp };
+      const images = userImagesOf(m);
+      if (images.length > 0) msg.images = images;
       const origin = (m as MarkedUserMessage).origin;
       if (origin && typeof origin === "object") msg.origin = origin;
       const source = (m as MarkedUserMessage).source;
@@ -6312,7 +7008,7 @@ export function toChatMessage(m: AgentMessage, llmUrl = ""): ChatMessage | null 
       const browser = isBrowserTool(m.toolName) && !m.isError ? browserInfoOf(m.details) : undefined;
       if (browser) msg.browser = browser;
       // Design findings of a drawn `.html` file (DES-143), for the GUI's file card.
-      const htmlLint = (m.toolName === "write" || m.toolName === "edit" || m.toolName === DESIGN_WRITE_TOOL) && !m.isError ? htmlLintOf(m.details) : undefined;
+      const htmlLint = (m.toolName === "write" || m.toolName === "edit" || m.toolName === DESIGN_WRITE_TOOL || DESIGN_EDIT_TOOLS.has(m.toolName)) && !m.isError ? htmlLintOf(m.details) : undefined;
       if (htmlLint) msg.htmlLint = htmlLint;
       // An MCP tool's details name its server and tool (`McpToolDetails`).
       const ref = m.toolName.startsWith("mcp__") ? mcpRefOf(m.details) : undefined;
@@ -6502,8 +7198,14 @@ export function webFetchOf(details: unknown): WebFetchResult | undefined {
 
 /** `design_write`'s after-write hook by default: the same HTML linter as `write` / `edit` (DES-143), `lint` in details. */
 export const lintDesignWrite: HtmlAfterWrite = (path, html) => {
-  // A chat has no `edit`: the fix is another `design_write` of the same name (DES-150).
-  const lint = lintAfterWrite(path, html, `design_write (the same name: ${JSON.stringify(basename(path))})`);
+  // A chat has no `edit`: the fix is `design_edit` or another `design_write` of the same name (DES-150, CNV-170).
+  const lint = lintAfterWrite(path, html, `design_edit, or design_write (the same name: ${JSON.stringify(basename(path))})`);
+  return lint ? { text: lint.text, details: { lint: lint.summary } } : undefined;
+};
+
+/** The point edits' after-write hook outside a chat (CNV-170): the HTML linter, fixed with `design_edit` (in any edit mode). */
+export const lintDesignEdit: HtmlAfterWrite = (path, html) => {
+  const lint = lintAfterWrite(path, html, "design_edit");
   return lint ? { text: lint.text, details: { lint: lint.summary } } : undefined;
 };
 
@@ -6596,4 +7298,22 @@ function chatRulesKey(id: string): string {
 /** The place flags the prompt and MCP hooks take: `chat`, `scratch` or none. */
 function placeOf(meta: Pick<SessionMeta, "scratch" | "chat">): { chat: true } | { scratch: true } | Record<string, never> {
   return meta.chat ? { chat: true } : meta.scratch ? { scratch: true } : {};
+}
+
+/** The role part of a session's prompt context (ROLE-186): absent for a base role, so its prompt stays as it was. */
+function roleOfPrompt(meta: SessionMeta): { role?: string } {
+  const text = meta.role ? rolePrompt(meta.role) : "";
+  return text ? { role: text } : {};
+}
+
+/** The skills of a session's role (ROLE-186). */
+function roleSkillsOf(meta: SessionMeta): readonly { name: string }[] {
+  return meta.role ? roleDef(meta.role).skills : [];
+}
+
+/** How each role tool (ROLE-191) is made. */
+const ROLE_TOOLS: Record<RoleToolName, () => AgentTool<any>> = { color_contrast: createColorContrastTool };
+
+function roleToolNamesOf(meta: SessionMeta): readonly string[] {
+  return meta.role ? roleDef(meta.role).tools : [];
 }

@@ -4,7 +4,7 @@
 // the model gets (after compaction and cut results, Code Mode's tools as they go), scaled so the parts add up
 // to the total.
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
-import type { ContextCategories, ContextUsage } from "../protocol.ts";
+import type { ContextCategories, ContextUsage, ToolGroupUsage } from "../protocol.ts";
 import { estimateMessage, estimateOverhead, estimateText } from "./core.ts";
 
 type ToolDef = { name: string; description?: string; parameters?: unknown };
@@ -27,6 +27,8 @@ export interface ContextUsageInput {
   autoCompactAt?: number;
   /** The memory digest inside `systemPrompt` (MEM-128): its part of the prompt's tokens is `memory`. */
   memory?: string;
+  /** The tool groups that are on (TOOL-173), each with its estimate: passed on as they are. */
+  groups?: ToolGroupUsage[];
 }
 
 /** The parts of the used tokens, in the order clients draw them. */
@@ -61,6 +63,7 @@ export function contextUsage(input: ContextUsageInput): ContextUsage {
   if (input.memory && estimates.systemPrompt > 0) {
     out.memory = Math.min(categories.systemPrompt, Math.round((categories.systemPrompt * Math.ceil(estimateText(input.memory))) / estimates.systemPrompt));
   }
+  if (input.groups && input.groups.length > 0) out.groups = input.groups.map((g) => ({ ...g }));
   return out;
 }
 

@@ -22,7 +22,7 @@ export const COMMENT_MAX = 2000;
 // --- Messages of the bridge -------------------------------------------------------------------------------------
 
 /** What the frame said, checked: a pick, the anchors' rects, «ready» (send the mode and the anchors), Escape. */
-export type BridgeEventChecked = { type: "ready" } | { type: "escape" } | { type: "pick"; target: BridgeTarget } | { type: "rects"; rects: BridgeAnchorRect[] };
+export type BridgeEventChecked = { type: "ready" } | { type: "escape" } | { type: "exit" } | { type: "pick"; target: BridgeTarget } | { type: "rects"; rects: BridgeAnchorRect[] };
 
 const COORD = 100_000;
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? Math.max(-COORD, Math.min(COORD, Math.round(v))) : null);
@@ -71,7 +71,7 @@ function targetOf(v: unknown): BridgeTarget | null {
 /** A message of the bridge, checked; null for anything else (another frame's or the page's own messages). */
 export function checkBridgeEvent(data: unknown): BridgeEventChecked | null {
   if (!isObj(data) || data.ns !== BRIDGE_NS) return null;
-  if (data.type === "ready" || data.type === "escape") return { type: data.type };
+  if (data.type === "ready" || data.type === "escape" || data.type === "exit") return { type: data.type };
   if (data.type === "pick") {
     const target = targetOf(data.target);
     return target ? { type: "pick", target } : null;

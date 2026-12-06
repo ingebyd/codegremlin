@@ -1,7 +1,8 @@
 // Loading a model when the user picks it (CONN-120): a pick (`models.autoload`, `create`, `setModel`) starts the
-// load on a server that can load (LM Studio's native API, llama.app's `POST /models/load`) when the model is not
+// load on a server that can load (LM Studio's native API, llama.app's `POST /models/load`, oMLX's
+// `POST /v1/models/{id}/load`, CONN-169) when the model is not
 // in memory; a turn on the model waits for the load to end; the model a session leaves is unloaded when the app
-// loaded it and no session uses it any more.
+// loaded it and no session uses it any more (not on oMLX, CONN-169: its unload aborts other clients' requests).
 // A turn's start (CONN-140): the server may have unloaded the model after idle. `beforeTurn` asks it quickly; an
 // unloaded model is loaded like a pick (the turn waits), or, on a server that loads only on request, shown as
 // loading until the reply's first output.
@@ -10,6 +11,7 @@ import { typeOf, urlOf, type ConnectionConfig } from "./connections.ts";
 import { DaemonError, toUserError } from "./errors.ts";
 import { llamaLoadStart, llamaModelStatus, llamaUnload, lmStudioList, loadModel, serverRoot, unloadModel, type LoadOptions } from "./model-scan.ts";
 import type { ModelsProbe } from "./models.ts";
+import { omlxLoad, omlxLoadProgress, omlxModelState } from "./omlx.ts";
 import type { ProfileRegistry } from "./profiles.ts";
 import type { ModelLoadState, SessionModelRef, UserError } from "./protocol.ts";
 
@@ -72,13 +74,19 @@ interface Owned {
 
 const keyOf = (r: SessionModelRef) => `${r.connectionId}\u0000${r.modelId}`;
 
+/** Server types whose models the daemon loads on a pick and asks about at a turn's start. */
+const canAutoload = (type: string) => type === "lmstudio" || type === "llama.app" || type === "omlx";
+
+/** A server in `noLoadRoute`: its type and URL. */
+const routeKey = (c: ConnectionConfig) => `${typeOf(c)}\u0000${urlOf(c)}`;
+
 export class ModelAutoloader {
   private readonly loads = new Map<string, Load>();
   private readonly owned = new Map<string, Owned>();
   private readonly unloading = new Map<string, Promise<void>>();
   /** Models a session left while their load still ran: released again when it ends. */
   private readonly releaseAfterLoad = new Set<string>();
-  /** llama.app servers (by URL) without `POST /models/load`: they load on the first request. */
+  /** Servers (by type and URL) without a load route (llama.app, an older oMLX): they load on the first request. */
   private readonly noLoadRoute = new Set<string>();
   private readonly replyWaits = new Map<string, ReplyWait>();
   private stopped = false;
@@ -120,7 +128,7 @@ export class ModelAutoloader {
     const c = this.deps.connections.get(ref.connectionId);
     if (!c) return null;
     const type = typeOf(c);
-    if (type !== "lmstudio" && type !== "llama.app") return null;
+    if (!canAutoload(type)) return null;
     const cur = this.loads.get(keyOf(ref));
     if (cur && cur.status !== "failed") return this.waitLoad(ref, cur);
     return this.wake(ref, c, signal).catch(() => ({}));
@@ -145,7 +153,7 @@ export class ModelAutoloader {
     // Another connection to the same server loads the model already: no second copy.
     const twin = this.sameServerLoad(ref, c);
     if (twin) return this.waitTwin(ref, twin);
-    if (state === "unloaded" && !(typeOf(c) === "llama.app" && this.noLoadRoute.has(urlOf(c)))) {
+    if (state === "unloaded" && !this.noLoadRoute.has(routeKey(c))) {
       this.request(ref, true);
       const l = this.loads.get(k);
       return l && l.status !== "failed" ? this.waitLoad(ref, l) : {};
@@ -237,6 +245,7 @@ export class ModelAutoloader {
 
   private async readState(ref: SessionModelRef, c: ConnectionConfig, ms: number): Promise<"loaded" | "unloaded" | "loading" | null> {
     const apiKey = await this.deps.connections.keyOf(c);
+    if (typeOf(c) === "omlx") return omlxModelState(c, apiKey, ref.modelId, ms);
     if (typeOf(c) === "lmstudio") {
       const list = await lmStudioList(urlOf(c), apiKey, ms);
       if (list.kind !== "models") return null;
@@ -262,8 +271,8 @@ export class ModelAutoloader {
     const c = this.deps.connections.get(ref.connectionId);
     if (!c) return;
     const type = typeOf(c);
-    if (type !== "lmstudio" && type !== "llama.app") return;
-    if (type === "llama.app" && this.noLoadRoute.has(urlOf(c))) {
+    if (!canAutoload(type)) return;
+    if (this.noLoadRoute.has(routeKey(c))) {
       if (cur) this.finish(k, ref);
       return;
     }
@@ -377,10 +386,22 @@ export class ModelAutoloader {
       const contextLength = this.deps.profiles?.get(ref.connectionId, ref.modelId)?.contextWindow;
       const { instanceId } = await loadModel(c, apiKey, ref.modelId, contextLength, this.deps.options);
       this.owned.set(k, { url, instanceId });
+    } else if (typeOf(c) === "omlx") {
+      // oMLX answers when the load ended: shown loading until then. A load already under way (another client,
+      // oMLX's own preload) is followed, not asked for twice. The app never owns an oMLX model: its unload aborts
+      // the requests of every client on the model, and oMLX evicts models by its own memory limit.
+      this.show(ref, load);
+      if (model.loading) {
+        await this.untilOmlxLoaded(c, apiKey, ref);
+      } else if ((await omlxLoad(c, apiKey, ref.modelId, this.deps.options?.timeoutMs)) === "unsupported") {
+        this.noLoadRoute.add(routeKey(c));
+        load.noRoute = true;
+        return;
+      }
     } else {
       const started = await llamaLoadStart(c, apiKey, ref.modelId, this.deps.options);
       if (started === "unsupported") {
-        this.noLoadRoute.add(url);
+        this.noLoadRoute.add(routeKey(c));
         load.noRoute = true;
         return;
       }
@@ -398,6 +419,20 @@ export class ModelAutoloader {
     load.since = Date.now();
     delete load.error;
     if (!this.stopped) this.deps.publish({ ...ref, status: "loading", since: load.since });
+  }
+
+  /** Follows a load oMLX runs already until the model is in memory. */
+  private async untilOmlxLoaded(c: ConnectionConfig, apiKey: string | undefined, ref: SessionModelRef): Promise<void> {
+    const until = Date.now() + (this.deps.options?.timeoutMs ?? 600_000);
+    const pollMs = this.deps.options?.pollMs ?? 1000;
+    for (;;) {
+      // A refused key or a model gone from the list ends the wait at once; a status that could not be read is retried.
+      const st = await omlxLoadProgress(c, apiKey, ref.modelId, 3000);
+      if (st === "loaded") return;
+      if (st === "unloaded") throw new DaemonError("model_load_failed", { connectionId: ref.connectionId, modelId: ref.modelId }, "the server did not load the model");
+      if (Date.now() >= until || this.stopped) throw new DaemonError("model_load_failed", { connectionId: ref.connectionId, modelId: ref.modelId }, "the load did not end in time");
+      await Bun.sleep(pollMs);
+    }
   }
 
   /** Follows a llama.app load until the server has the model in memory, or says the start failed. */

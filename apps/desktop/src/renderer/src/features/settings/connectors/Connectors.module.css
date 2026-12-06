@@ -15,10 +15,10 @@
   align-items: center;
   gap: 8px;
 }
-/* Links under the head, 24 in as the hints. */
-.footer {
-  padding-top: 0;
-  padding-left: 24px;
+/* An icon action in the head (POLISH-185): 22 tall in the 18 head, as «Добавить» sits in it. */
+.rowIcon {
+  flex: none;
+  margin: -2px 0;
 }
 /* The token field: label, the masked field with its buttons, where to get one. */
 .token {
@@ -94,4 +94,24 @@
   letter-spacing: 0.12em;
   line-height: 1;
   user-select: all;
+}
+/* MCP-181: «Доступ» of a connected connector, 24 in as the hints. */
+.access {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding-left: 24px;
+}
+.accessLabel {
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 18px;
+}
+.accessHint {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
 }
