@@ -57,6 +57,7 @@ import { panel092Ru } from "./panel092";
 import { polish084Ru } from "./polish084";
 import { polish085Ru } from "./polish085";
 import { role187Ru } from "./role187";
+import { role198Ru } from "./role198";
 import { polish087Ru } from "./polish087";
 import { chat096Ru } from "./chat096";
 import { panel093Ru } from "./panel093";
@@ -129,6 +130,7 @@ export const ru = {
   ...polish084Ru,
   ...polish085Ru,
   ...role187Ru,
+  ...role198Ru,
   ...polish087Ru,
   ...chat096Ru,
   ...panel093Ru,

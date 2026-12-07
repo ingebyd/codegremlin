@@ -1,0 +1,47 @@
+/*
+ * The agent's role switch request (ROLE-198): the frame, fill and amber dot of a normal permission request
+ * (PermissionCard.module.css `.row`), its text in two lines: the offer, the agent's reason under it.
+ */
+.card {
+  align-items: flex-start;
+}
+/* The dot on the offer's line, as on the permission row's single line. */
+.card > .dot {
+  margin-top: 7px;
+}
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 2px 0;
+}
+.offer {
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.reason {
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.buttons {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+}
+.error {
+  flex-basis: 100%;
+  margin: 0 6px 2px 17px;
+  color: var(--st-error);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: 1.45;
+}

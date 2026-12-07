@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useConnection, useDaemonClient, useDaemonState, useSession, useSessions, useTranscript } from "@code-gremlin/client/react";
-import { modelLoadKey, supportsStartChip, type ClientError, type ModelLoadState, type SessionStatus, type TranscriptState } from "@code-gremlin/client";
+import { modelLoadKey, supportsRoleSwitch, supportsStartChip, type ClientError, type ModelLoadState, type SessionStatus, type TranscriptState } from "@code-gremlin/client";
 import { openSession } from "@/app/openSession";
 import { ChipDataContext, type ChipData } from "@/features/chips/context";
 import { startChipFromSelection } from "@/features/chips/startChip";
@@ -22,6 +22,7 @@ import {
   withOpenError,
   withParentNote,
   withPermission,
+  withRoleSwitch,
   withPlans,
   withSummaries,
   withQuestion,
@@ -52,6 +53,8 @@ import { useChangesOpenable } from "@/features/changes/Changes";
 import { changesActions } from "@/features/changes/store";
 import { panelActions } from "@/features/right-panel/panelStore";
 import { usePermissionActions, usePermissionKeys } from "@/features/permissions/connected";
+import { RoleSwitchActionsContext } from "@/features/roles/RoleSwitchCard";
+import { useRoleSwitchActions } from "@/features/roles/roleSwitch";
 
 export interface TranscriptProps {
   /** The open session. */
@@ -78,10 +81,14 @@ export function Transcript({ sessionId }: TranscriptProps) {
   const lastCompactionAt = useMemo(() => current?.messages.findLast((m) => m.role === "compaction")?.timestamp, [current?.messages]);
   const compactionFailure = shownFailure(reportedFailure, commandFailure, session, lastCompactionAt, connected);
 
+  // An old daemon (before protocol 47) has no role switch requests: no card (ROLE-198).
+  const roleSwitchSupported = useDaemonState((st) => supportsRoleSwitch(st.protocol));
+  // The later calls of a reply waiting for the role switch answer are left out (ROLE-199).
+  const roleSwitchCall = roleSwitchSupported && session?.status === "waiting" ? session.roleSwitchRequest?.toolCallId : undefined;
   // The history is rebuilt only when a message or a call changes; a delta touches the tail alone.
   const history = useMemo(
-    () => (current ? historyItems(current, { chip, ...(compactionFailure ? { compactionFailure } : {}) }) : []),
-    [current?.messages, current?.toolCalls, chip, compactionFailure],
+    () => (current ? historyItems(current, { chip, ...(compactionFailure ? { compactionFailure } : {}), ...(roleSwitchCall !== undefined ? { roleSwitchCall } : {}) }) : []),
+    [current?.messages, current?.toolCalls, chip, compactionFailure, roleSwitchCall],
   );
   // The load of the session's model (CONN-140): in place of the reply's caret while the turn waits.
   const busyTurn = session ? BUSY.includes(session.status) : false;
@@ -93,7 +100,7 @@ export function Transcript({ sessionId }: TranscriptProps) {
     if (!current) return (previous.current = []);
     // Messages the model has not read yet (POLISH-121): last, after the reply under way and its cards.
     const next = withWaiting(withModelLoad(withParentNote(
-      withPermission(
+      withRoleSwitch(withPermission(
         withCompacting(
           withQuestion(
             // The turns' plans (CHAT-098): after the error and stop items, which the plan card goes before.
@@ -110,12 +117,12 @@ export function Transcript({ sessionId }: TranscriptProps) {
           connected ? session : undefined,
         ),
         session,
-      ),
+      ), roleSwitchSupported ? session : undefined),
       session,
     ), connected ? modelLoad : undefined, busyTurn, current.streaming, loadSeen, current.messages), current.waiting);
     previous.current = reuseItems(previous.current, next);
     return previous.current;
-  }, [current, history, session, connected, modelLoad, busyTurn, loadSeen]);
+  }, [current, history, session, connected, modelLoad, busyTurn, loadSeen, roleSwitchSupported]);
   // Steps between two texts of the model as one block (POLISH-087); groups that did not change are kept.
   const folder = session?.cwd ?? null;
   const shownBefore = useRef<ShownItem[]>([]);
@@ -280,6 +287,8 @@ export function Transcript({ sessionId }: TranscriptProps) {
 
   // The pending permission request: its buttons and keys (CONN-038).
   const permission = usePermissionActions(sessionId);
+  // The agent's pending role switch: its card's answers (ROLE-198).
+  const roleSwitch = useRoleSwitchActions(sessionId);
   usePermissionKeys(session?.status === "waiting" ? session.permissionRequest : undefined, permission);
   // The pending question: its card's answers (CHAT-097).
   const question = useQuestionActions(sessionId);
@@ -322,6 +331,7 @@ export function Transcript({ sessionId }: TranscriptProps) {
     <ChipDataContext.Provider value={chipData}>
       <TurnErrorContext.Provider value={actions}>
         <PermissionActionsContext.Provider value={permission}>
+          <RoleSwitchActionsContext.Provider value={roleSwitch}>
           <QuestionActionsContext.Provider value={question}>
             <ChipProposalContext.Provider value={proposals}>
               <TurnSummaryContext.Provider value={summaryActions}>
@@ -331,6 +341,7 @@ export function Transcript({ sessionId }: TranscriptProps) {
               </TurnSummaryContext.Provider>
             </ChipProposalContext.Provider>
           </QuestionActionsContext.Provider>
+          </RoleSwitchActionsContext.Provider>
         </PermissionActionsContext.Provider>
       </TurnErrorContext.Provider>
     </ChipDataContext.Provider>

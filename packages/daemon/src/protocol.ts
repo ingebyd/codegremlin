@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 46;
+export const PROTOCOL_VERSION = 47;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -63,7 +63,10 @@ export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, Ca
 // answers, errors `mcp_json_invalid`, `mcp_json_stale`); 46
 // ROLE-186 (session roles: `SessionMeta.role`, `SessionMeta.pendingRole`, `setRole`, the `roleSet` answer, the
 // `roleChange` transcript entry, `init.roles`, `role` of `create`, errors `unknown_role` and `role_unavailable`,
-// permission reason `role_limit`).
+// permission reason `role_limit`); 47 ROLE-197 (the agent's `role_switch`: `RoleSwitchRequest`,
+// `SessionMeta.roleSwitchRequest`, `SessionMeta.pendingRoleReason`, the `roleSwitchRequest` and `roleSwitchResolved`
+// events, `roleSwitchReply`, error `role_switch_request_gone`, `roleChange` reason `agent` with `agentReason`;
+// ROLE-199 added `roleSwitchResolved.unavailable`).
 
 /** A tool call the model is still writing (POLISH-175): what a client shows in place of its card until it is whole. */
 export interface ToolCallProgress {
@@ -148,8 +151,51 @@ export interface RoleInfo {
 /** What a role writes without asking (`RoleInfo.writes`). */
 export type RoleWrites = "any" | "none" | "plan";
 
-/** Why a role took the place of another (`roleChange`): the user (`setRole`) or a model too small for it. */
-export type RoleChangeReason = "user" | "small_model";
+/**
+ * Why a role took the place of another (`roleChange`): the user (`setRole`), a model too small for it, or the agent
+ * (`agent`, protocol 47, ROLE-197: its `role_switch`, with the agent's reason in `agentReason`).
+ */
+export type RoleChangeReason = "user" | "small_model" | "agent";
+
+/**
+ * The agent asks the user to let it work as a role with more rights (protocol 47, ROLE-197, SPEC 6.18): its
+ * `role_switch` named a role wider than the one the session has (`roleWider`). Set on the session while it is `waiting`
+ * (`SessionMeta.roleSwitchRequest`) and sent as `roleSwitchRequest`; asked in every permission mode, Bypass too, and
+ * never with «Всегда». The user answers with `roleSwitchReply`: `yes` makes `to` the session's role from the next turn
+ * (like a pending `setRole`), `no` is the model's refusal and the role stays. Like a permission request it dies with
+ * its turn and with the daemon: after a restart the session is `stopped` and the request is gone.
+ */
+export interface RoleSwitchRequest {
+  /** Unique id; `roleSwitchReply` names it. */
+  id: string;
+  /** The `role_switch` call that asks. */
+  toolCallId: string;
+  /** The role the next turn would work as without the switch: the pending role, else the session's role. */
+  from: RoleId;
+  /** The role the agent asks for. */
+  to: RoleId;
+  /** The agent's reason, as it wrote it (trimmed, one line, at most `ROLE_SWITCH_REASON_MAX` characters). */
+  reason: string;
+  /** When it was asked (ms since epoch). */
+  at: number;
+}
+
+/** The longest reason of a `role_switch` (characters): a longer one is cut with «…». */
+export const ROLE_SWITCH_REASON_MAX = 200;
+
+/** The user's answer to a `RoleSwitchRequest` (the card's Да and Нет). */
+export type RoleSwitchDecision = "yes" | "no";
+
+/** How a `RoleSwitchRequest` ended (`roleSwitchResolved`): the user's answer, or `aborted` (the turn was stopped). */
+export type RoleSwitchOutcome = RoleSwitchDecision | "aborted";
+
+/**
+ * A yes the daemon did not apply (`roleSwitchResolved.unavailable`, protocol 47, ROLE-199): the asked role became one
+ * the session cannot have while the user thought (the next turn's model has a smaller window). The params of the
+ * `role_unavailable` error: { role, reason } with `reason` `session_kind` (also { kind }) or `small_model` (also
+ * { window, minWindow }). The role stays; the model reads the refusal.
+ */
+export type RoleSwitchUnavailable = { role: RoleId; reason: "session_kind"; kind: RoleSessionKind } | { role: RoleId; reason: "small_model"; window: number; minWindow: number };
 
 /** A model window up to this many tokens starts with the core tools only (TOOL-173). */
 export const SMALL_WINDOW = 8192;
@@ -392,6 +438,11 @@ export type ErrorCode =
    * stopped, or the daemon restarted. Nothing done. params: { id, requestId }
    */
   | "question_request_gone"
+  /**
+   * `roleSwitchReply` for a request that is no longer pending (protocol 47, ROLE-197): answered already, its turn was
+   * stopped, or the daemon restarted. Nothing done. params: { id, requestId }
+   */
+  | "role_switch_request_gone"
   /**
    * `questionReply` with an answer the question does not take (CHAT-097): an option number outside its
    * options, or an empty text. The question still waits. params: { id, requestId }
@@ -1070,6 +1121,11 @@ export interface SessionMeta {
    */
   pendingRole?: RoleId;
   /**
+   * With `pendingRole` (protocol 47, ROLE-197): the agent chose it with `role_switch`, for this reason; its `roleChange`
+   * then has reason `agent`. Absent: the user chose it (`setRole`).
+   */
+  pendingRoleReason?: string;
+  /**
    * Model for this session's chips when `start_task` names none (the "Модель для чипов" field of the
    * new session form). Absent: chips run on `model`. Root sessions only.
    */
@@ -1084,6 +1140,10 @@ export interface SessionMeta {
   permissionRequest?: PermissionRequest;
   /** The agent's question waiting for the user's answer; set only while status is `waiting` (CHAT-097). */
   questionRequest?: QuestionRequest;
+  /**
+   * The agent's ask to work as a role with more rights (protocol 47, ROLE-197); set only while status is `waiting`.
+   */
+  roleSwitchRequest?: RoleSwitchRequest;
   /**
    * A chip's latest progress note to its parent (`notify_parent`, protocol 24, TALK-122): the parent's chip card
    * shows it. Saved with the chip. Absent: none yet.
@@ -2088,9 +2148,10 @@ export type ChatMessage =
   /**
    * The session's role changed here (protocol 46, ROLE-186): from this point on it works as `to`. The GUI draws a thin
    * line «Роль: <name>». `reason` `small_model`: the model changed to one too small for `from`, the base role took its
-   * place. A client that does not know the role skips it.
+   * place. `reason` `agent` (protocol 47, ROLE-197): the agent's `role_switch`, `agentReason` its reason (the GUI draws
+   * «Роль: <name> (агент: <reason>)»). A client that does not know the role skips it.
    */
-  | { role: "roleChange"; from: RoleId; to: RoleId; reason: RoleChangeReason; timestamp: number }
+  | { role: "roleChange"; from: RoleId; to: RoleId; reason: RoleChangeReason; agentReason?: string; timestamp: number }
   /** Daemon notice in the transcript (none produced in M1), localized by the client. */
   | { role: "notice"; code: string; params?: Params; timestamp: number };
 
@@ -2588,6 +2649,13 @@ export type ClientMessage =
    */
   | { t: "questionReply"; reqId?: string; id: string; requestId: string; answer: QuestionAnswer }
   /**
+   * Answers the pending `roleSwitchRequest` `requestId` of session `id` (protocol 47, ROLE-197): `yes` lets the agent
+   * work as the role from the next turn, `no` refuses (the model reads the refusal). Answered by the
+   * `roleSwitchResolved` broadcast. Errors: `role_switch_request_gone`, `invalid_message` (a decision other than
+   * `yes` or `no`).
+   */
+  | { t: "roleSwitchReply"; reqId?: string; id: string; requestId: string; decision: RoleSwitchDecision }
+  /**
    * The user's answer to chip proposal `proposalId` of root session `id` (CHAT-099, protocol 12). `start` starts the
    * chip as `startChip` does (the 4-chip limit, its own worktree, the run queue, its report to the session), with the
    * proposal's brief as its task and its title as its name; `dismiss` only marks it. Answered by
@@ -3047,6 +3115,16 @@ export type ServerMessage =
   /** The question `requestId` of session `id` ended (CHAT-097). Broadcast. `answer`: with `answered`. */
   /** `by` (protocol 23): with `answered` of a question to the parent, who answered it. */
   | { t: "questionResolved"; id: string; requestId: string; outcome: QuestionOutcome; answer?: QuestionAnswer; by?: QuestionAnsweredBy }
+  /**
+   * Session `id`'s agent asks to work as a role with more rights (protocol 47, ROLE-197) and is `waiting`; its `session`
+   * event carries the same request.
+   */
+  | { t: "roleSwitchRequest"; id: string; request: RoleSwitchRequest }
+  /**
+   * The role switch request `requestId` of session `id` ended (protocol 47, ROLE-197). Broadcast. `unavailable` (ROLE-199)
+   * with `yes`: the yes was taken but not applied, the role became unavailable meanwhile (see `RoleSwitchUnavailable`).
+   */
+  | { t: "roleSwitchResolved"; id: string; requestId: string; outcome: RoleSwitchOutcome; unavailable?: RoleSwitchUnavailable }
   /**
    * The plan of session `id` changed (CHAT-098, protocol 11): `update_plan` replaced it, or a new turn cleared it
    * (`null`). Broadcast; the `session` event carries the same `SessionMeta.plan`.

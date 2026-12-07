@@ -8,6 +8,7 @@ import { CompactionFailed, CompactionRunning, CompactionStrip } from "@/features
 import { BriefCard, ChipStopped, ParentNote, Resumed, TaskNote, TaskQuestion, TaskReport } from "@/features/chips/TranscriptParts";
 import { ModelChangeStrip } from "@/features/model-change/ModelChangeStrip";
 import { RoleChangeStrip } from "@/features/roles/SessionRole";
+import { RoleSwitchItem } from "@/features/roles/RoleSwitchCard";
 import { PermissionItem } from "@/features/permissions/PermissionCard";
 import { QuestionItem } from "@/features/questions/QuestionCard";
 import { PlanCard } from "@/features/plan/PlanCard";
@@ -275,6 +276,8 @@ const Item = memo(function Item({ item, startedAt, endedAt }: { item: Transcript
       return <ParentNote parentId={item.parentId} />;
     case "permission":
       return <PermissionItem request={item.request} />;
+    case "roleSwitch":
+      return <RoleSwitchItem request={item.request} />;
     case "question":
       return (
         <QuestionItem
@@ -316,7 +319,7 @@ const Item = memo(function Item({ item, startedAt, endedAt }: { item: Transcript
     case "modelChange":
       return <ModelChangeStrip from={item.from} to={item.to} />;
     case "roleChange":
-      return <RoleChangeStrip from={item.from} to={item.to} reason={item.reason} />;
+      return <RoleChangeStrip from={item.from} to={item.to} reason={item.reason} {...(item.agentReason ? { agentReason: item.agentReason } : {})} />;
     case "compacting":
       return <CompactionRunning method={item.method} startedAt={item.startedAt} queued={item.queued} />;
     case "compactionFailed":

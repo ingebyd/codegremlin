@@ -55,6 +55,7 @@ import { panel092En } from "./panel092";
 import { polish084En } from "./polish084";
 import { polish085En } from "./polish085";
 import { role187En } from "./role187";
+import { role198En } from "./role198";
 import { polish087En } from "./polish087";
 import { chat096En } from "./chat096";
 import { panel093En } from "./panel093";
@@ -133,6 +134,7 @@ export const en: PluralFree<Dictionary> = {
   ...polish084En,
   ...polish085En,
   ...role187En,
+  ...role198En,
   ...polish087En,
   ...chat096En,
   ...panel093En,

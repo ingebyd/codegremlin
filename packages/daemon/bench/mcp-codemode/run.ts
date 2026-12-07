@@ -236,7 +236,7 @@ export async function runOne(opts: RunOptions): Promise<RunMetrics> {
       chapterTool: false,
       planTool: false,
       chipProposalTool: false,
-      turnSummaryTool: false, drawingTools: false,
+      turnSummaryTool: false, drawingTools: false, roleSwitchTool: false,
       store: {
         load: async () => [],
         save: async (r) => {

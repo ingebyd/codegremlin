@@ -80,13 +80,20 @@ export function useSessionRole(sessionId: string): RoleControl | null {
   // A model its server does not list now (offline) still has its profile's window, which the daemon goes by.
   const windowOf = (ref: SessionModelRef) => catalog.find(ref)?.model.contextWindow ?? profileContext(profiles, ref.connectionId, ref.modelId);
   const window = session?.pendingModel ? windowOf(session.pendingModel) : (session?.context?.window ?? (session ? windowOf(session.model) : undefined));
+  // A coming role the agent asked for (ROLE-198) says why: «Со следующего хода: Ревьюер (агент: причина)».
+  const pending = session?.pendingRole && session.pendingRole !== session.role ? session.pendingRole : undefined;
+  const pendingTitle = pending
+    ? session?.pendingRoleReason
+      ? t("roleSwitch.pending", { role: roleName(pending), reason: session.pendingRoleReason })
+      : t("roles.pending", { role: roleName(pending) })
+    : undefined;
   const change = useCallback((next: RoleId) => changeRole(client, sessionId, next), [client, sessionId]);
   const control = useRoleControl({
     roles,
     role,
     window,
     onChange: connected ? change : undefined,
-    title: session?.pendingRole && session.pendingRole !== session.role ? t("roles.pending", { role: roleName(session.pendingRole) }) : undefined,
+    title: pendingTitle,
   });
   if (!session || !allRoles || roles.length <= 1) return null;
   return control;
@@ -130,12 +137,18 @@ export function RoleErrorLine({ sessionId }: { sessionId: string }) {
 
 /**
  * A role change in the transcript (ROLE-187): the compaction strip's divider with «Роль: <name>», as the model's
- * change has; a fall back to the base role on a small model says so.
+ * change has; a fall back to the base role on a small model says so, the agent's change (ROLE-198) its reason.
  */
-export function RoleChangeStrip({ from, to, reason }: { from: RoleId; to: RoleId; reason: RoleChangeReason }) {
+export function RoleChangeStrip({ from, to, reason, agentReason }: { from: RoleId; to: RoleId; reason: RoleChangeReason; agentReason?: string }) {
   const { t } = useTranslation();
   const name = useRoleName();
-  const text = reason === "small_model" ? t("roles.stripSmallModel", { role: name(to), from: name(from) }) : t("roles.strip", { role: name(to) });
+  // The agent's own change (ROLE-198): «Роль: Ревьюер (агент: причина)».
+  const text =
+    reason === "small_model"
+      ? t("roles.stripSmallModel", { role: name(to), from: name(from) })
+      : reason === "agent" && agentReason
+        ? t("roleSwitch.strip", { role: name(to), reason: agentReason })
+        : t("roles.strip", { role: name(to) });
   return (
     <div className={cps.strip}>
       <div className={cps.divider} role="separator" aria-label={text}>

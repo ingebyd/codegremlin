@@ -253,7 +253,7 @@ describe("profiles in runs", () => {
     expect(second.model.compat).toMatchObject({ supportsDeveloperRole: true, thinkingFormat: "qwen-chat-template", supportsStore: false });
     expect(second.options).toMatchObject({ temperature: 0.25, maxTokens: 2048, reasoning: "medium" });
     // The write mode: no `edit` tool, and the prompt does not offer it.
-    expect(toolNames(second)).toEqual(["read", "write", "bash", "start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "design_list", "design_read", "design_edit", "design_insert", "design_remove", "design_show", "dev_server"]);
+    expect(toolNames(second)).toEqual(["read", "write", "bash", "start_task", "message_task", "list_tasks", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "design_list", "design_read", "design_edit", "design_insert", "design_remove", "design_show", "dev_server", "role_switch"]);
     expect(second.context.systemPrompt).not.toContain("`edit`");
     // `write`'s lint then names `write`, not the missing `edit` (DES-150); with `edit` back, `edit` again.
     const lintOf = async () => {

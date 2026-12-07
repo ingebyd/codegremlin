@@ -22,7 +22,7 @@ import designerUiChecklist from "./prompts/roles/skills/designer-ui-checklist.md
 import designerA11yCheck from "./prompts/roles/skills/designer-a11y-check.md" with { type: "text" };
 import reviewerSecurity from "./prompts/roles/skills/reviewer-security.md" with { type: "text" };
 import reviewerSecurityAgents from "./prompts/roles/skills/reviewer-security-agents.md" with { type: "text" };
-import { ROLE_IDS, ROLE_MIN_WINDOW, type ChatMessage, type RoleChangeReason, type RoleId, type RoleInfo, type RoleSessionKind, type RoleWrites, type ToolGroupName } from "./protocol.ts";
+import { ROLE_IDS, ROLE_MIN_WINDOW, ROLE_SWITCH_REASON_MAX, type ChatMessage, type RoleChangeReason, type RoleId, type RoleInfo, type RoleSessionKind, type RoleSwitchUnavailable, type RoleWrites, type ToolGroupName } from "./protocol.ts";
 
 /** A document of a role (ROLE-186): `skill_read` gives `doc`; the prompt lists `name` with `line`. */
 export interface RoleSkill {
@@ -52,9 +52,17 @@ export interface RoleDef {
   defaultFor: RoleSessionKind[];
   /** Refused for a model window below `ROLE_MIN_WINDOW`. */
   largeModel: boolean;
+  /** What the role does in 1-2 words, for the list of roles in `role_switch` (ROLE-197). */
+  brief: string;
+  /**
+   * When the agent working as this role should switch (ROLE-197): one line after the role's text, only in a session
+   * that has `role_switch`. "" for a base role (its prompt does not grow; the tool's description says when).
+   */
+  switchHint: string;
 }
 
 export const SKILL_READ_TOOL = "skill_read";
+export const ROLE_SWITCH_TOOL = "role_switch";
 
 /** Tools a role can have of its own (ROLE-191): `color_contrast` measures WCAG contrast exactly. */
 export type RoleToolName = "color_contrast";
@@ -81,6 +89,8 @@ export const ROLES: readonly RoleDef[] = [
     kinds: ["chat"],
     defaultFor: ["chat"],
     largeModel: false,
+    brief: "talk",
+    switchHint: "",
   },
   {
     id: "coder",
@@ -94,6 +104,8 @@ export const ROLES: readonly RoleDef[] = [
     kinds: ["code", "scratch", "chip"],
     defaultFor: ["code", "scratch", "chip"],
     largeModel: false,
+    brief: "code",
+    switchHint: "",
   },
   {
     id: "orchestrator",
@@ -111,6 +123,8 @@ export const ROLES: readonly RoleDef[] = [
     kinds: ["code"],
     defaultFor: [],
     largeModel: true,
+    brief: "runs chips",
+    switchHint: "When the user wants you to write the code yourself, or only a review or a plan, switch with `role_switch`.",
   },
   {
     id: "reviewer",
@@ -129,6 +143,8 @@ export const ROLES: readonly RoleDef[] = [
     kinds: ["code", "scratch", "chip"],
     defaultFor: [],
     largeModel: true,
+    brief: "review only",
+    switchHint: "When the user asks you to fix what you found or to build something, switch with `role_switch`.",
   },
   {
     id: "pm",
@@ -146,6 +162,8 @@ export const ROLES: readonly RoleDef[] = [
     kinds: ["chat", "code", "scratch", "chip"],
     defaultFor: [],
     largeModel: false,
+    brief: "plans only",
+    switchHint: "When the plan is approved and the user wants it built, switch with `role_switch`.",
   },
   {
     id: "designer",
@@ -163,6 +181,8 @@ export const ROLES: readonly RoleDef[] = [
     kinds: ["chat", "code", "scratch", "chip"],
     defaultFor: [],
     largeModel: false,
+    brief: "screens",
+    switchHint: "When the user's request is no longer design work, switch with `role_switch`.",
   },
 ];
 
@@ -228,10 +248,14 @@ export function roleInfos(): RoleInfo[] {
   return ROLES.map(roleInfo);
 }
 
-/** The role's part of the system prompt: its text and the list of its skills; "" for a base role. */
-export function rolePrompt(id: RoleId): string {
+/**
+ * The role's part of the system prompt: its text and the list of its skills; "" for a base role. `canSwitch`: the
+ * session has `role_switch` (ROLE-197), so the text ends with the role's line on when to switch.
+ */
+export function rolePrompt(id: RoleId, canSwitch = false): string {
   const def = roleDef(id);
-  const text = withoutHeader(def.text).trim();
+  const body = withoutHeader(def.text).trim();
+  const text = canSwitch && def.switchHint && body ? `${body}\n\n${def.switchHint}` : body;
   if (def.skills.length === 0) return text;
   const lines = def.skills.map((k) => `- \`${k.name}\`: ${k.line}`).join("\n");
   return `${text}\n\nSkills of the role: read one with \`${SKILL_READ_TOOL}\` when the work needs it.\n${lines}`.trim();
@@ -244,6 +268,8 @@ export interface RoleChangeRecord {
   from: RoleId;
   to: RoleId;
   reason: RoleChangeReason;
+  /** With reason `agent` (ROLE-197): the agent's reason. */
+  agentReason?: string;
   /** When it applied (ms since epoch). */
   timestamp: number;
 }
@@ -254,22 +280,58 @@ export function restoreRoleChanges(raw: unknown, transcriptLength: number): Role
   const out: RoleChangeRecord[] = [];
   for (const r of raw as Record<string, unknown>[]) {
     if (!r || typeof r !== "object") continue;
-    const { at, from, to, reason, timestamp } = r;
-    if (!isRoleId(from) || !isRoleId(to) || (reason !== "user" && reason !== "small_model")) continue;
+    const { at, from, to, reason, timestamp, agentReason } = r;
+    if (!isRoleId(from) || !isRoleId(to) || (reason !== "user" && reason !== "small_model" && reason !== "agent")) continue;
     if (typeof at !== "number" || !Number.isInteger(at) || at < 0 || at > transcriptLength) continue;
     if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) continue;
     if (out.length > 0 && at < out.at(-1)!.at) continue;
-    out.push({ at, from, to, reason, timestamp });
+    out.push({ at, from, to, reason, timestamp, ...(reason === "agent" && typeof agentReason === "string" ? { agentReason } : {}) });
   }
   return out;
 }
 
 /** A change as a transcript entry. */
 export function roleChangeMessage(r: RoleChangeRecord): ChatMessage {
-  return { role: "roleChange", from: r.from, to: r.to, reason: r.reason, timestamp: r.timestamp };
+  return { role: "roleChange", from: r.from, to: r.to, reason: r.reason, ...(r.agentReason !== undefined ? { agentReason: r.agentReason } : {}), timestamp: r.timestamp };
 }
 
 /** The refusal as the error of `create` and `setRole` (`role_unavailable`). */
 export function roleUnavailable(id: RoleId, refusal: RoleRefusal): DaemonError {
   return new DaemonError("role_unavailable", { role: id, ...refusal });
+}
+
+/** The params of `role_unavailable` as data (`roleSwitchResolved.unavailable`, ROLE-199). */
+export function roleUnavailableParams(id: RoleId, refusal: RoleRefusal): RoleSwitchUnavailable {
+  return { role: id, ...refusal };
+}
+
+/**
+ * How many rights a role has (ROLE-197, SPEC 6.18), from the registry: by what it writes without asking (`writes`:
+ * `none` 0 < `plan` 1 < `any` 2), and a role that starts chips (the `tasks` group: Оркестратор) one more, since its
+ * chips write code of their own. Companion, Coder and Designer are equal.
+ */
+export function roleRank(id: RoleId): number {
+  const def = roleDef(id);
+  const writes = def.writes === "none" ? 0 : def.writes === "plan" ? 1 : 2;
+  return writes + (def.groups.includes("tasks") ? 1 : 0);
+}
+
+/** Whether `to` has more rights than `from` (`roleRank`): the agent's switch to it asks the user (ROLE-197). */
+export function roleWider(from: RoleId, to: RoleId): boolean {
+  return roleRank(to) > roleRank(from);
+}
+
+/** The roles a session of `kind` on a model with `window` can work as (ROLE-197), in registry order. */
+export function availableRoles(kind: RoleSessionKind, window: number): RoleId[] {
+  return ROLES.filter((r) => roleRefusal(r.id, kind, window) === null).map((r) => r.id);
+}
+
+/**
+ * A `role_switch` reason as the daemon keeps it: one line, trimmed, at most `ROLE_SWITCH_REASON_MAX` characters. Counted
+ * and cut by code points (ROLE-200): a cut never splits a surrogate pair.
+ */
+export function roleSwitchReason(raw: unknown): string {
+  const line = typeof raw === "string" ? raw.replace(/\s+/g, " ").trim() : "";
+  const chars = Array.from(line);
+  return chars.length > ROLE_SWITCH_REASON_MAX ? `${chars.slice(0, ROLE_SWITCH_REASON_MAX - 1).join("").trimEnd()}…` : line;
 }

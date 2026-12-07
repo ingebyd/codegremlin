@@ -107,8 +107,10 @@ export type Decision =
  * (CNV-171) only read a canvas of that root or open it on «Холст». `tools_enable` (TOOL-173) only puts a
  * tool group's definitions and rules in the session's next requests: each call of a group's tool is checked as before.
  * `skill_read` (ROLE-186) only reads a document of the session's role embedded in the daemon. `color_contrast` (ROLE-191) only computes.
+ * `role_switch` (ROLE-197) to a role with no more rights only narrows the next turn; to a wider one it asks the user
+ * itself, in every mode (`RoleSwitchRequest`).
  */
-const ALWAYS_ALLOWED = new Set(["browser_read", "browser_find", "browser_scroll", "browser_screenshot", "browser_console", "browser_network", "browser_tabs", "start_task", "message_task", "list_tasks", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read", "web_search", "design_list", "design_read", "design_write", "design_show", "tools_enable", "canvas_read", "canvas_show", "skill_read", "color_contrast"]);
+const ALWAYS_ALLOWED = new Set(["browser_read", "browser_find", "browser_scroll", "browser_screenshot", "browser_console", "browser_network", "browser_tabs", "start_task", "message_task", "list_tasks", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read", "web_search", "design_list", "design_read", "design_write", "design_show", "tools_enable", "canvas_read", "canvas_show", "skill_read", "color_contrast", "role_switch"]);
 const FILE_EDIT_TOOLS = new Set(["write", "edit"]);
 /** Point edits of a drawing (CNV-170): their file is `args.file`, trimmed as the tool trims it. */
 const DESIGN_EDIT_TOOLS = new Set(["design_edit", "design_insert", "design_remove"]);

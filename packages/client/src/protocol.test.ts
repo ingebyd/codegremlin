@@ -2,7 +2,7 @@
 // (any version on demand); the last test runs against a real daemon.
 import { afterEach, describe, expect, test } from "bun:test";
 import { PROTOCOL_VERSION, type ServerMessage, type SessionMeta } from "@code-gremlin/daemon/src/protocol.ts";
-import { DaemonClient, compareProtocol, supportsContextUsage, supportsChat, supportsRoles, supportsScratch, supportsSetModel, supportsStartChip } from "./client.ts";
+import { DaemonClient, compareProtocol, supportsContextUsage, supportsChat, supportsRoles, supportsRoleSwitch, supportsScratch, supportsSetModel, supportsStartChip } from "./client.ts";
 import type { SocketLike } from "./types.ts";
 import { TEST_TOKEN, makeHome, startDaemon, waitFor } from "./testing/daemon.ts";
 
@@ -238,6 +238,32 @@ describe("protocol version", () => {
     expect(sent).toMatchObject({ t: "setRole", id: "c1", role: "reviewer" });
     now.sockets[0]!.serve({ t: "roleSet", reqId: sent!.reqId, id: "c1", role: "coder", pending: true });
     expect(await changed).toEqual({ role: "coder", pending: true });
+  });
+
+  test("the agent's role switch is answered only to a daemon of protocol 47 or newer (ROLE-197)", async () => {
+    const { client, sockets } = connectWith({ ...BASE, protocolVersion: 46 }, 47);
+    expect(supportsRoleSwitch(client.getState().protocol)).toBe(false);
+    await expect(client.roleSwitchReply("c1", "r1", "yes")).rejects.toMatchObject({ command: "roleSwitchReply", error: { code: "unsupported_by_daemon" } });
+    expect(sockets[0]!.sent.filter((m) => m.t === "roleSwitchReply")).toEqual([]);
+    const now = connectWith({ ...BASE, protocolVersion: 47 }, 47);
+    expect(supportsRoleSwitch(now.client.getState().protocol)).toBe(true);
+    const yes = now.client.roleSwitchReply("c1", "r1", "yes");
+    expect(now.sockets[0]!.sent.filter((m) => m.t === "roleSwitchReply")).toEqual([expect.objectContaining({ t: "roleSwitchReply", id: "c1", requestId: "r1", decision: "yes" })]);
+    now.sockets[0]!.serve({ t: "roleSwitchResolved", id: "c1", requestId: "r1", outcome: "yes" });
+    await yes;
+    // The same answer again: the daemon tells only this client that it was taken.
+    const again = now.client.roleSwitchReply("c1", "r1", "yes");
+    now.sockets[0]!.serve({ t: "roleSwitchResolved", id: "c1", requestId: "r1", outcome: "yes" });
+    await again;
+    // Another client's other answer is not ours: ours fails by its own error; a stop makes it gone.
+    const no = now.client.roleSwitchReply("c1", "r2", "no");
+    now.sockets[0]!.serve({ t: "roleSwitchResolved", id: "c1", requestId: "r2", outcome: "aborted" });
+    await expect(no).rejects.toMatchObject({ command: "roleSwitchReply", error: { code: "role_switch_request_gone" } });
+    // A yes taken but not applied: the role became unavailable meanwhile (ROLE-199).
+    const late = now.client.roleSwitchReply("c1", "r3", "yes");
+    const unavailable = { role: "orchestrator", reason: "small_model", window: 8192, minWindow: 32768 } as const;
+    now.sockets[0]!.serve({ t: "roleSwitchResolved", id: "c1", requestId: "r3", outcome: "yes", unavailable });
+    await expect(late).rejects.toMatchObject({ command: "roleSwitchReply", error: { code: "role_unavailable", params: unavailable } });
   });
 
   test("a model change of an open session goes only to a daemon of protocol 6 or newer (POLISH-085)", async () => {

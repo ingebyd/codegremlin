@@ -296,6 +296,14 @@ export function supportsRoles(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= ROLES_PROTOCOL;
 }
 
+/** The protocol version from which the agent can ask to switch roles (`roleSwitchRequest`, `roleSwitchReply`, ROLE-197). */
+export const ROLE_SWITCH_PROTOCOL = 47;
+
+/** Whether the daemon has the agent's `role_switch` (protocol 47): its request on the session and `roleSwitchReply`. */
+export function supportsRoleSwitch(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= ROLE_SWITCH_PROTOCOL;
+}
+
 /** The protocol version from which the daemon has the agent's canvas tools (tool group `canvas`, `canvasShow`, CNV-171). */
 export const CANVAS_TOOLS_PROTOCOL = 40;
 

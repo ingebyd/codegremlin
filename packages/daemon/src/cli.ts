@@ -6,6 +6,7 @@
 //   bun src/cli.ts --list
 //   bun src/cli.ts --reply <id> --request <request-id> once|always|deny   answer a permission request
 //   bun src/cli.ts --reply <id> --request <request-id> <n>|"<text>"     answer the agent's question (CHAT-097)
+//   bun src/cli.ts --reply <id> --request <request-id> yes|no           answer the agent's ask for a wider role (ROLE-197)
 //   bun src/cli.ts --set-mode <id> ask|auto|bypass
 //   bun src/cli.ts --rules
 //   bun src/cli.ts --compact <id>                                compact a session's context now (M6)
@@ -22,7 +23,7 @@ import { realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { InvalidDaemonInfo, daemonInfoPath, processAlive, readDaemonInfo } from "./daemon-info.ts";
-import { compareProtocol, unsupportedCreateFields, type CreateField, type DaemonFeatures } from "./protocol-compat.ts";
+import { compareProtocol, supportsRoleSwitch, unsupportedCreateFields, type CreateField, type DaemonFeatures } from "./protocol-compat.ts";
 import type {
   ChatMessage,
   CompactionFallback,
@@ -33,6 +34,7 @@ import type {
   PermissionRequest,
   QuestionAnswer,
   QuestionRequest,
+  RoleSwitchRequest,
   TaskPlan,
   PermissionRulesState,
   ServerMessage,
@@ -82,6 +84,7 @@ const USAGE = `Usage:
   cli --list                                                list sessions
   cli --reply <id> --request <rid> once|always|deny         answer the session's permission request <rid>
   cli --reply <id> --request <rid> <n>|"<text>"             answer the agent's question <rid>: option n or own text
+  cli --reply <id> --request <rid> yes|no                   answer the agent's ask <rid> to switch to a wider role
   cli --set-mode <id> ask|auto|bypass                       change a session's permission mode
   cli --rules                                               show Auto's lists and the project rules
   cli --compact <id>                                        compact the session's context now
@@ -354,6 +357,10 @@ export function formatSession(s: SessionMeta): string {
     line += `\n${indent(formatQuestion(s.questionRequest))}`;
     line += `\n    answer: ${questionHint(s.id, s.questionRequest)}`;
   }
+  if (s.roleSwitchRequest) {
+    line += `\n${indent(formatRoleSwitch(s.roleSwitchRequest))}`;
+    line += `\n    answer: --reply ${s.id} --request ${s.roleSwitchRequest.id} yes|no`;
+  }
   if (s.error) line += `\n${indent(formatError(s.error))}`;
   return line;
 }
@@ -375,6 +382,11 @@ export function formatPlan(plan: Pick<TaskPlan, "steps">): string {
 export function formatQuestion(q: QuestionRequest): string {
   const options = q.options.map((o, i) => `  ${i + 1}. ${o}${q.recommended === i + 1 ? " (recommended)" : ""}`);
   return [`[${q.to === "parent" ? "question to the parent" : "question"}] ${q.question}`, ...options].join("\n");
+}
+
+/** The agent's ask for a role with more rights as the CLI prints it (ROLE-197). */
+export function formatRoleSwitch(r: RoleSwitchRequest): string {
+  return `[role switch] the agent asks to work as ${r.to} (now ${r.from}): ${r.reason}`;
 }
 
 function questionHint(id: string, q: QuestionRequest): string {
@@ -633,6 +645,14 @@ export async function runCli(
       printer.line(`answer: ${questionHint(id, request)}`);
     };
 
+    /** The agent's ask for a wider role in our session (ROLE-197): printed once with how to answer it. */
+    const onRoleSwitch = (id: string, request: RoleSwitchRequest): void => {
+      if (id !== sessionId || seenRequests.has(request.id)) return;
+      seenRequests.add(request.id);
+      printer.line(formatRoleSwitch(request));
+      printer.line(`answer: --reply ${id} --request ${request.id} yes|no`);
+    };
+
     /** A chip of our session changed (`--wait-tasks`): print starts and ends of its turns. */
     const onChip = (chip: SessionMeta): void => {
       const before = chips.get(chip.id);
@@ -692,6 +712,7 @@ export async function runCli(
             // A request that was already pending (a prompt to a waiting session).
             for (const s of msg.sessions) if (s.permissionRequest) onPermissionRequest(s.id, s.permissionRequest);
             for (const s of msg.sessions) if (s.questionRequest) onQuestion(s.id, s.questionRequest);
+            for (const s of msg.sessions) if (s.roleSwitchRequest) onRoleSwitch(s.id, s.roleSwitchRequest);
           }
           return;
         case "created":
@@ -750,6 +771,12 @@ export async function runCli(
           return;
         case "questionResolved":
           if (msg.id === sessionId) printer.line(`[question ${msg.outcome}]`);
+          return;
+        case "roleSwitchRequest":
+          onRoleSwitch(msg.id, msg.request);
+          return;
+        case "roleSwitchResolved":
+          if (msg.id === sessionId) printer.line(`[role switch ${msg.outcome}]`);
           return;
         case "plan":
           if (msg.id === sessionId && msg.plan) printer.line(formatPlan(msg.plan));
@@ -862,6 +889,20 @@ function runControl(
             send({ t: "setPermissionMode", reqId, id: command.session, mode: command.mode });
             return;
           }
+          // The agent's ask for a wider role (ROLE-197): yes or no.
+          const roleSwitch = target.roleSwitchRequest;
+          if (roleSwitch && roleSwitch.id === command.requestId) {
+            const word = command.kind === "answer" && "text" in command.answer ? command.answer.text.trim().toLowerCase() : "";
+            if (word !== "yes" && word !== "no") {
+              err("this request takes yes or no\n");
+              return finish(1);
+            }
+            requestId = roleSwitch.id;
+            out(`${formatRoleSwitch(roleSwitch)}\n`);
+            sentAnswer = word;
+            send({ t: "roleSwitchReply", reqId, id: command.session, requestId, decision: word });
+            return;
+          }
           // The agent's question (CHAT-097): a decision word is then just the user's text.
           const question = target.questionRequest;
           if (question && question.id === command.requestId) {
@@ -873,6 +914,15 @@ function runControl(
             if ("option" in answer && question.options.length === 0) answer = { text: (command.kind === "answer" && command.words) || String(answer.option) };
             sentAnswer = JSON.stringify("option" in answer ? { option: answer.option } : { text: answer.text.trim() });
             send({ t: "questionReply", reqId, id: command.session, requestId, answer });
+            return;
+          }
+          // A yes or no again after a lost connection (ROLE-199): the ask is gone from the session, but the daemon
+          // confirms the answer it took (`roleSwitchResolved` to this client), or says `role_switch_request_gone`.
+          const repeat = command.kind === "answer" && "text" in command.answer ? command.answer.text.trim().toLowerCase() : "";
+          if ((repeat === "yes" || repeat === "no") && supportsRoleSwitch(compareProtocol(msg.protocolVersion))) {
+            requestId = command.requestId;
+            sentAnswer = repeat;
+            send({ t: "roleSwitchReply", reqId, id: command.session, requestId, decision: repeat });
             return;
           }
           if (command.kind === "answer") {
@@ -919,6 +969,19 @@ function runControl(
           if (msg.reqId === reqId) {
             out("[rule saved]\n");
             finish(0);
+          }
+          return;
+        case "roleSwitchResolved":
+          if (msg.requestId === requestId) {
+            // Another client answered first with the other answer: ours gets `role_switch_request_gone` (an error).
+            if (msg.outcome !== "aborted" && msg.outcome !== sentAnswer) return;
+            out(`[role switch ${msg.outcome}]\n`);
+            // A yes taken but not applied: the role became unavailable meanwhile (ROLE-199).
+            if (msg.unavailable) {
+              err(`${formatError({ code: "role_unavailable", params: { ...msg.unavailable } })}\n`);
+              return finish(1);
+            }
+            finish(msg.outcome === "aborted" ? 1 : 0);
           }
           return;
         case "questionResolved":

@@ -113,6 +113,10 @@ import type {
   QuestionAnswer,
   QuestionAnsweredBy,
   QuestionRequest,
+  RoleSwitchDecision,
+  RoleSwitchOutcome,
+  RoleSwitchRequest,
+  RoleSwitchUnavailable,
   PlanStep,
   ChipProposal,
   TurnSummary,
@@ -201,7 +205,8 @@ import { BROWSER_ACTION_TIMEOUT_MS, BrowserBridge } from "./browser/bridge.ts";
 import { BROWSER_NAVIGATE_TOOL, BROWSER_PINNED_TOOLS, createBrowserTools, isBrowserTool, NO_BROWSER_TEXT, type BrowserPin, type BrowserToolsHost } from "./browser/tools.ts";
 import { deriveTaint, forwardTaint, mergeTaint, restoreTaint, sameTaint, taintReason } from "./web/taint.ts";
 import { modelChangeMessage, modelRefOf, restoreModelChanges, sameModel, type ModelChangeRecord } from "./model-change.ts";
-import { baseRole, isRoleId, restoreRoleChanges, roleChangeMessage, roleDef, rolePrompt, roleRefusal, roleRefusalText, roleUnavailable, roleWindow, sessionKindOf, type RoleChangeRecord, type RoleRefusal, type RoleToolName } from "./roles.ts";
+import { availableRoles, baseRole, isRoleId, restoreRoleChanges, roleChangeMessage, roleDef, rolePrompt, roleRefusal, roleRank, roleRefusalText, roleSwitchReason, roleUnavailable, roleUnavailableParams, roleWider, roleWindow, sessionKindOf, type RoleChangeRecord, type RoleRefusal, type RoleToolName } from "./roles.ts";
+import { createRoleSwitchTool, type RoleSwitchDetails, type RoleSwitchHost } from "./tools/role-switch.ts";
 import { createSkillReadTool } from "./tools/skill-read.ts";
 import { createColorContrastTool } from "./tools/color-contrast.ts";
 import {
@@ -388,6 +393,8 @@ export interface SessionManagerOptions {
   taskTools?: boolean;
   /** Root sessions get `ask_user` (CHAT-097). Default true. */
   questionTool?: boolean;
+  /** Root sessions with two or more roles get `role_switch` (ROLE-197). Default true. */
+  roleSwitchTool?: boolean;
   /** Root sessions get `chapter` (PANEL-092). Default true. */
   chapterTool?: boolean;
   /**
@@ -699,6 +706,10 @@ interface LiveSession {
   permission?: PendingPermission;
   /** The agent's question waiting for the user's answer (status `waiting`, CHAT-097), or a chip's to its parent (TALK-121). */
   question?: PendingQuestion;
+  /** The agent's ask to work as a wider role (status `waiting`, ROLE-197). */
+  roleSwitch?: PendingRoleSwitch;
+  /** The user's answer to the last such ask: the same answer from another client a moment later is no error. */
+  lastRoleSwitch?: { requestId: string; decision: RoleSwitchDecision; unavailable?: RoleSwitchUnavailable };
   /** `ask_parent` calls of the chip's current turn (TALK-121): at most `MAX_PARENT_QUESTIONS`. */
   parentQuestions?: number;
   /**
@@ -741,6 +752,10 @@ interface LiveSession {
   skillTool?: { role: RoleId; tool: AgentTool<any> };
   /** The tools of the role it was made for (ROLE-191): the same ones while the role stays. */
   roleTools?: { role: RoleId; tools: AgentTool<any>[] };
+  /** `role_switch` (ROLE-197) for the roles it was made with: the same tool while they stay. */
+  roleSwitchTool?: { roles: string; tool: AgentTool<any> };
+  /** The roles `role_switch` named when the tools were last composed ("" for none): a request checks them again. */
+  roleSwitchKey?: string;
   /**
    * The model changed since the last request (POLISH-085): the next one checks that the history fits the new
    * model's window and compacts it first (trigger `overflow`) when it does not.
@@ -800,6 +815,13 @@ interface PendingPermission {
   call: CallContext;
   /** Ends the wait: the call runs (`once`, `always`, `mode`, `rule`) or not (`deny`, `aborted`). */
   settle(outcome: PermissionOutcome): void;
+}
+
+/** The agent's ask to work as a role with more rights (ROLE-197), waiting for the user's answer. */
+interface PendingRoleSwitch {
+  request: RoleSwitchRequest;
+  /** Ends the wait: with the user's answer, or `aborted` when the turn was stopped. */
+  settle(outcome: RoleSwitchOutcome): void;
 }
 
 interface PendingQuestion {
@@ -921,7 +943,7 @@ const ABORTED_TEXT = "Aborted: the session was stopped";
 /** The message `resume` adds: pi continues only from a user message or a tool result. */
 const RESUME_TEXT = "Continue the task from where you stopped.";
 
-export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHost, ParentNoteHost, ChapterHost, PlanHost, ChipProposalHost, WebToolsHost, DesignShowHost, BrowserToolsHost {
+export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, ParentQuestionHost, ParentNoteHost, ChapterHost, PlanHost, ChipProposalHost, WebToolsHost, DesignShowHost, BrowserToolsHost {
   private readonly sessions = new Map<string, LiveSession>();
   /** Chip proposals being started (`<session id>:<proposal id>`, CHAT-099): a second reply meanwhile is refused. */
   private readonly startingProposals = new Set<string>();
@@ -2066,7 +2088,9 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       const meta: SessionMeta = { ...saved };
       // A role change that waited for the turn the daemon died with (ROLE-186): applied below, if the session can have it.
       const pendingRole = isRoleId(meta.pendingRole) ? meta.pendingRole : null;
+      const pendingRoleReason = pendingRole !== null && typeof meta.pendingRoleReason === "string" ? meta.pendingRoleReason : undefined;
       delete meta.pendingRole;
+      delete meta.pendingRoleReason;
       // A change that waited for the turn the daemon died with (POLISH-085): applied below, if it is one.
       const pendingModel = modelRefOf(meta.pendingModel);
       delete meta.pendingModel;
@@ -2079,6 +2103,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       // A permission request dies with its turn: the session comes back `stopped` (CONN-037). So does a question (CHAT-097).
       delete meta.permissionRequest;
       delete meta.questionRequest;
+      // So does the agent's ask for a wider role (ROLE-197).
+      delete meta.roleSwitchRequest;
       // Chapters (PANEL-092): only well-formed ones whose call is in the saved transcript, numbered again in order.
       const chapters = restoredChapters(meta.chapters, messages ?? []);
       if (chapters.length > 0) meta.chapters = chapters;
@@ -2200,6 +2226,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
         // changed while the daemon was down).
         if (pendingRole !== null && pendingRole !== s.meta.role) {
           s.meta.pendingRole = pendingRole;
+          if (pendingRoleReason !== undefined) s.meta.pendingRoleReason = pendingRoleReason;
           this.applyPendingRole(s, { save: false });
         }
         // Not saved for this alone (a record from before roles, a model now too small): derived again at each start, so a
@@ -3072,6 +3099,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       // The role it has: a change waiting for the turn is taken back.
       if (s.meta.pendingRole) {
         delete s.meta.pendingRole;
+        delete s.meta.pendingRoleReason;
         this.emit({ t: "session", session: { ...s.meta } });
       }
     } else {
@@ -3082,8 +3110,9 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       if (refusal) throw roleUnavailable(to, refusal);
       // A turn an outage cut (`turnCarry`) is under way too: its resume goes on in the role it had.
       if (this.turnUnderWay(s) || s.turnCarry) {
-        if (s.meta.pendingRole !== to) {
+        if (s.meta.pendingRole !== to || s.meta.pendingRoleReason !== undefined) {
           s.meta.pendingRole = to;
+          delete s.meta.pendingRoleReason;
           this.emit({ t: "session", session: { ...s.meta } });
         }
       } else {
@@ -3110,15 +3139,18 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
    * Puts session `s` in role `to` now (ROLE-186): its transcript gets the change where it stands, the role's groups turn
    * on, its tools and prompt (text, `skill_read`) are made again for the next request. `save: false`: the caller saves.
    */
-  private applyRole(s: LiveSession, to: RoleId, reason: RoleChangeReason, opts: { save?: boolean } = {}): void {
+  private applyRole(s: LiveSession, to: RoleId, reason: RoleChangeReason, opts: { save?: boolean; agentReason?: string } = {}): void {
     const from = this.roleOf(s);
     // A fallback keeps a pending role the model allows (`fitRoleToModel` drops the others): it applies when the turn ends.
-    if (s.meta.pendingRole === to) delete s.meta.pendingRole;
+    if (s.meta.pendingRole === to) {
+      delete s.meta.pendingRole;
+      delete s.meta.pendingRoleReason;
+    }
     if (from === to) {
       if (opts.save !== false) void this.persist(s);
       return;
     }
-    const record: RoleChangeRecord = { at: s.agent.state.messages.length, from, to, reason, timestamp: Date.now() };
+    const record: RoleChangeRecord = { at: s.agent.state.messages.length, from, to, reason, ...(reason === "agent" && opts.agentReason !== undefined ? { agentReason: opts.agentReason } : {}), timestamp: Date.now() };
     s.meta.role = to;
     s.roleChanges.push(record);
     // The role's groups (TOOL-173) stay on, like any group, until the session ends. As the start groups: only for a
@@ -3145,11 +3177,15 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     if (!to || s.deleted) return;
     if (this.roleRefusalOf(s, to)) {
       delete s.meta.pendingRole;
+      delete s.meta.pendingRoleReason;
       this.emit({ t: "session", session: { ...s.meta } });
       if (opts.save !== false) void this.persist(s);
       return;
     }
-    this.applyRole(s, to, "user", opts);
+    // Chosen by the agent's `role_switch` (ROLE-197): its line says so, with its reason.
+    const agentReason = s.meta.pendingRoleReason;
+    if (agentReason !== undefined) this.applyRole(s, to, "agent", { ...opts, agentReason });
+    else this.applyRole(s, to, "user", opts);
   }
 
   /**
@@ -3159,8 +3195,12 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
   private fitRoleToModel(s: LiveSession, opts: { save?: boolean } = {}): boolean {
     if (s.deleted) return false;
     let changed = false;
-    if (s.meta.pendingRole && this.roleRefusalOf(s, s.meta.pendingRole)?.reason === "small_model") {
+    // A pending role goes with the next turn's model (ROLE-199, codex): a model chosen during the turn is checked, not
+    // the one the session leaves.
+    const nextWindow = s.meta.pendingModel ? this.switchWindow(s) : undefined;
+    if (s.meta.pendingRole && this.roleRefusalOf(s, s.meta.pendingRole, nextWindow)?.reason === "small_model") {
       delete s.meta.pendingRole;
+      delete s.meta.pendingRoleReason;
       changed = true;
     }
     const role = this.roleOf(s);
@@ -4667,7 +4707,14 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
           // Groups on demand (TOOL-173): the request has the session's tools and prompt as they are now (a group turned
           // on in the last step, rules that left the context with a compaction).
           if (this.opts.toolGroups) this.syncRequest(live, context);
-          else syncDescribed(live, context.tools);
+          else {
+            // The roles of `role_switch` follow the model's window here too (ROLE-197, codex round 2).
+            if (this.roleSwitchStale(live)) {
+              this.composeTools(live);
+              this.syncRequest(live, context);
+            }
+            syncDescribed(live, context.tools);
+          }
         }
         const first = stream(model, stableContext(model, context), request);
         // A server that refuses the request as too long: compact and ask once more (M6).
@@ -4751,7 +4798,8 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     this.sessions.set(meta.id, s);
     // Tool groups on demand (TOOL-173): the core, `tools_enable`, the groups that are on, and a prompt that lists them.
     // A role with skills (ROLE-186): `skill_read`; with tools of its own (ROLE-191): those.
-    if (this.opts.toolGroups || roleSkillsOf(meta).length > 0 || roleToolNamesOf(meta).length > 0) this.composeTools(s);
+    // The agent's role switch (ROLE-197): `role_switch` with two or more roles.
+    if (this.opts.toolGroups || roleSkillsOf(meta).length > 0 || roleToolNamesOf(meta).length > 0 || this.switchableRoles(s).length > 0) this.composeTools(s);
     this.measureContext(s, false);
     return s;
   }
@@ -5702,11 +5750,15 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     const base = s.editMode === "write" ? s.tools.filter((t) => t.name !== "edit") : s.tools;
     // The web tools (WEB-135) are the session's own while on (the Code Mode sandbox exposes only the file tools).
     const own = s.webOn ? [...base, ...s.webTools] : base;
-    let core = own;
+    // The agent's role switch (ROLE-197): a root session with two or more roles it can have; with the own core tools,
+    // before `tools_enable` (only the groups come after it).
+    const roleSwitch = this.roleSwitchToolOf(s);
+    s.roleSwitchKey = this.switchableRoles(s).join(",");
+    let core = roleSwitch ? [...own, roleSwitch] : own;
     let extra: AgentTool<any>[] = [];
     if (this.opts.toolGroups) {
       const available = this.availableGroups(s);
-      core = own.filter((t) => groupOfTool(t.name) === undefined);
+      core = core.filter((t) => groupOfTool(t.name) === undefined);
       if (available.length > 0) core.push(this.enableToolOf(s, available));
       const on = (s.meta.toolGroups ?? []).filter((g) => available.includes(g));
       extra = on.flatMap((g) => own.filter((t) => groupOfTool(t.name) === g));
@@ -5759,7 +5811,7 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
       editMode: s.editMode,
       codeMode: !!s.mcp?.code,
       ...placeOf(s.meta),
-      ...roleOfPrompt(s.meta),
+      ...roleOfPrompt(s.meta, this.switchableRoles(s).length > 0),
       ...(s.memory !== undefined ? { memory: s.memory } : {}),
       ...(s.meta.chat && this.opts.chatIndex ? { search: true } : {}),
       ...(s.webOn ? { web: true } : {}),
@@ -5798,6 +5850,205 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
     return s.roleTools.tools;
   }
 
+  /**
+   * The window `role_switch` goes by (ROLE-199): the model the next turn has (a model chosen during the turn applies
+   * before the role), with its profile as it is now. The one source of the tool's list, its staleness and its checks.
+   */
+  private switchWindow(s: LiveSession): number {
+    const next = s.meta.pendingModel ?? s.meta.model;
+    return this.modelFactory(next.modelId, next.connectionId).contextWindow;
+  }
+
+  /**
+   * The role session `s` works as on the next turn (ROLE-200): its pending role when the next turn's model
+   * (`switchWindow`, or `window`) keeps it, else its own role, or the base role of its kind when that model is too small
+   * for it (`fitRoleToModel` at the turn's end). What `role_switch` reports.
+   */
+  private nextTurnRole(s: LiveSession, window = this.switchWindow(s)): RoleId {
+    const pending = s.meta.pendingRole;
+    if (pending !== undefined && this.roleRefusalOf(s, pending, window) === null) return pending;
+    const role = this.roleOf(s);
+    return this.roleRefusalOf(s, role, window)?.reason === "small_model" ? baseRole(sessionKindOf(s.meta)) : role;
+  }
+
+  /** The roles session `s` can switch among (ROLE-197) on `switchWindow`: none for a chip, which keeps its parent's choice. */
+  private switchableRoles(s: LiveSession): RoleId[] {
+    if (s.meta.parentId !== null || this.opts.roleSwitchTool === false) return [];
+    const roles = availableRoles(sessionKindOf(s.meta), roleWindow(this.switchWindow(s)));
+    return roles.length >= 2 ? roles : [];
+  }
+
+  /** The roles `role_switch` can name changed since the tools were composed (a model or profile changed the window). */
+  private roleSwitchStale(s: LiveSession): boolean {
+    return this.switchableRoles(s).join(",") !== (s.roleSwitchKey ?? "");
+  }
+
+  /** `role_switch` for session `s` now (ROLE-197): the same tool while its roles stay; none with fewer than two. */
+  private roleSwitchToolOf(s: LiveSession): AgentTool<any> | undefined {
+    const roles = this.switchableRoles(s);
+    if (roles.length === 0) return undefined;
+    const key = roles.join(",");
+    if (s.roleSwitchTool?.roles !== key) s.roleSwitchTool = { roles: key, tool: createRoleSwitchTool(this, s.meta.id, roles) };
+    return s.roleSwitchTool.tool;
+  }
+
+  /**
+   * `role_switch` of session `sessionId` (ROLE-197, SPEC 6.18): the role the next turn works as becomes `to`. Compared
+   * with that role (a pending one, else the session's): one with no more rights (`roleWider`) is set at once, as a
+   * pending role of the agent; one with more asks the user (`RoleSwitchRequest`) in every permission mode and is set on
+   * their yes. Throws an error the model reads for an unknown or unfit role, an empty reason, a no, a stopped turn.
+   */
+  async switchRole(sessionId: string, toolCallId: string, role: string, rawReason: unknown, signal?: AbortSignal): Promise<RoleSwitchDetails> {
+    const s = this.require(sessionId);
+    if (signal?.aborted || s.abortRequested || s.deleted || this.closed) throw new Error(ABORTED_TEXT);
+    if (s.meta.parentId !== null) throw new Error("A task keeps the role its parent gave it.");
+    const roles = this.switchableRoles(s);
+    if (!isRoleId(role)) throw new Error(`Unknown role "${role}". Roles: ${roles.join(", ")}.`);
+    const reason = roleSwitchReason(rawReason);
+    if (!reason) throw new Error("role_switch: give a `reason`, one short sentence for the user.");
+    // Checked on the window the tool lists its roles by (`switchWindow`, ROLE-199): the model the next turn has, with
+    // its profile as it is now (codex round 2: a profile may shrink the window during the turn).
+    const refusalNow = () => this.roleRefusalOf(s, role, this.switchWindow(s));
+    const refusal = refusalNow();
+    if (refusal) throw new Error(roleRefusalText(role, refusal));
+    // The role the next turn really has (ROLE-200): a pending role the next turn's model drops gives no rights.
+    const next = this.nextTurnRole(s);
+    // The same role and no other one pending: nothing changes. With another one pending (one the next turn's model
+    // drops), the switch below takes it back, as a switch to the session's own role does (codex round 1).
+    if (role === next && (s.meta.pendingRole === undefined || s.meta.pendingRole === role)) return { from: next, to: role, how: "same" };
+    // A model chosen during the turn may still be taken back, a profile that shrank the window put back (codex rounds 1
+    // and 2): rights are compared with the strictest role the next turn may have, on the window of the model chosen,
+    // of the session's own model as its profile is now, and of the model the turn runs on.
+    const own = this.modelFactory(s.meta.model.modelId, s.meta.model.connectionId).contextWindow;
+    const from = [own, s.agent.state.model.contextWindow]
+      .map((w) => this.nextTurnRole(s, w))
+      .reduce((a, b) => (roleRank(b) < roleRank(a) ? b : a), next);
+    if (roleWider(from, role)) {
+      // The user's yes sets the role at once (codex round 1): the run slot the turn waits for afterwards is for the
+      // model's next step, not for the choice, which a later `setRole` or a restart must find in place.
+      let refused: RoleRefusal | null = null;
+      const onYes = (): RoleRefusal | null => {
+        // The model may have changed while the user thought: the yes is then not applied, and the client hears why
+        // (`roleSwitchResolved.unavailable`, ROLE-199).
+        refused = refusalNow();
+        if (refused === null) this.setAgentRole(s, role, reason);
+        return refused;
+      };
+      const outcome = await this.askRoleSwitch(s, { id: randomUUID(), toolCallId, from, to: role, reason, at: Date.now() }, onYes, signal);
+      if (outcome === "aborted") throw new Error(ABORTED_TEXT);
+      // The role the next turn has after the wait for the run slot: the user may have chosen another meanwhile
+      // (codex round 2), or a model whose window drops the role (ROLE-200); the model reads that one.
+      const now = this.nextTurnRole(s);
+      if (outcome === "no") throw new Error(`The user said no: you stay ${roleDef(now).name.en} (${now}). Do not ask again unless the user asks for it.`);
+      if (refused !== null) throw new Error(roleRefusalText(role, refused));
+      if (now === role) return { from, to: now, how: "asked" };
+      // The yes was applied (pending, or the session's own role, which takes a pending one back), then the next turn's
+      // model changed to one too small for the role (ROLE-200); not when the user chose another role meanwhile (codex
+      // rounds 1 and 2): that is their choice.
+      const kept = s.meta.pendingRole === role || (s.meta.pendingRole === undefined && this.roleOf(s) === role);
+      const lost = kept ? refusalNow() : null;
+      if (lost !== null) throw new Error(`The user agreed, but the model of the next turn changed meanwhile. ${roleRefusalText(role, lost)} From the next turn you work as ${roleDef(now).name.en} (${now}).`);
+      return { from, to: now, how: "user" };
+    }
+    this.setAgentRole(s, role, reason);
+    const saveError = await this.persist(s);
+    if (saveError !== null) console.error(`[sessions] role switch of ${s.meta.id} not saved:`, saveError);
+    // The role the next turn has after the save (ROLE-199): the user may have chosen another role meanwhile, or a model
+    // whose window drops the pending one at the turn's end (codex round 2); the model reads that one, as after a yes.
+    const now = this.nextTurnRole(s);
+    return { from, to: now, how: now === role ? "applied" : "replaced" };
+  }
+
+  /**
+   * The agent's role for the next turn (ROLE-197): pending until the turn under way ends (the tool runs in a turn), or
+   * at once between turns. Back to the session's own role takes the pending one back.
+   */
+  private setAgentRole(s: LiveSession, to: RoleId, reason: string): void {
+    if (to === this.roleOf(s)) {
+      if (s.meta.pendingRole !== undefined) {
+        delete s.meta.pendingRole;
+        delete s.meta.pendingRoleReason;
+        this.emit({ t: "session", session: { ...s.meta } });
+      }
+      return;
+    }
+    if (this.turnUnderWay(s) || s.turnCarry) {
+      s.meta.pendingRole = to;
+      s.meta.pendingRoleReason = reason;
+      this.emit({ t: "session", session: { ...s.meta } });
+      return;
+    }
+    this.applyRole(s, to, "agent", { save: false, agentReason: reason });
+  }
+
+  /**
+   * Puts the agent's ask for a wider role to the user (ROLE-197) and waits in `waiting`, its run slot given away like
+   * during a permission wait. Resolves with the answer once the turn has a slot again, or `aborted` when the turn is
+   * stopped (or the session deleted, the daemon shut down). The ask dies with the daemon like a permission request.
+   */
+  private askRoleSwitch(s: LiveSession, request: RoleSwitchRequest, onYes: () => RoleRefusal | null, signal?: AbortSignal): Promise<RoleSwitchOutcome> {
+    return new Promise((resolve) => {
+      const onAbort = () => pending.settle("aborted");
+      const pending: PendingRoleSwitch = {
+        request,
+        settle: (outcome) => {
+          if (s.roleSwitch !== pending) return;
+          s.roleSwitch = undefined;
+          signal?.removeEventListener("abort", onAbort);
+          delete s.meta.roleSwitchRequest;
+          // A yes takes effect now, before the wait for a run slot (codex round 1); one whose role became unavailable
+          // meanwhile is not applied, and the answer says so (ROLE-199).
+          const refusal = outcome === "yes" ? onYes() : null;
+          const unavailable = refusal ? roleUnavailableParams(request.to, refusal) : undefined;
+          if (outcome !== "aborted") s.lastRoleSwitch = { requestId: request.id, decision: outcome, ...(unavailable ? { unavailable } : {}) };
+          // Back to `running` also when stopped: the run settles and reports `stopped` by itself.
+          if (s.meta.status === "waiting") this.setStatus(s, "running");
+          this.emit({ t: "roleSwitchResolved", id: s.meta.id, requestId: request.id, outcome, ...(unavailable ? { unavailable } : {}) });
+          void this.persist(s);
+          if (outcome === "aborted") {
+            s.parked = false;
+            resolve(outcome);
+            return;
+          }
+          // The turn goes on with the model: it waits for a run slot of its connection again.
+          void this.reacquireSlot(s, signal).then(
+            () => resolve(outcome),
+            () => resolve(outcome),
+          );
+        },
+      };
+      s.roleSwitch = pending;
+      s.meta.roleSwitchRequest = request;
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.setStatus(s, "waiting");
+      this.emit({ t: "roleSwitchRequest", id: s.meta.id, request });
+      // While the user thinks, the session does not use the model server: its run slot goes to others.
+      s.parked = true;
+      this.pump();
+      // On disk as `waiting`: a restart brings the session back `stopped`, the ask gone.
+      void this.persist(s);
+    });
+  }
+
+  /**
+   * Answers the agent's pending ask `requestId` of session `id` for a wider role (ROLE-197): `yes` or `no`.
+   * `role_switch_request_gone` when nothing waits under that id. `repeated`: the same answer as the one just taken
+   * (another client's, or this one's again); no new `roleSwitchResolved` goes out for it.
+   */
+  roleSwitchReply(id: string, requestId: string, decision: RoleSwitchDecision): "settled" | { repeated: RoleSwitchUnavailable | undefined } {
+    if (decision !== "yes" && decision !== "no") throw new DaemonError("invalid_message");
+    // A deleted session took its request with it (codex round 1): the late answer finds it gone.
+    const s = this.sessions.get(id);
+    const pending = s?.roleSwitch;
+    if (!s || s.deleted || !pending || pending.request.id !== requestId) {
+      // The same answer another client gave a moment before (codex round 1): taken already, no error.
+      if (s && !s.deleted && s.lastRoleSwitch?.requestId === requestId && s.lastRoleSwitch.decision === decision) return { repeated: s.lastRoleSwitch.unavailable };
+      throw new DaemonError("role_switch_request_gone", { id: String(id), requestId: String(requestId) });
+    }
+    pending.settle(decision);
+    return "settled";
+  }
+
   /** `skill_read` (ROLE-186): see `SkillReadHost`. */
   readRoleSkill(sessionId: string, name: string): { role: RoleId; skill: string; doc: string } {
     const s = this.require(sessionId);
@@ -5813,6 +6064,9 @@ export class SessionManager implements TaskHost, QuestionHost, ParentQuestionHos
    * also looks the calls up in) set in place to the session's.
    */
   private syncRequest(s: LiveSession, context: Context): void {
+    // The roles of `role_switch` follow the model's window (ROLE-197, codex round 1): a model or profile change that
+    // changes them makes the tools and the prompt again, also when nothing else did.
+    if (this.roleSwitchStale(s)) this.composeTools(s);
     const prompt = this.promptOf(s, context.messages);
     if (prompt !== undefined) {
       s.agent.state.systemPrompt = prompt;
@@ -7301,8 +7555,8 @@ function placeOf(meta: Pick<SessionMeta, "scratch" | "chat">): { chat: true } | 
 }
 
 /** The role part of a session's prompt context (ROLE-186): absent for a base role, so its prompt stays as it was. */
-function roleOfPrompt(meta: SessionMeta): { role?: string } {
-  const text = meta.role ? rolePrompt(meta.role) : "";
+function roleOfPrompt(meta: SessionMeta, canSwitch = false): { role?: string } {
+  const text = meta.role ? rolePrompt(meta.role, canSwitch) : "";
   return text ? { role: text } : {};
 }
 

@@ -85,7 +85,7 @@ describe("chat session", () => {
     expect(existsSync(join(scratchDir, id))).toBe(false);
     expect(existsSync(scratchDir)).toBe(false);
     const call = llm.calls[0]!;
-    expect(call.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_edit", "design_insert", "design_remove", "design_show"]);
+    expect(call.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_edit", "design_insert", "design_remove", "design_show", "role_switch"]);
     for (const word of ["Working folder", "`read`", "`write`", "`bash`", "start_task", "worktree", "branch", "repository", "{{"]) {
       expect(call.systemPrompt).not.toContain(word);
     }
@@ -113,7 +113,7 @@ describe("chat session", () => {
     expect(d2.manager.get(meta.id)!.worktree).toBeUndefined();
     d2.manager.prompt(meta.id, "again");
     await d2.client.waitFor("session", (m) => m.session.id === meta.id && m.session.status === "done");
-    expect(llm.calls[1]!.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_edit", "design_insert", "design_remove", "design_show"]);
+    expect(llm.calls[1]!.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_edit", "design_insert", "design_remove", "design_show", "role_switch"]);
     await stopDaemon(d2);
   });
 

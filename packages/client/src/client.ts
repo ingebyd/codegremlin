@@ -29,6 +29,7 @@ import type {
   PermissionOutcome,
   PermissionRulesState,
   QuestionAnswer,
+  RoleSwitchDecision,
   ModelProfileEntry,
   ModelProfileInput,
   McpServerInfo,
@@ -50,7 +51,7 @@ import type {
   ChipProposal,
 } from "@code-gremlin/daemon/src/protocol.ts";
 import { PROTOCOL_VERSION } from "@code-gremlin/daemon/src/protocol.ts";
-import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
+import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
 import type {
   BackoffOptions,
   DeleteOptions,
@@ -188,6 +189,8 @@ type Pending =
     }
   /** Answered by `chipProposalReplied` with its reqId (CHAT-099). */
   | { kind: "chipProposalReply"; seq: number; sessionId: string; resolve: (p: ChipProposal) => void; reject: (e: CommandError) => void }
+  /** Answered by the `roleSwitchResolved` broadcast of its request (ROLE-197). */
+  | { kind: "roleSwitchReply"; seq: number; sessionId: string; requestId: string; decision: RoleSwitchDecision; resolve: () => void; reject: (e: CommandError) => void }
   /** Answered by the `questionResolved` broadcast of its question (CHAT-097). */
   | { kind: "questionReply"; seq: number; sessionId: string; requestId: string; answer: QuestionAnswer; resolve: () => void; reject: (e: CommandError) => void }
   /** `permissions.*` commands: answered by `permissionRules` with the reqId. */
@@ -314,7 +317,7 @@ const EMPTY_STATE: ClientState = {
   canvasShow: null,
 };
 
-export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles };
+export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch };
 
 /** Key of a model of a connection in `ClientState.modelLoads` (CONN-120). */
 export function modelLoadKey(connectionId: string, modelId: string): string {
@@ -779,6 +782,22 @@ export class DaemonClient {
         return;
       case "questionRequest":
         // Likewise on the session (`SessionMeta.questionRequest`, CHAT-097).
+        return;
+      case "roleSwitchRequest":
+        // Likewise on the session (`SessionMeta.roleSwitchRequest`, ROLE-197).
+        return;
+      case "roleSwitchResolved":
+        // The session's own `session` event clears its `roleSwitchRequest`. Another client may have answered first with
+        // the other answer: that reply is not ours and ours then gets `role_switch_request_gone` by its reqId.
+        for (const [reqId, p] of [...this.pending]) {
+          if (p.kind !== "roleSwitchReply" || p.requestId !== msg.requestId) continue;
+          if (msg.outcome !== "aborted" && msg.outcome !== p.decision) continue;
+          this.pending.delete(reqId);
+          if (msg.outcome === "aborted") p.reject(new CommandError("roleSwitchReply", { code: "role_switch_request_gone", params: { id: msg.id, requestId: msg.requestId } }));
+          // A yes taken but not applied: the role became unavailable meanwhile (ROLE-199).
+          else if (msg.unavailable) p.reject(new CommandError("roleSwitchReply", { code: "role_unavailable", params: { ...msg.unavailable } }));
+          else p.resolve();
+        }
         return;
       case "plan":
         // Likewise on the session (`SessionMeta.plan`, CHAT-098).
@@ -1465,6 +1484,7 @@ export class DaemonClient {
       case "setModel":
       case "setRole":
       case "questionReply":
+      case "roleSwitchReply":
       case "chipProposalReply":
       case "profiles.list":
       case "profiles.get":
@@ -2407,6 +2427,32 @@ export class DaemonClient {
         settle: { resolve, reject },
       }));
       if (sent === null) reject(new CommandError("permissionReply", { code: "not_connected" }));
+    });
+  }
+
+  /**
+   * Answers session `id`'s pending role switch `requestId` (`SessionMeta.roleSwitchRequest`, ROLE-197): `yes` lets the
+   * agent work as the asked role from the next turn, `no` refuses. Resolves once the daemon took it
+   * (`roleSwitchResolved`). Rejects with `role_switch_request_gone` (answered elsewhere, turn stopped, daemon
+   * restarted); with `role_unavailable` (ROLE-199) when a yes was taken but the role became unavailable meanwhile (the
+   * role stays); with `unsupported_by_daemon` (nothing sent) when the daemon is older than protocol 47.
+   */
+  roleSwitchReply(id: string, requestId: string, decision: RoleSwitchDecision): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsRoleSwitch(this.state.protocol)) {
+        reject(new CommandError("roleSwitchReply", { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const sent = this.sendCommand({ t: "roleSwitchReply", reqId: "", id, requestId, decision }, (seq) => ({
+        kind: "roleSwitchReply",
+        seq,
+        sessionId: id,
+        requestId,
+        decision,
+        resolve,
+        reject,
+      }));
+      if (sent === null) reject(new CommandError("roleSwitchReply", { code: "not_connected" }));
     });
   }
 

@@ -323,3 +323,38 @@ describe("chips", () => {
     expect(withPermission(items, { status: "waiting" })).toBe(items);
   });
 });
+
+describe("the role switch answer hides the later calls of its reply (ROLE-199)", () => {
+  const keyed = (i: number, calls: { id: string; name: string; args: unknown }[], status: (n: number) => ToolCallState["status"]) => {
+    const seen = new Map<string, number>();
+    return calls.map((c, n) => {
+      const nth = seen.get(c.id) ?? 0;
+      seen.set(c.id, nth + 1);
+      const key = toolCallKey(i, c.id, nth);
+      return [key, { key, id: c.id, messageIndex: i, name: c.name, args: c.args, status: status(n) } as ToolCallState] as const;
+    });
+  };
+  const calls = [
+    { id: "", name: "role_switch", args: { role: "coder", reason: "fix" } },
+    { id: "", name: "start_task", args: { title: "Chip A", brief: "do it" } },
+    { id: "", name: "propose_chip", args: { title: "Chip B", brief: "later" } },
+  ];
+
+  it("a blank call id still hides the chips and proposals not run yet", () => {
+    const state = Object.fromEntries(keyed(1, calls, () => "running"));
+    const items = historyItems({ messages: [user("go"), reply({ toolCalls: calls })], toolCalls: state }, { roleSwitchCall: "" });
+    expect(items.some((i) => i.kind === "chips" || i.kind === "chipProposal")).toBe(false);
+  });
+
+  it("only the last reply with the call: an older reply that used the same id keeps its rows", () => {
+    const old = [
+      { id: "x", name: "role_switch", args: { role: "pm", reason: "plan" } },
+      { id: "y", name: "bash", args: { command: "ls -la" } },
+    ];
+    const now = [{ id: "x", name: "role_switch", args: { role: "coder", reason: "fix" } }];
+    // The older reply's calls were left without results (a stopped turn): «running» to the client.
+    const state = Object.fromEntries([...keyed(1, old, () => "running"), ...keyed(3, now, () => "running")]);
+    const items = historyItems({ messages: [user("a"), reply({ toolCalls: old }), user("b"), reply({ toolCalls: now })], toolCalls: state }, { roleSwitchCall: "x" });
+    expect(items.some((i) => i.kind === "tool" && i.call.name === "bash")).toBe(true);
+  });
+});

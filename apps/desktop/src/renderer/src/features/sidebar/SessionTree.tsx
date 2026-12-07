@@ -10,6 +10,7 @@ import type { SessionMeta } from "@code-gremlin/client";
 import { SHORTCUTS } from "@/app/shortcuts";
 import { waitingRecap } from "@/features/permissions/text";
 import { questionRecap } from "@/features/questions/text";
+import { roleSwitchRecap } from "@/features/roles/roleSwitchText";
 import { turnErrorText } from "@/features/transcript/TurnError";
 import { Icon, IconButton, StatusSign, TextField } from "@/ui";
 import { plainText } from "./plainText";
@@ -423,6 +424,8 @@ export function recapOf(session: SessionMeta, connectionName: string | undefined
   if (session.status === "error" && !session.recap && session.error) return turnErrorText(t, session.error);
   // Waiting for the user's answer (CONN-038, screen 1): «Ждёт разрешения: pnpm add», in amber.
   if (session.status === "waiting" && session.permissionRequest) return waitingRecap(t, session.permissionRequest);
+  // Waiting for the answer to the agent's role switch (ROLE-198): «Ждёт ответа: стать Кодером».
+  if (session.status === "waiting" && session.roleSwitchRequest) return roleSwitchRecap(t, session.roleSwitchRequest.to, (id) => id);
   // Waiting for the answer to the agent's question (CHAT-097): «Ждёт ответа: <вопрос>».
   if (session.status === "waiting" && session.questionRequest) return questionRecap(t, session.questionRequest);
   const reason = session.status === "queued" ? session.queueReason : undefined;

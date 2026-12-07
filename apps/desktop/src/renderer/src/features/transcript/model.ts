@@ -21,6 +21,7 @@ import {
   type SessionModelRef,
   type RoleChangeReason,
   type RoleId,
+  type RoleSwitchRequest,
   type StopInfo,
   type ToolCallProgress,
   type ToolCallState,
@@ -178,6 +179,8 @@ export type TranscriptItem =
   | { kind: "parentNote"; key: string; parentId: string }
   /** The session waits for the user's answer to this request (DESIGN-SPEC 5.3, CONN-038). */
   | { kind: "permission"; key: string; request: PermissionRequest }
+  /** The session waits for the user's answer to the agent's role switch (ROLE-198): «Агент предлагает стать …». */
+  | { kind: "roleSwitch"; key: string; request: RoleSwitchRequest }
   /**
    * An `ask_user` call (CHAT-097, DESIGN-SPEC 5.4): the question card. `answer` once answered; `requestId` while
    * the session waits for this window's answer (`withQuestion`).
@@ -258,7 +261,7 @@ export type TranscriptItem =
   /** The session's model changed here (POLISH-085): the thin bar «Модель: A → B». */
   | { kind: "modelChange"; key: string; from: SessionModelRef; to: SessionModelRef; at: number }
   /** The session's role changed here (ROLE-187): the thin bar «Роль: <name>». */
-  | { kind: "roleChange"; key: string; from: RoleId; to: RoleId; reason: RoleChangeReason; at: number }
+  | { kind: "roleChange"; key: string; from: RoleId; to: RoleId; reason: RoleChangeReason; agentReason?: string; at: number }
   /** A compaction of the session's context is under way (`SessionMeta.compacting`). */
   | { kind: "compacting"; key: string; trigger: CompactionTrigger; method: CompactionMethodId; startedAt: number; queued?: boolean }
   /** The last compaction of the session failed (or the `compact` command did), until the next one starts. */
@@ -303,6 +306,12 @@ export interface ItemOptions {
   chip?: boolean;
   /** The session's last failed compaction: a line after the messages written before it. */
   compactionFailure?: CompactionFailureView;
+  /**
+   * The `role_switch` call waiting for the user's answer (ROLE-199, `SessionMeta.roleSwitchRequest.toolCallId`): the
+   * later calls of its reply that have not run yet are left out here, before they become chips or proposal cards; the
+   * daemon runs them only after the answer (`withRoleSwitch` puts the card in place of the call itself).
+   */
+  roleSwitchCall?: string;
 }
 
 /** Items of a transcript, in order. Tool results are folded into their calls. */
@@ -316,11 +325,12 @@ export function transcriptItems(t: Pick<TranscriptState, "messages" | "streaming
     failurePlaced = true;
     items.push({ kind: "compactionFailed", key: "compaction-failed", failure });
   };
+  const asking = options.roleSwitchCall === undefined ? null : roleSwitchCallAt(t, options.roleSwitchCall);
   t.messages.forEach((m, i) => {
     if (!failurePlaced && failure && m.timestamp > failure.at) placeFailure();
     if (m.role === "compaction") items.push({ kind: "compaction", key: `m${i}`, info: m.compaction });
     else if (m.role === "modelChange") items.push({ kind: "modelChange", key: `m${i}`, from: m.from, to: m.to, at: m.timestamp });
-    else if (m.role === "roleChange") items.push({ kind: "roleChange", key: `m${i}`, from: m.from, to: m.to, reason: m.reason, at: m.timestamp });
+    else if (m.role === "roleChange") items.push({ kind: "roleChange", key: `m${i}`, from: m.from, to: m.to, reason: m.reason, ...(m.reason === "agent" && m.agentReason ? { agentReason: m.agentReason } : {}), at: m.timestamp });
     else if (m.role === "user") {
       const origin = m.origin;
       const source = m.source ? { source: m.source } : {};
@@ -330,7 +340,7 @@ export function transcriptItems(t: Pick<TranscriptState, "messages" | "streaming
       else if (origin?.kind === "taskNote") items.push({ kind: "taskNote", key: `m${i}`, note: origin, at: m.timestamp, ...source });
       else if (origin?.kind === "resume") items.push({ kind: "resumed", key: `m${i}`, at: m.timestamp });
       else items.push({ kind: "user", key: `m${i}`, text: m.text, ...(m.images?.length ? { images: m.images } : {}) });
-    } else if (m.role === "assistant") pushAssistant(items, m, i, t.toolCalls, options);
+    } else if (m.role === "assistant") pushAssistant(items, m, i, t.toolCalls, options, asking?.message === i ? asking.at : -1);
     // toolResult: shown in its call. notice: the daemon produces none in M2, and there is no text
     // for unknown codes; GUI tasks that add notices add their items here.
   });
@@ -439,6 +449,44 @@ export function withPermission(items: TranscriptItem[], session: Pick<SessionMet
   const call = runningCall(items, "tool", request.toolCallId);
   const rest = call === -1 ? items : [...items.slice(0, call), ...items.slice(call + 1)];
   return [...rest, { kind: "permission", key: `permission-${request.id}`, request }];
+}
+
+/**
+ * The pending role switch request of the agent (ROLE-198) ends the turn's items like a permission card: the card stands
+ * for its `role_switch` call, whose running row is left out until it is answered, with the later calls of its reply.
+ * Keyed by its id.
+ */
+export function withRoleSwitch(items: TranscriptItem[], session: Pick<SessionMeta, "status" | "roleSwitchRequest"> | undefined): TranscriptItem[] {
+  const request = session?.status === "waiting" ? session.roleSwitchRequest : undefined;
+  if (!request) return items;
+  const call = runningCall(items, "tool", request.toolCallId);
+  if (call === -1) return [...items, { kind: "roleSwitch", key: `role-switch-${request.id}`, request }];
+  // The reply's later calls are «running» to the client before the daemon runs them, which it does only after the
+  // answer: they wait with the card, or the steps would say the agent already works on them (codex round 1).
+  const reply = /^\d+/.exec(items[call]!.key)?.[0];
+  const later = (it: TranscriptItem) =>
+    (((it.kind === "tool" || it.kind === "script") && it.call.status === "running") || (it.kind === "question" && it.status === "running")) &&
+    /^\d+/.exec(it.key)?.[0] === reply;
+  const rest = [...items.slice(0, call), ...items.slice(call + 1).filter((it) => !later(it))];
+  return [...rest, { kind: "roleSwitch", key: `role-switch-${request.id}`, request }];
+}
+
+/** Tool name of the agent's role switch (packages/daemon/src/tools/role-switch.ts, ROLE-197). */
+export const ROLE_SWITCH = "role_switch";
+
+/**
+ * The reply and place of the running `role_switch` call `id` (ROLE-199): the last reply that has it, so an id a model
+ * used again in an older reply (or the blank id some servers send) does not hide that reply's calls.
+ */
+function roleSwitchCallAt(t: Pick<TranscriptState, "messages" | "toolCalls">, id: string): { message: number; at: number } | null {
+  for (let i = t.messages.length - 1; i >= 0; i--) {
+    const m = t.messages[i]!;
+    if (m.role !== "assistant") continue;
+    const keys = toolCallKeys(i, m.toolCalls);
+    const at = m.toolCalls.findIndex((c, j) => c.id === id && c.name === ROLE_SWITCH && t.toolCalls[keys[j]!]?.status === "running");
+    if (at !== -1) return { message: i, at };
+  }
+  return null;
 }
 
 /** Tool name of the chapter tool (packages/daemon/src/tools/chapter.ts, PANEL-092): its calls have no item. */
@@ -923,6 +971,8 @@ function pushAssistant(
   i: number,
   toolCalls: TranscriptState["toolCalls"],
   options: ItemOptions,
+  /** Place of the `role_switch` call waiting for its answer in this reply (ROLE-199); -1: none. */
+  asking: number,
 ) {
   const stoppedChip = options.chip && m.error?.code === "aborted";
   if (m.thinking.trim()) items.push({ kind: "thinking", key: `m${i}-thinking`, text: m.thinking, live: false });
@@ -932,6 +982,8 @@ function pushAssistant(
     // A `chapter` call (PANEL-092) is not drawn: the chapter lives in the «Главы» block of the right panel.
     if (c.name === CHAPTER) continue;
     const key = keys[at]!;
+    // A later call of a reply that waits for the role switch answer: not run yet, it waits with the card (ROLE-199).
+    if (asking !== -1 && at > asking && toolCalls[key]?.status === "running") continue;
     const state: ToolCallState = toolCalls[key] ?? { key, id: c.id, messageIndex: i, name: c.name, args: c.args, status: "error" };
     items.push(callItem(key, state));
   }
@@ -1092,6 +1144,8 @@ function sameItem(a: TranscriptItem, b: TranscriptItem): boolean {
       return b.kind === "parentNote" && a.parentId === b.parentId;
     case "permission":
       return b.kind === "permission" && JSON.stringify(a.request) === JSON.stringify(b.request);
+    case "roleSwitch":
+      return b.kind === "roleSwitch" && JSON.stringify(a.request) === JSON.stringify(b.request);
     case "question":
       return b.kind === "question" && JSON.stringify(a) === JSON.stringify(b);
     case "planUpdate":
@@ -1116,7 +1170,7 @@ function sameItem(a: TranscriptItem, b: TranscriptItem): boolean {
     case "modelChange":
       return b.kind === "modelChange" && a.at === b.at && JSON.stringify([a.from, a.to]) === JSON.stringify([b.from, b.to]);
     case "roleChange":
-      return b.kind === "roleChange" && a.at === b.at && a.from === b.from && a.to === b.to && a.reason === b.reason;
+      return b.kind === "roleChange" && a.at === b.at && a.from === b.from && a.to === b.to && a.reason === b.reason && a.agentReason === b.agentReason;
     case "compacting":
       return b.kind === "compacting" && a.trigger === b.trigger && a.method === b.method && a.startedAt === b.startedAt && a.queued === b.queued;
     case "compactionFailed":

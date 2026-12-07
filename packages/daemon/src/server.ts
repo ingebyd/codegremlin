@@ -1063,6 +1063,26 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       case "questionReply":
         manager.questionReply(msg.id, msg.requestId, msg.answer);
         return;
+      // The agent's ask for a wider role (ROLE-197): `yes` sets it for the next turn, `no` is the model's refusal.
+      case "roleSwitchReply": {
+        const { id, requestId, decision } = msg;
+        const reply = () => {
+          // The same answer again (another client's a moment before, or this one's twice): only this client hears that
+          // it was taken (codex round 2), so its command does not wait for a broadcast that already went.
+          const took = manager.roleSwitchReply(id, requestId, decision);
+          if (took !== "settled") {
+            send(ws, { t: "roleSwitchResolved", id, requestId, outcome: decision, ...(took.repeated ? { unavailable: took.repeated } : {}) });
+          }
+        };
+        // After the session's model changes still being checked (ROLE-200), like `setRole`: a yes is checked against
+        // the model they pick. Not dropped by a stop meanwhile: the answer then finds the ask gone and says so.
+        if (typeof id !== "string" || !modelChanges.has(id)) reply();
+        else
+          chain(id, async () => reply()).catch((err) => {
+            if (sockets.has(ws)) fail(ws, reqId, err);
+          });
+        return;
+      }
       case "setRole": {
         const r = requireReqId(msg.reqId);
         if (typeof msg.id !== "string") throw new DaemonError("invalid_message");

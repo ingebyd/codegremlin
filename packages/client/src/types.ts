@@ -63,7 +63,7 @@ import type {
   CanvasDoc,
 } from "@code-gremlin/daemon/src/protocol.ts";
 
-export type { RoleChangeReason, RoleId, RoleInfo, RoleSessionKind, RoleWrites } from "@code-gremlin/daemon/src/protocol.ts";
+export type { RoleChangeReason, RoleId, RoleInfo, RoleSessionKind, RoleSwitchDecision, RoleSwitchOutcome, RoleSwitchRequest, RoleWrites } from "@code-gremlin/daemon/src/protocol.ts";
 
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "@code-gremlin/daemon/src/protocol.ts";
 
@@ -549,6 +549,7 @@ export type CommandName =
   | "connections.test"
   | "permissionReply"
   | "questionReply"
+  | "roleSwitchReply"
   | "chipProposalReply"
   | "setPermissionMode"
   | "setModel"
