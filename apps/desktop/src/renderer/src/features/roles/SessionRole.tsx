@@ -137,7 +137,8 @@ export function RoleErrorLine({ sessionId }: { sessionId: string }) {
 
 /**
  * A role change in the transcript (ROLE-187): the compaction strip's divider with «Роль: <name>», as the model's
- * change has; a fall back to the base role on a small model says so, the agent's change (ROLE-198) its reason.
+ * change has; a fall back to the base role on a small model says so, the agent's change (ROLE-198) its reason, a change
+ * from the user's words (ROLE-204) «(по вашей просьбе)».
  */
 export function RoleChangeStrip({ from, to, reason, agentReason }: { from: RoleId; to: RoleId; reason: RoleChangeReason; agentReason?: string }) {
   const { t } = useTranslation();
@@ -148,7 +149,9 @@ export function RoleChangeStrip({ from, to, reason, agentReason }: { from: RoleI
       ? t("roles.stripSmallModel", { role: name(to), from: name(from) })
       : reason === "agent" && agentReason
         ? t("roleSwitch.strip", { role: name(to), reason: agentReason })
-        : t("roles.strip", { role: name(to) });
+        : reason === "words"
+          ? t("roleWords.strip", { role: name(to) })
+          : t("roles.strip", { role: name(to) });
   return (
     <div className={cps.strip}>
       <div className={cps.divider} role="separator" aria-label={text}>

@@ -63,6 +63,7 @@ describe("daemon WebSocket server", () => {
       modelLoads: [],
       webSettings: { enabled: true, searxngUrl: null },
       toolGroupsSettings: { startGroups: [] },
+      imageGenSettings: { comfyuiPath: null },
       roles: roleInfos(),
     });
   });
@@ -368,6 +369,7 @@ describe("model server state", () => {
       modelLoads: [],
       webSettings: { enabled: true, searxngUrl: null },
       toolGroupsSettings: { startGroups: [] },
+      imageGenSettings: { comfyuiPath: null },
       roles: roleInfos(),
     });
   });

@@ -13,6 +13,8 @@ import type {
   MemorySettings,
   WebSettings,
   ToolGroupsSettings,
+  ImageGenSettings,
+  ImageServersState,
   RoleId,
   MemoryFileName,
   MemoryFileState,
@@ -51,7 +53,7 @@ import type {
   ChipProposal,
 } from "@code-gremlin/daemon/src/protocol.ts";
 import { PROTOCOL_VERSION } from "@code-gremlin/daemon/src/protocol.ts";
-import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
+import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
 import type {
   BackoffOptions,
   DeleteOptions,
@@ -271,6 +273,8 @@ type Pending =
   | { kind: "image.read"; seq: number; resolve: (r: SessionImage) => void; reject: (e: CommandError) => void }
   | { kind: "web.settings"; seq: number; resolve: (r: WebSettings) => void; reject: (e: CommandError) => void }
   | { kind: "toolGroups.settings"; seq: number; resolve: (r: ToolGroupsSettings) => void; reject: (e: CommandError) => void }
+  | { kind: "imageGen.settings"; seq: number; resolve: (r: ImageGenSettings) => void; reject: (e: CommandError) => void }
+  | { kind: "imageServers.list" | "imageServers.start" | "imageServers.stop"; seq: number; resolve: (r: ImageServersState) => void; reject: (e: CommandError) => void }
   | { kind: "web.test"; seq: number; resolve: (r: WebTest) => void; reject: (e: CommandError) => void }
   | { kind: "openrouter.key" | "openrouter.key.set" | "openrouter.key.delete"; seq: number; resolve: (hasKey: boolean) => void; reject: (e: CommandError) => void }
   | { kind: "openrouter.key.test"; seq: number; resolve: (r: OpenRouterKeyTest) => void; reject: (e: CommandError) => void }
@@ -310,6 +314,7 @@ const EMPTY_STATE: ClientState = {
   memory: { settings: null, index: null },
   web: { settings: null },
   toolGroups: { settings: null },
+  imageGen: { settings: null, servers: null },
   roles: null,
   designShow: null,
   devServers: {},
@@ -317,7 +322,7 @@ const EMPTY_STATE: ClientState = {
   canvasShow: null,
 };
 
-export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch };
+export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers };
 
 /** Key of a model of a connection in `ClientState.modelLoads` (CONN-120). */
 export function modelLoadKey(connectionId: string, modelId: string): string {
@@ -1040,6 +1045,22 @@ export class DaemonClient {
         if (p?.kind === "toolGroups.settings") p.resolve(msg.settings);
         return;
       }
+      case "imageGenSettings": {
+        this.update({ imageGen: { ...this.state.imageGen, settings: msg.settings } });
+        if (msg.reqId === undefined) return;
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "imageGen.settings") p.resolve(msg.settings);
+        return;
+      }
+      case "imageServers": {
+        // A snapshot begun before the one shown (they end in any order) does not replace it; its command still resolves.
+        const shown = this.state.imageGen.servers?.seq;
+        if (shown === undefined || msg.state.seq === undefined || msg.state.seq >= shown) this.update({ imageGen: { ...this.state.imageGen, servers: msg.state } });
+        if (msg.reqId === undefined) return;
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "imageServers.list" || p?.kind === "imageServers.start" || p?.kind === "imageServers.stop") p.resolve(msg.state);
+        return;
+      }
       case "webTest": {
         const p = this.takePending(msg.reqId);
         if (p?.kind === "web.test") p.resolve({ ok: msg.ok, ...(msg.results !== undefined ? { results: msg.results } : {}), ...(msg.error ? { error: msg.error } : {}) });
@@ -1150,6 +1171,8 @@ export class DaemonClient {
       web: { settings: msg.webSettings ?? null },
       // A daemon before protocol 39 gives every tool at once (TOOL-173).
       toolGroups: { settings: msg.toolGroupsSettings ?? null },
+      // A daemon before protocol 50 has no image servers in the settings (IMG-203); the servers are asked for on demand.
+      imageGen: { settings: msg.imageGenSettings ?? null, servers: null },
       // A daemon before protocol 46 has no roles (ROLE-186).
       roles: msg.roles ?? null,
       // Dev servers come again with each session's events and snapshot (BRW-155); a restarted daemon has none.
@@ -1520,6 +1543,10 @@ export class DaemonClient {
       case "image.read":
       case "web.settings":
       case "toolGroups.settings":
+      case "imageGen.settings":
+      case "imageServers.list":
+      case "imageServers.start":
+      case "imageServers.stop":
       case "web.test":
       case "openrouter.key":
       case "openrouter.key.set":
@@ -2375,6 +2402,45 @@ export class DaemonClient {
       const msg: ClientMessage = { t: "toolGroups.settings", reqId: "", ...(changes !== undefined ? { changes } : {}) };
       const sent = this.sendCommand(msg, (seq) => ({ kind: "toolGroups.settings", seq, resolve, reject }));
       if (sent === null) reject(new CommandError("toolGroups.settings", { code: "not_connected" }));
+    });
+  }
+
+  /**
+   * Reads the image generation settings, or with `changes` changes them (IMG-203). Also kept in
+   * `state.imageGen.settings`. Fails with `image_gen_settings_invalid` (params.field) or `config_write_failed`; a daemon
+   * before protocol 50 with `unsupported_by_daemon`.
+   */
+  imageGenSettings(changes?: Partial<ImageGenSettings>): Promise<ImageGenSettings> {
+    const msg: ClientMessage = { t: "imageGen.settings", reqId: "", ...(changes !== undefined ? { changes } : {}) };
+    return this.imageCommand("imageGen.settings", msg);
+  }
+
+  /** The image servers now (IMG-203): installs with their state, servers that answer. Also kept in `state.imageGen.servers`. */
+  imageServers(): Promise<ImageServersState> {
+    return this.imageCommand("imageServers.list", { t: "imageServers.list", reqId: "" });
+  }
+
+  /**
+   * Starts image server install `id` and resolves once its server answers (minutes for a ComfyUI). Fails with
+   * `image_server_failed` (`detail`: the daemon's reason).
+   */
+  startImageServer(id: string): Promise<ImageServersState> {
+    return this.imageCommand("imageServers.start", { t: "imageServers.start", reqId: "", id });
+  }
+
+  /** Stops image server install `id` that Code Gremlin started. Fails with `image_server_failed`. */
+  stopImageServer(id: string): Promise<ImageServersState> {
+    return this.imageCommand("imageServers.stop", { t: "imageServers.stop", reqId: "", id });
+  }
+
+  private imageCommand<R>(kind: "imageGen.settings" | "imageServers.list" | "imageServers.start" | "imageServers.stop", msg: ClientMessage): Promise<R> {
+    return new Promise<R>((resolve, reject) => {
+      if (this.isReady() && !supportsImageServers(this.state.protocol)) {
+        reject(new CommandError(kind, { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const sent = this.sendCommand(msg, (seq) => ({ kind, seq, resolve, reject }) as Pending);
+      if (sent === null) reject(new CommandError(kind, { code: "not_connected" }));
     });
   }
 

@@ -84,7 +84,8 @@ export function Transcript({ sessionId }: TranscriptProps) {
   // An old daemon (before protocol 47) has no role switch requests: no card (ROLE-198).
   const roleSwitchSupported = useDaemonState((st) => supportsRoleSwitch(st.protocol));
   // The later calls of a reply waiting for the role switch answer are left out (ROLE-199).
-  const roleSwitchCall = roleSwitchSupported && session?.status === "waiting" ? session.roleSwitchRequest?.toolCallId : undefined;
+  // An ask from the user's words before the turn (ROLE-204) has no call.
+  const roleSwitchCall = roleSwitchSupported && session?.status === "waiting" && session.roleSwitchRequest?.source !== "words" ? session.roleSwitchRequest?.toolCallId : undefined;
   // The history is rebuilt only when a message or a call changes; a delta touches the tail alone.
   const history = useMemo(
     () => (current ? historyItems(current, { chip, ...(compactionFailure ? { compactionFailure } : {}), ...(roleSwitchCall !== undefined ? { roleSwitchCall } : {}) }) : []),
@@ -98,8 +99,10 @@ export function Transcript({ sessionId }: TranscriptProps) {
   const previous = useRef<TranscriptItem[]>([]);
   const items = useMemo(() => {
     if (!current) return (previous.current = []);
+    // The daemon's ask from the user's words (ROLE-204) is about a message still waiting: its card goes after it.
+    const wordsAsk = roleSwitchSupported && session?.roleSwitchRequest?.source === "words";
     // Messages the model has not read yet (POLISH-121): last, after the reply under way and its cards.
-    const next = withWaiting(withModelLoad(withParentNote(
+    const waited = withWaiting(withModelLoad(withParentNote(
       withRoleSwitch(withPermission(
         withCompacting(
           withQuestion(
@@ -117,9 +120,10 @@ export function Transcript({ sessionId }: TranscriptProps) {
           connected ? session : undefined,
         ),
         session,
-      ), roleSwitchSupported ? session : undefined),
+      ), roleSwitchSupported && !wordsAsk ? session : undefined),
       session,
     ), connected ? modelLoad : undefined, busyTurn, current.streaming, loadSeen, current.messages), current.waiting);
+    const next = wordsAsk ? withRoleSwitch(waited, session) : waited;
     previous.current = reuseItems(previous.current, next);
     return previous.current;
   }, [current, history, session, connected, modelLoad, busyTurn, loadSeen, roleSwitchSupported]);

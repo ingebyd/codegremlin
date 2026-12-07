@@ -304,6 +304,25 @@ export function supportsRoleSwitch(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= ROLE_SWITCH_PROTOCOL;
 }
 
+/** The protocol version from which the daemon has the image tools (tool group `image_gen`, `ToolResultImage.name`, IMG-202). */
+export const IMAGE_GEN_PROTOCOL = 49;
+
+/** Whether a daemon of this protocol version knows tool group `image_gen` (IMG-202): an older one refuses the name. */
+export function supportsImageGen(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= IMAGE_GEN_PROTOCOL;
+}
+
+/** First protocol with the image servers in the settings (`imageGen.settings`, `imageServers.*`, IMG-203). */
+export const IMAGE_SERVERS_PROTOCOL = 50;
+
+/**
+ * Whether a daemon of this protocol version has the image servers of the settings (IMG-203). An older one answers
+ * `imageGen.settings` and `imageServers.*` with `unknown_message_type`: the client does not send them.
+ */
+export function supportsImageServers(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= IMAGE_SERVERS_PROTOCOL;
+}
+
 /** The protocol version from which the daemon has the agent's canvas tools (tool group `canvas`, `canvasShow`, CNV-171). */
 export const CANVAS_TOOLS_PROTOCOL = 40;
 

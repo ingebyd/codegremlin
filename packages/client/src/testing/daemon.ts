@@ -7,7 +7,7 @@ import type { ConnectionRegistry } from "@code-gremlin/daemon/src/connection-reg
 import { localModel, probeModels, type ModelsProbe } from "@code-gremlin/daemon/src/models.ts";
 import { systemPromptBuilder } from "@code-gremlin/daemon/src/prompts/index.ts";
 import { startServer, type DaemonServer, type DaemonServerOptions } from "@code-gremlin/daemon/src/server.ts";
-import { SessionManager, type SessionRecord } from "@code-gremlin/daemon/src/sessions.ts";
+import { SessionManager, type SessionManagerOptions, type SessionRecord } from "@code-gremlin/daemon/src/sessions.ts";
 import { SessionStore } from "@code-gremlin/daemon/src/store.ts";
 import { createFakeLlm, type FakeLlm } from "@code-gremlin/daemon/src/testing/fake-llm.ts";
 import { TEST_TOKEN } from "@code-gremlin/daemon/src/testing/ws-client.ts";
@@ -85,6 +85,8 @@ export interface DaemonOptions {
   chatIndex?: boolean;
   /** Tool groups on demand (TOOL-173), as the real daemon runs. */
   toolGroups?: boolean;
+  /** Image servers (IMG-201/203): where installs and servers are looked for. Default: the daemon's (the real Mac). */
+  imageServers?: SessionManagerOptions["imageServers"];
 }
 
 /** Starts a daemon on `home`'s store. `port` 0 picks a free one; pass an old port to restart "the same" daemon. */
@@ -114,6 +116,7 @@ export async function startDaemon(
     ...(opts.memory ? { memory: new MemoryStore(join(home.home, "memory")) } : {}),
     ...(chatIndex ? { chatIndex } : {}),
     ...(opts.toolGroups ? { toolGroups: {} } : {}),
+    ...(opts.imageServers ? { imageServers: opts.imageServers } : {}),
   });
   await manager.restore();
   const server = startServer({

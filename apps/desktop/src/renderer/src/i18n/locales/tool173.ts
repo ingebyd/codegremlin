@@ -12,6 +12,7 @@ export const tool173Ru = {
       tasks: "Чипы",
       memory: "Память",
       dev_server: "Дев-сервер",
+      image_gen: "Картинки",
     },
     block: {
       title: "Группы инструментов",
@@ -40,6 +41,7 @@ export const tool173En: typeof tool173Ru = {
       tasks: "Chips",
       memory: "Memory",
       dev_server: "Dev server",
+      image_gen: "Images",
     },
     block: {
       title: "Tool groups",

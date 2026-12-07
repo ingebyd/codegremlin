@@ -15,7 +15,7 @@ import { SessionManager, type SessionManagerOptions, type SessionRecord } from "
 import { SessionStore } from "./store.ts";
 import { createFakeLlm, deferred, type FakeLlm } from "./testing/fake-llm.ts";
 import { TEST_TOKEN, TestClient } from "./testing/ws-client.ts";
-import { imageFileName, noVisionLine, promptImagesOf, saveImages, withoutUserImages } from "./user-images.ts";
+import { imageFileName, noVisionLine, promptImagesOf, readOwnFile, saveImages, withoutUserImages } from "./user-images.ts";
 
 let root: string;
 const managers: SessionManager[] = [];
@@ -465,4 +465,17 @@ describe("REL-193", () => {
     await settled(manager, s.id);
     expect(summary.calls.length).toBe(0);
   });
+});
+
+test("readOwnFile: a regular file within the limit; never a link, a FIFO (no block), a folder or a larger file (REL-206)", () => {
+  const file = join(root, "a.png");
+  writeFileSync(file, "abcdef");
+  expect(readOwnFile(file, 6)?.toString()).toBe("abcdef");
+  expect(readOwnFile(file, 5)).toBeUndefined();
+  symlinkSync(file, join(root, "link.png"));
+  expect(readOwnFile(join(root, "link.png"), 100)).toBeUndefined();
+  expect(Bun.spawnSync(["mkfifo", join(root, "fifo.png")]).exitCode).toBe(0);
+  expect(readOwnFile(join(root, "fifo.png"), 100)).toBeUndefined();
+  expect(readOwnFile(root, 100)).toBeUndefined();
+  expect(readOwnFile(join(root, "none.png"), 100)).toBeUndefined();
 });

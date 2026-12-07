@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 47;
+export const PROTOCOL_VERSION = 50;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -66,7 +66,12 @@ export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, Ca
 // permission reason `role_limit`); 47 ROLE-197 (the agent's `role_switch`: `RoleSwitchRequest`,
 // `SessionMeta.roleSwitchRequest`, `SessionMeta.pendingRoleReason`, the `roleSwitchRequest` and `roleSwitchResolved`
 // events, `roleSwitchReply`, error `role_switch_request_gone`, `roleChange` reason `agent` with `agentReason`;
-// ROLE-199 added `roleSwitchResolved.unavailable`).
+// ROLE-199 added `roleSwitchResolved.unavailable`); 48 ROLE-204 (a role from the user's words before the turn:
+// `roleChange` reason `words`, `RoleSwitchRequest.source` `words`); 49 IMG-202 (tool group `image_gen`: `ToolResultImage.name` of an
+// image saved in the session's images folder, read with `image.read` when the result carries no `data`); 50 IMG-203 (the
+// image servers in the settings: `imageGen.settings`, the `imageGenSettings` answer, `init.imageGenSettings`,
+// `imageServers.list`, `imageServers.start`, `imageServers.stop`, the `imageServers` answer and event, errors
+// `image_gen_settings_invalid`, `image_server_failed`).
 
 /** A tool call the model is still writing (POLISH-175): what a client shows in place of its card until it is whole. */
 export interface ToolCallProgress {
@@ -89,9 +94,9 @@ export interface ToolCallProgress {
 /**
  * Tool groups (TOOL-173, SPEC 6.15): a session starts with its core tools and `tools_enable`; a group's tools and rules
  * come when the model (or a rule of the daemon) turns it on. The order is the order of the settings' list.
- * CNV-171 adds `canvas` (the `canvas_*` tools).
+ * CNV-171 adds `canvas` (the `canvas_*` tools); IMG-202 `image_gen` (the `image_*` tools, protocol 49).
  */
-export const TOOL_GROUP_NAMES = ["browser", "web", "drawing", "canvas", "tasks", "memory", "dev_server"] as const;
+export const TOOL_GROUP_NAMES = ["browser", "web", "drawing", "canvas", "tasks", "memory", "dev_server", "image_gen"] as const;
 export type ToolGroupName = (typeof TOOL_GROUP_NAMES)[number];
 
 /** Tool group settings (`toolGroups` in `config.json`, protocol 39, TOOL-173). */
@@ -101,6 +106,51 @@ export interface ToolGroupsSettings {
    * is over `SMALL_WINDOW` tokens; a smaller window starts with the core only. Default: none.
    */
   startGroups: ToolGroupName[];
+}
+
+/** Image generation settings (`imageGen` in `config.json`, protocol 50, IMG-203). */
+export interface ImageGenSettings {
+  /** Absolute folder of a git ComfyUI (the one with `main.py`); null: only the typical folders are looked at. */
+  comfyuiPath: string | null;
+}
+
+/** A found install of an image server (protocol 50, IMG-203). */
+export interface ImageInstallInfo {
+  /** `comfyui-desktop`, `drawthings`, or `comfyui-git:<folder>`. */
+  id: string;
+  kind: "comfyui-desktop" | "comfyui-git" | "drawthings";
+  /** The app bundle, or the folder of a git ComfyUI. */
+  path: string;
+  /** A git ComfyUI: the Python of its own environment; null when it has none (it cannot start). */
+  python?: string | null;
+  status: "stopped" | "starting" | "running";
+  /** Where its server answers (running, or starting at a known address). */
+  url?: string;
+  /** Code Gremlin started it: `imageServers.stop` may stop it. */
+  owned: boolean;
+}
+
+/** An image server that answers now (protocol 50, IMG-203). */
+export interface ImageServerInfo {
+  kind: "comfyui" | "drawthings";
+  url: string;
+  port: number;
+  version?: string;
+  /** The install Code Gremlin started it from; absent: started by someone else. */
+  ownedBy?: string;
+}
+
+/** The image servers as the daemon sees them now (protocol 50, IMG-203). */
+export interface ImageServersState {
+  /**
+   * Grows with every snapshot the daemon begins: one that ends after a newer one (they probe ports in parallel) is
+   * older and does not replace it. Starts again from 1 with a restarted daemon.
+   */
+  seq?: number;
+  /** The folder of a git ComfyUI the installs were looked for with (the settings' `comfyuiPath` then). */
+  comfyuiPath?: string | null;
+  installs: ImageInstallInfo[];
+  servers: ImageServerInfo[];
 }
 
 /**
@@ -152,10 +202,11 @@ export interface RoleInfo {
 export type RoleWrites = "any" | "none" | "plan";
 
 /**
- * Why a role took the place of another (`roleChange`): the user (`setRole`), a model too small for it, or the agent
- * (`agent`, protocol 47, ROLE-197: its `role_switch`, with the agent's reason in `agentReason`).
+ * Why a role took the place of another (`roleChange`): the user (`setRole`), a model too small for it, the agent
+ * (`agent`, protocol 47, ROLE-197: its `role_switch`, with the agent's reason in `agentReason`), or the user's words
+ * (`words`, protocol 48, ROLE-204: their message asked for another role's work before the turn began).
  */
-export type RoleChangeReason = "user" | "small_model" | "agent";
+export type RoleChangeReason = "user" | "small_model" | "agent" | "words";
 
 /**
  * The agent asks the user to let it work as a role with more rights (protocol 47, ROLE-197, SPEC 6.18): its
@@ -168,7 +219,7 @@ export type RoleChangeReason = "user" | "small_model" | "agent";
 export interface RoleSwitchRequest {
   /** Unique id; `roleSwitchReply` names it. */
   id: string;
-  /** The `role_switch` call that asks. */
+  /** The `role_switch` call that asks; "" for an ask from the user's words (`source` `words`), which has no call. */
   toolCallId: string;
   /** The role the next turn would work as without the switch: the pending role, else the session's role. */
   from: RoleId;
@@ -178,6 +229,11 @@ export interface RoleSwitchRequest {
   reason: string;
   /** When it was asked (ms since epoch). */
   at: number;
+  /**
+   * Protocol 48 (ROLE-204): `words`: the daemon asks before the turn because the user's message asked for this role's
+   * work; `reason` is then the words of the message that did. Absent: the agent's `role_switch`.
+   */
+  source?: "words";
 }
 
 /** The longest reason of a `role_switch` (characters): a longer one is cut with «…». */
@@ -621,6 +677,13 @@ export type ErrorCode =
   | "web_settings_invalid"
   /** `toolGroups.settings` with a wrong field (protocol 39, TOOL-173). params: { field } (`changes`, `startGroups`) */
   | "tool_groups_settings_invalid"
+  /** `imageGen.settings` with a wrong field (protocol 50, IMG-203). params: { field } (`changes`, `comfyuiPath`) */
+  | "image_gen_settings_invalid"
+  /**
+   * `imageServers.start` or `imageServers.stop` failed (protocol 50, IMG-203): no such install, a server that did not
+   * start in time, one Code Gremlin did not start. params: { id }; `detail` has the daemon's reason (English).
+   */
+  | "image_server_failed"
   /** `web.test` without a SearXNG address in the settings or the command (protocol 30). */
   | "web_search_not_configured"
   /** SearXNG could not be reached or did not answer in time (protocol 30). params: { url }; `detail` has the reason. */
@@ -2149,7 +2212,9 @@ export type ChatMessage =
    * The session's role changed here (protocol 46, ROLE-186): from this point on it works as `to`. The GUI draws a thin
    * line «Роль: <name>». `reason` `small_model`: the model changed to one too small for `from`, the base role took its
    * place. `reason` `agent` (protocol 47, ROLE-197): the agent's `role_switch`, `agentReason` its reason (the GUI draws
-   * «Роль: <name> (агент: <reason>)»). A client that does not know the role skips it.
+   * «Роль: <name> (агент: <reason>)»). `reason` `words` (protocol 48, ROLE-204): the user's message asked for the role's
+   * work, the change stands before the turn of that message («Роль: <name> (по вашей просьбе)»). A client that does
+   * not know the role skips it.
    */
   | { role: "roleChange"; from: RoleId; to: RoleId; reason: RoleChangeReason; agentReason?: string; timestamp: number }
   /** Daemon notice in the transcript (none produced in M1), localized by the client. */
@@ -2189,6 +2254,11 @@ export interface McpToolRef {
 
 /** An image of a tool result (MCP-055). */
 export interface ToolResultImage {
+  /**
+   * An image saved in the session's images folder (protocol 49, IMG-202: an `image_generate` result): its file name,
+   * read with `image.read` when `data` is absent. Such an image carries `data` up to `MAX_PROMPT_IMAGE_BASE64`.
+   */
+  name?: string;
   mimeType: string;
   /** Base64; absent when the image is not shown (too large, too many bytes in the message, not a raster type). */
   data?: string;
@@ -2492,7 +2562,8 @@ export type ClientMessage =
    */
   | { t: "prompt"; id: string; text: string; images?: PromptImage[] }
   /**
-   * The data of an image of the session's user messages (protocol 42, POLISH-176), by its `UserImage.name`: for one a
+   * The data of an image of the session's user messages (protocol 42, POLISH-176), by its `UserImage.name`, or of an
+   * image a tool saved in the session's images (protocol 49, IMG-202), by its `ToolResultImage.name`: for one a
    * `snapshot` sent without data. Answered by `image`. Errors: `unknown_session`, `image_not_found`.
    */
   | { t: "image.read"; reqId: string; id: string; name: string }
@@ -2905,6 +2976,21 @@ export type ClientMessage =
    */
   | { t: "toolGroups.settings"; reqId: string; changes?: Partial<ToolGroupsSettings> }
   /**
+   * Reads the image generation settings, or with `changes` changes them (protocol 50, IMG-203). Answered by
+   * `imageGenSettings`. Errors: `image_gen_settings_invalid`, `config_write_failed`.
+   */
+  | { t: "imageGen.settings"; reqId: string; changes?: Partial<ImageGenSettings> }
+  /** The image servers now (protocol 50, IMG-203): every install with its state, every server that answers. Answered by `imageServers`. */
+  | { t: "imageServers.list"; reqId: string }
+  /**
+   * Starts install `id` (the user's click, no permission asked) and waits until its server answers (minutes for a
+   * ComfyUI). Every client gets `imageServers` when the start begins and when it ends; the requester then gets
+   * `imageServers` with its `reqId`. Errors: `image_server_failed`.
+   */
+  | { t: "imageServers.start"; reqId: string; id: string }
+  /** Stops install `id` when Code Gremlin started it. Answered like `imageServers.start`. Errors: `image_server_failed`. */
+  | { t: "imageServers.stop"; reqId: string; id: string }
+  /**
    * Checks a SearXNG address with one search (protocol 30): `url` when given (before saving it), else the one in the
    * settings. Answered by `webTest`.
    */
@@ -2966,6 +3052,8 @@ export type ServerMessage =
       webSettings?: WebSettings;
       /** Tool group settings (protocol 39, TOOL-173); absent from older daemons. */
       toolGroupsSettings?: ToolGroupsSettings;
+      /** Image generation settings (protocol 50, IMG-203); absent from older daemons. */
+      imageGenSettings?: ImageGenSettings;
       /** The built-in roles (protocol 46, ROLE-186), in picker order; absent from older daemons. */
       roles?: RoleInfo[];
     }
@@ -3276,6 +3364,13 @@ export type ServerMessage =
   | { t: "webSettings"; reqId?: string; settings: WebSettings }
   /** The tool group settings (protocol 39, TOOL-173): to every client when they change (`reqId` absent), and to the requester of `toolGroups.settings`. */
   | { t: "toolGroupsSettings"; reqId?: string; settings: ToolGroupsSettings }
+  /** The image generation settings (protocol 50, IMG-203): to every client when they change (`reqId` absent), and to the requester of `imageGen.settings`. */
+  | { t: "imageGenSettings"; reqId?: string; settings: ImageGenSettings }
+  /**
+   * The image servers (protocol 50, IMG-203): to the requester of `imageServers.list`, `.start` and `.stop`, and to
+   * every client (`reqId` absent) when a start or stop begins or ends.
+   */
+  | { t: "imageServers"; reqId?: string; state: ImageServersState }
   /**
    * Answer to `web.test` (protocol 30): `ok` with the number of results, else `error` (`web_search_not_configured`,
    * `web_settings_invalid`, `web_search_unreachable`, `web_search_no_json`, `web_search_error`).

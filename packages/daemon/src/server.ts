@@ -5,6 +5,7 @@ import { canEmbed, settingsEmbedder } from "./memory/embeddings.ts";
 import { MemorySettingsStore } from "./memory/settings.ts";
 import { normalizeSearxngUrl, WebSettingsStore } from "./web/settings.ts";
 import { ToolGroupsSettingsStore } from "./tool-groups-settings.ts";
+import { ImageGenSettingsError, ImageGenSettingsStore } from "./imagegen/settings.ts";
 import { roleInfos } from "./roles.ts";
 import { searxngSearch } from "./web/search.ts";
 import { resolve } from "node:path";
@@ -105,6 +106,11 @@ export interface DaemonServerOptions {
    * the manager's start groups to its own store.
    */
   toolGroupsSettings?: ToolGroupsSettingsStore;
+  /**
+   * Image generation settings (IMG-203). Default: in memory only. Without them, the server wires the manager's image
+   * servers to its own store.
+   */
+  imageGenSettings?: ImageGenSettingsStore;
   /** How long `web.test` waits for SearXNG; default 15 s. For tests. */
   webTestTimeoutMs?: number;
   /** For `connections.test` (tests shorten the timeout). */
@@ -225,6 +231,38 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
   const toolGroupsSettings = opts.toolGroupsSettings ?? new ToolGroupsSettingsStore();
   if (!opts.toolGroupsSettings) manager.setStartGroups(() => toolGroupsSettings.settings().startGroups);
   const toolGroupsMessage = (reqId?: string): ServerMessage => ({ t: "toolGroupsSettings", ...(reqId !== undefined ? { reqId } : {}), settings: toolGroupsSettings.settings() });
+  const imageGenSettings = opts.imageGenSettings ?? new ImageGenSettingsStore();
+  // One source for the folder written here and the one installs are looked for in (codex round 2).
+  manager.imageServers.setComfyuiPath(() => imageGenSettings.settings().comfyuiPath);
+  /** Snapshots are numbered when they begin: a client keeps the newest begun, whatever order they end in. */
+  let imageServersSeq = 0;
+  const imageGenMessage = (reqId?: string): ServerMessage => ({ t: "imageGenSettings", ...(reqId !== undefined ? { reqId } : {}), settings: imageGenSettings.settings() });
+  /** The image servers now (IMG-203), as the wire carries them. */
+  const imageServersMessage = async (reqId?: string): Promise<ServerMessage> => {
+    // The folder the installs are looked for with, read before they are.
+    const comfyuiPath = imageGenSettings.settings().comfyuiPath;
+    const seq = ++imageServersSeq;
+    const snap = await manager.imageServers.snapshot();
+    return {
+      t: "imageServers",
+      ...(reqId !== undefined ? { reqId } : {}),
+      state: {
+        seq,
+        comfyuiPath,
+        installs: snap.installs.map((i) => ({ id: i.id, kind: i.kind, path: i.path, ...(i.python !== undefined ? { python: i.python } : {}), status: i.status, ...(i.url !== undefined ? { url: i.url } : {}), owned: i.owned })),
+        servers: snap.servers.map((x) => ({ kind: x.kind, url: x.url, port: x.port, ...(x.version !== undefined ? { version: x.version } : {}), ...(x.ownedBy !== undefined ? { ownedBy: x.ownedBy } : {}) })),
+      },
+    };
+  };
+  /** Every client gets the image servers as they are now (a start or stop began or ended). */
+  const publishImageServers = () => {
+    void imageServersMessage().then(
+      (m) => {
+        if (!closing) server.publish(TOPIC, JSON.stringify(m));
+      },
+      (err) => console.warn("[imagegen] cannot read the image servers:", err),
+    );
+  };
   const memoryMessage = (reqId?: string): ServerMessage => {
     const index = manager.chatIndex?.stats();
     return { t: "memorySettings", ...(reqId !== undefined ? { reqId } : {}), settings: memorySettings.settings(), ...(index ? { index } : {}) };
@@ -671,6 +709,16 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
   const unsubscribeToolGroups = toolGroupsSettings.subscribe(() => {
     if (!closing) server.publish(TOPIC, JSON.stringify(toolGroupsMessage()));
   });
+  // A start or stop by anyone (the agent's `image_server_start`, the settings): every client sees the servers then.
+  const unsubscribeImageServers = manager.imageServers.onChange(() => {
+    if (!closing) publishImageServers();
+  });
+  const unsubscribeImageGen = imageGenSettings.subscribe(() => {
+    if (closing) return;
+    server.publish(TOPIC, JSON.stringify(imageGenMessage()));
+    // Another git ComfyUI folder: other installs.
+    publishImageServers();
+  });
   const unsubscribeOpenRouter = openRouter.subscribe((hasKey) => {
     if (!closing) server.publish(TOPIC, JSON.stringify({ t: "openRouterKey", hasKey } satisfies ServerMessage));
   });
@@ -780,6 +828,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         modelLoads: autoloader.states(),
         webSettings: webSettings.settings(),
         toolGroupsSettings: toolGroupsSettings.settings(),
+        imageGenSettings: imageGenSettings.settings(),
         roles: roleInfos(),
       });
       ws.subscribe(TOPIC);
@@ -1414,6 +1463,50 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         });
         return;
       }
+      case "imageGen.settings": {
+        const r = requireReqId(msg.reqId);
+        const changes = msg.changes;
+        if (changes === undefined || changes === null) {
+          send(ws, imageGenMessage(r));
+          return;
+        }
+        if (typeof changes !== "object" || Array.isArray(changes)) throw new DaemonError("image_gen_settings_invalid", { field: "changes" });
+        detach(ws, r, async () => {
+          try {
+            await imageGenSettings.set(changes);
+          } catch (err) {
+            if (err instanceof ImageGenSettingsError) throw new DaemonError("image_gen_settings_invalid", { field: err.field });
+            throw err;
+          }
+          send(ws, imageGenMessage(r));
+        });
+        return;
+      }
+      case "imageServers.list": {
+        const r = requireReqId(msg.reqId);
+        detach(ws, r, async () => {
+          const m = await imageServersMessage(r);
+          if (sockets.has(ws)) send(ws, m);
+        });
+        return;
+      }
+      case "imageServers.start":
+      case "imageServers.stop": {
+        const r = requireReqId(msg.reqId);
+        const id = typeof msg.id === "string" ? msg.id : "";
+        const servers = manager.imageServers;
+        detach(ws, r, async () => {
+          // Every client hears of the start's beginning and end from the manager (`onChange`), the agent's starts too.
+          try {
+            await (msg.t === "imageServers.start" ? servers.start(id) : servers.stop(id));
+          } catch (err) {
+            throw new DaemonError("image_server_failed", { id }, err instanceof Error ? err.message : String(err));
+          }
+          const m = await imageServersMessage(r);
+          if (sockets.has(ws)) send(ws, m);
+        });
+        return;
+      }
       case "browser.host":
         // BRW-157: this client runs a window's built-in browser (`browserAction` to it, `browser.result` back).
         manager.browser.setHost(
@@ -1702,6 +1795,8 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       unsubscribeMemory();
       unsubscribeWeb();
       unsubscribeToolGroups();
+      unsubscribeImageGen();
+      unsubscribeImageServers();
       mcp.setOAuthRedirectUrl(null);
       if (ownProfiles) profiles.close();
       if (ownMcp) await mcp.close();

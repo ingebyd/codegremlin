@@ -97,7 +97,7 @@ describe("the registry", () => {
     expect(roleDef("orchestrator").groups).toEqual(["tasks"]);
     expect(roleDef("reviewer").writes).toBe("none");
     expect(roleDef("pm").writes).toBe("plan");
-    expect(roleDef("designer").groups).toEqual(["drawing", "canvas"]);
+    expect(roleDef("designer").groups).toEqual(["drawing", "canvas", "image_gen"]);
     // PM and Designer: chats and code, any model.
     for (const id of ["pm", "designer"] as const) {
       expect(roleRefusal(id, "chat", SMALL)).toBeNull();

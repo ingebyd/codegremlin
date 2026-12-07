@@ -768,3 +768,19 @@ ul.list > .li::before {
   border-radius: 10px;
   background: var(--raised);
 }
+
+/* Images a tool saved in the session (IMG-203: `image_generate`): the user-image thumbnails under the tool's row,
+   left-aligned with its name, visible whether the row is open or not. */
+.savedImages {
+  padding: 6px 0 4px 20px;
+}
+.savedThumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+}
+.savedThumbs .userImageThumb {
+  max-width: 240px;
+  max-height: 180px;
+}

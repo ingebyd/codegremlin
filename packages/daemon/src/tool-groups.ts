@@ -8,6 +8,7 @@ import { DESIGN_EDIT_TOOL, DESIGN_INSERT_TOOL, DESIGN_REMOVE_TOOL } from "./draw
 import { DESIGN_WRITE_TOOL } from "./drawing/write.ts";
 import { TOOL_GROUP_NAMES, type ToolGroupName } from "./protocol.ts";
 import { DESIGN_SHOW_TOOL } from "./tools/design-show.ts";
+import { IMAGE_GEN_TOOLS } from "./tools/image-gen.ts";
 
 export interface ToolGroupDef {
   name: ToolGroupName;
@@ -35,6 +36,7 @@ export const TOOL_GROUPS: readonly ToolGroupDef[] = [
   { name: "tasks", line: "background tasks: other agents in their own branches", has: named("start_task", "message_task", "list_tasks") },
   { name: "memory", line: "save to and read your memory of the user and projects", has: named("memory_read", "memory_write") },
   { name: "dev_server", line: "run a web project's dev server and get its URL", has: named("dev_server") },
+  { name: "image_gen", line: "generate pictures on a local ComfyUI or Draw Things", has: named(...IMAGE_GEN_TOOLS) },
 ];
 
 export const TOOLS_ENABLE_TOOL = "tools_enable";
@@ -76,9 +78,9 @@ const BARE_LOCAL_RE = /(?<![\w./-])(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|0\.0
  * A case-insensitive pattern whose `\b` is a Unicode word boundary: JavaScript's `\b` knows only ASCII letters, so
  * `\bчип` would never match.
  */
-function words(source: string): RegExp {
+export function words(source: string, flags = "iu"): RegExp {
   const boundary = String.raw`(?:(?<![\p{L}\p{N}_])(?=[\p{L}\p{N}_])|(?<=[\p{L}\p{N}_])(?![\p{L}\p{N}_]))`;
-  return new RegExp(source.replaceAll(String.raw`\b`, boundary), "iu");
+  return new RegExp(source.replaceAll(String.raw`\b`, boundary), flags);
 }
 
 /** Words that ask to see a site (Russian stems and English), or name the browser. */
@@ -92,6 +94,12 @@ const DRAWING_RE = words(String.raw`нарису|рисун|\bмакет|про�
 const CANVAS_RE = words(String.raw`холст|\bcanvas\b|\bсхем(?:а|у|ой|е)\b(?!\s+(?:баз|бд|данных|таблиц))|\bфлоу|\bflowchart|\buser ?flows?\b|\bscreen flows?\b|вариант\p{L}*\s+(?:экран|страниц|дизайн|макет)|(?:нарису|рисун|макет|дизайн|экран|страниц|прототип)[^.!?\n]{0,40}?(?:\bдва|\bдве|\bтри|\bчетыре|\bпять|несколько|\b\d+)\s+(?:\p{L}+\s+)?вариант|\b(?:draw|design|mock|sketch|screen|page|layout)[^.!?\n]{0,40}?\b(?:two|three|four|five|several|multiple|\d+) (?:\w+ )?(?:variants|variations|versions)\b|\bscreen variants\b`);
 const MEMORY_RE = words(String.raw`запомни|запомнить|помнишь|\bremember (?:this|that|me|my|it)\b|\bdo you remember\b`);
 const TASKS_RE = words(String.raw`\bчип|в фоне|фонов(?:ую|ой|ые|ых) задач|параллельн|\bbackground tasks?\b|\bstart (?:a )?(?:background )?task\b|\bchips?\b|\bin parallel\b`);
+/**
+ * Words that ask for a generated picture (IMG-202): «сгенерируй/создай картинку (изображение, иллюстрацию, фото)», a
+ * picture «нарисуй» asks for, an image model named; English «generate an image», «text to image». Plain «нарисуй» also
+ * turns on `drawing`: the model picks.
+ */
+const IMAGE_GEN_RE = words(String.raw`нарису|(?:сгенерир|генерир|создай|сделай)\p{L}*\s+(?:мне\s+)?(?:\p{L}+\s+)?(?:картинк|изображени|иллюстрац|фото|аватар|обложк|логотип|иконк)|генераци\p{L}*\s+(?:картин|изображени)|\bgenerate (?:an? |the |some )?(?:\w+ )?(?:image|picture|illustration|photo|avatar|logo|icon)s?\b|\btext[- ]to[- ]image\b|\bimage generation\b|\bcomfy ?ui\b|\bdraw things\b|\bstable diffusion\b|\bdraw (?:me |a |an )`);
 const DEV_SERVER_RE = words(String.raw`\bdev[- ]?(?:server|сервер)|дев[- ]?сервер|запусти (?:проект|сайт|приложение|сервер)|\b(?:npm|pnpm|yarn|bun) (?:run )?dev\b|\brun the (?:dev )?server\b`);
 
 /**
@@ -117,5 +125,6 @@ export function autoGroups(text: string, available: ReadonlySet<ToolGroupName>):
   if (MEMORY_RE.test(text)) add("memory");
   if (TASKS_RE.test(text)) add("tasks");
   if (DEV_SERVER_RE.test(text)) add("dev_server");
+  if (IMAGE_GEN_RE.test(text)) add("image_gen");
   return TOOL_GROUP_NAMES.filter((g) => out.has(g));
 }

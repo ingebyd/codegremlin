@@ -104,6 +104,7 @@ const INIT = {
   webSettings: { enabled: true, searxngUrl: null },
   // No `toolGroups` in config.json: no groups from the start (TOOL-173).
   toolGroupsSettings: { startGroups: [] },
+  imageGenSettings: { comfyuiPath: null },
       roles: roleInfos(),
 };
 

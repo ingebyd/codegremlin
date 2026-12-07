@@ -1,7 +1,8 @@
 // A step group of the transcript (POLISH-087). While its steps run: one line with the current step, the
 // accent ring on the left, changing as the steps go (a click opens the rows under it too). Once they end: the collapsed summary with counts by kind
 // («Прочитал 2 файла, выполнил 8 команд, размышлял 3 раза») and a red cross when a step failed; a click opens
-// the rows as they were, each opening as before. Open or closed is kept for the window's life.
+// the rows as they were, each opening as before. Open or closed is kept for the window's life. Images a step saved in
+// the session (`image_generate`, IMG-203) show under a closed group too: the result is the picture, not a hidden row.
 import { memo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -11,7 +12,7 @@ import { MCP_DESCRIBE, MCP_SEARCH } from "./model";
 import { currentStep, failedSteps, stepKind, type StepCount, type StepGroupItem, type StepItem } from "./steps";
 import { ScriptBlock } from "./ScriptBlock";
 import { Thinking } from "./Thinking";
-import { Spinner, ToolCallRow } from "./ToolCallRow";
+import { SavedImages, savedImages, Spinner, ToolCallRow } from "./ToolCallRow";
 import s from "./Transcript.module.css";
 
 /** Open groups, by session and group: for the window's life, not saved. */
@@ -65,6 +66,7 @@ export function StepGroup({ group, runningSince, endedAt }: StepGroupProps) {
           </>
         )}
       </button>
+      {!open && <GroupImages steps={group.steps} />}
       {open && (
         <div className={s.stepsList}>
           {group.steps.map((step) => (
@@ -74,6 +76,12 @@ export function StepGroup({ group, runningSince, endedAt }: StepGroupProps) {
       )}
     </div>
   );
+}
+
+/** The images the group's tool calls saved, under the closed group (an open one shows them under each row). */
+function GroupImages({ steps }: { steps: readonly StepItem[] }) {
+  const images = savedImages(steps.flatMap((st) => (st.kind === "tool" ? (st.call.images ?? []) : [])));
+  return images.length > 0 ? <SavedImages images={images} /> : null;
 }
 
 /** A row of an open group, drawn again only when its step or its times change (a live group changes often). */

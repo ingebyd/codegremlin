@@ -170,7 +170,7 @@ export const ROLES: readonly RoleDef[] = [
     name: { ru: "Дизайнер", en: "Designer" },
     description: { ru: "Рисует экраны и схемы по дизайн-системе проекта", en: "Draws screens and diagrams in the project's design system" },
     text: designerText,
-    groups: ["drawing", "canvas"],
+    groups: ["drawing", "canvas", "image_gen"],
     writes: "any",
     skills: [
       { name: "design-workflow", line: "design system, plan, variants, self-check, show", doc: withoutHeader(designerWorkflow) },
@@ -281,7 +281,7 @@ export function restoreRoleChanges(raw: unknown, transcriptLength: number): Role
   for (const r of raw as Record<string, unknown>[]) {
     if (!r || typeof r !== "object") continue;
     const { at, from, to, reason, timestamp, agentReason } = r;
-    if (!isRoleId(from) || !isRoleId(to) || (reason !== "user" && reason !== "small_model" && reason !== "agent")) continue;
+    if (!isRoleId(from) || !isRoleId(to) || (reason !== "user" && reason !== "small_model" && reason !== "agent" && reason !== "words")) continue;
     if (typeof at !== "number" || !Number.isInteger(at) || at < 0 || at > transcriptLength) continue;
     if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) continue;
     if (out.length > 0 && at < out.at(-1)!.at) continue;

@@ -3,7 +3,7 @@
 import type { ConnectionType } from "@code-gremlin/client";
 import { create } from "zustand";
 
-export const SETTINGS_SECTIONS = ["general", "connections", "profiles", "autoRules", "mcp", "connectors", "compaction", "memory", "web", "notifications"] as const;
+export const SETTINGS_SECTIONS = ["general", "connections", "profiles", "autoRules", "mcp", "connectors", "compaction", "memory", "web", "images", "notifications"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 /** The model «Профили моделей» shows (CONN-040); without `modelId` the connection's first one. */

@@ -101,11 +101,15 @@ describe("transcript rows", () => {
 
 describe("the canvas group", () => {
   test("in the groups' list with its name in ru and en", () => {
-    expect(TOOL_GROUPS).toEqual(["browser", "web", "drawing", "canvas", "tasks", "memory", "dev_server"]);
+    expect(TOOL_GROUPS).toEqual(["browser", "web", "drawing", "canvas", "tasks", "memory", "dev_server", "image_gen"]);
     expect(ru.t("toolGroups.names.canvas")).toBe("Холст");
     expect(en.t("toolGroups.names.canvas")).toBe("Canvas");
     // A daemon before protocol 40 refuses the name: its settings do not offer it (codex round 1).
     expect(toolGroupsOf({ daemon: 39, client: 40 } as never)).not.toContain("canvas");
     expect(toolGroupsOf({ daemon: 40, client: 40 } as never)).toContain("canvas");
+    // `image_gen` (IMG-202) from protocol 49.
+    expect(toolGroupsOf({ daemon: 48, client: 49 } as never)).not.toContain("image_gen");
+    expect(toolGroupsOf({ daemon: 49, client: 49 } as never)).toContain("image_gen");
+    expect(ru.t("toolGroups.names.image_gen")).toBe("Картинки");
   });
 });

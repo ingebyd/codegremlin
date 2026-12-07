@@ -108,9 +108,10 @@ export type Decision =
  * tool group's definitions and rules in the session's next requests: each call of a group's tool is checked as before.
  * `skill_read` (ROLE-186) only reads a document of the session's role embedded in the daemon. `color_contrast` (ROLE-191) only computes.
  * `role_switch` (ROLE-197) to a role with no more rights only narrows the next turn; to a wider one it asks the user
- * itself, in every mode (`RoleSwitchRequest`).
+ * itself, in every mode (`RoleSwitchRequest`). The image tools (IMG-202) only ask the user's local image servers (a
+ * generation does not ask, a decision of the user) or stop one the daemon started; `image_server_start` is asked below.
  */
-const ALWAYS_ALLOWED = new Set(["browser_read", "browser_find", "browser_scroll", "browser_screenshot", "browser_console", "browser_network", "browser_tabs", "start_task", "message_task", "list_tasks", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read", "web_search", "design_list", "design_read", "design_write", "design_show", "tools_enable", "canvas_read", "canvas_show", "skill_read", "color_contrast", "role_switch"]);
+const ALWAYS_ALLOWED = new Set(["browser_read", "browser_find", "browser_scroll", "browser_screenshot", "browser_console", "browser_network", "browser_tabs", "start_task", "message_task", "list_tasks", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read", "web_search", "design_list", "design_read", "design_write", "design_show", "tools_enable", "canvas_read", "canvas_show", "skill_read", "color_contrast", "role_switch", "image_servers", "image_server_stop", "image_models", "image_generate", "image_free"]);
 const FILE_EDIT_TOOLS = new Set(["write", "edit"]);
 /** Point edits of a drawing (CNV-170): their file is `args.file`, trimmed as the tool trims it. */
 const DESIGN_EDIT_TOOLS = new Set(["design_edit", "design_insert", "design_remove"]);
@@ -119,6 +120,7 @@ const DESIGN_EDIT_TOOLS = new Set(["design_edit", "design_insert", "design_remov
 export function taintedCall(call: Pick<CallContext, "tool" | "mcp"> & { args?: unknown }): boolean {
   if (call.mcp) return !call.mcp.readOnly;
   if (call.tool === "dev_server") return devServerStart(call.args) !== null;
+  if (call.tool === "image_server_start") return true;
   if (CANVAS_WRITE_TOOLS.has(call.tool)) return true;
   return ["bash", "write", "edit", "design_write", "design_edit", "design_insert", "design_remove", "start_task", "message_task", "memory_write"].includes(call.tool);
 }
@@ -182,6 +184,8 @@ async function changesFiles(call: CallContext, rules: PermissionRules, home: str
   }
   if (DESIGN_EDIT_TOOLS.has(call.tool) || CANVAS_WRITE_TOOLS.has(call.tool)) return !call.chat;
   if (call.tool === "dev_server") return devServerStart(call.args) !== null;
+  // A git ComfyUI runs its own Python code (IMG-202, codex round 1).
+  if (call.tool === "image_server_start") return true;
   if (call.tool !== "bash") return false;
   const command = typeof (call.args as { command?: unknown } | null | undefined)?.command === "string" ? (call.args as { command: string }).command : "";
   const analysis = await analyzeOnce(call, command, { cwd: call.cwd, root: await physicalPath(call.scope), home, deny: rules.denyList() });
@@ -446,6 +450,12 @@ async function decideMode(call: CallContext, rules: PermissionRules, home: strin
     const start = devServerStart(call.args);
     if (!start) return { allow: true };
     return await decideCommand(call, rules, home, start.command, start.cwd);
+  }
+  // `image_server_start` (IMG-202): starts an installed image server, like a dev server's start: asked in ask mode
+  // («Всегда» lets it through in the project), runs in auto.
+  if (call.tool === "image_server_start" && !call.mcp) {
+    if (call.mode !== "ask" || rules.projectRules(call.project).some((r) => r.kind === "tool" && r.tool === call.tool)) return { allow: true };
+    return { allow: false, dangerous: false, reasons: [{ code: "ask_mode", params: { tool: call.tool } }], alwaysRules: [{ kind: "tool", tool: call.tool }] };
   }
   if (call.tool === "web_fetch" && !call.mcp) return await decideWebFetch(call);
   if (call.tool === "browser_navigate" && !call.mcp) return await decideBrowserNavigate(call);

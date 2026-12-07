@@ -1,0 +1,94 @@
+/* «Картинки» of the settings (IMG-203, not in design.pen): screen 5's rows (SettingsRows) and the server rows of
+   «Подключения» (the dot, the 14 / 500 name), in the measures of «Web». Tokens only: both themes. */
+
+.note,
+.hint {
+  margin: 0;
+  padding: 10px 0 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
+}
+.hint {
+  padding: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+  max-width: 640px;
+}
+
+/* One install: its line (dot, name, state, buttons), its path under it, then a warning or a failure. */
+.install {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 0;
+}
+.server {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 28px;
+}
+/* A server row of its own (started by someone else) keeps the rows' padding and stroke. */
+.server[data-image-server] {
+  padding: 11px 0;
+}
+.name {
+  flex: none;
+  color: var(--text-1);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.meta {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.spacer {
+  flex: 1;
+}
+.path {
+  min-width: 0;
+  padding-left: 18px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+.warn,
+.warnInline {
+  margin: 0;
+  color: var(--warn-text);
+  font-size: 12.5px;
+  line-height: 16px;
+}
+.warn {
+  padding-left: 18px;
+}
+.install > p[role="alert"] {
+  padding-left: 18px;
+}
+
+/* The folder and its buttons in one line, as the address of «Web». */
+.folderForm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: -5px 0;
+}
+.folderForm > span {
+  margin: 0;
+}

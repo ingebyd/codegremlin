@@ -13,6 +13,7 @@ import drawingDoc from "./groups/drawing.md" with { type: "text" };
 import memoryDoc from "./groups/memory.md" with { type: "text" };
 import tasksDoc from "./groups/tasks.md" with { type: "text" };
 import webDoc from "./groups/web.md" with { type: "text" };
+import imageGenDoc from "./groups/image_gen.md" with { type: "text" };
 import type { ToolGroupName } from "../protocol.ts";
 
 /**
@@ -27,10 +28,11 @@ const GROUP_DOCS: Record<ToolGroupName, string> = {
   tasks: tasksDoc,
   memory: memoryDoc,
   dev_server: devServerDoc,
+  image_gen: imageGenDoc,
 };
 
 /** The order of the documents when every group is in the prompt (no groups on demand), as the sections were before. */
-const LEGACY_DOC_ORDER: readonly ToolGroupName[] = ["tasks", "drawing", "canvas", "memory", "web", "browser", "dev_server"];
+const LEGACY_DOC_ORDER: readonly ToolGroupName[] = ["tasks", "drawing", "canvas", "memory", "web", "browser", "dev_server", "image_gen"];
 
 /** The system prompt template shipped with the daemon (SPEC 6.2). */
 export const SYSTEM_PROMPT_PATH = join(import.meta.dir, "system.md");
@@ -151,6 +153,8 @@ export interface PromptContext {
   groups?: readonly { name: string; line: string }[];
   /** The `canvas_*` tools are there (CNV-171): without `groups`, their rules go in the prompt. Default false. */
   canvas?: boolean;
+  /** The image tools are there (IMG-202): without `groups`, their rules go in the prompt. Default false. */
+  imageGen?: boolean;
   /** With `groups`: the groups whose documents go in the prompt (on, and not given by a `tools_enable` result in the context). */
   groupDocs?: readonly ToolGroupName[];
   /**
@@ -179,6 +183,8 @@ function docsOf(ctx: PromptContext): string {
         // The canvas tools came after groups on demand (CNV-171): a daemon with every tool at once has them only
         // when they were asked for, and then their rules.
         if (g === "canvas") return !!ctx.canvas;
+        // The image tools came after groups on demand too (IMG-202).
+        if (g === "image_gen") return !!ctx.imageGen;
         return true;
       });
   return names.map((g) => renderGroupDoc(g, ctx)).join("\n\n");

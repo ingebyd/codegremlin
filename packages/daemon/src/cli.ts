@@ -386,6 +386,8 @@ export function formatQuestion(q: QuestionRequest): string {
 
 /** The agent's ask for a role with more rights as the CLI prints it (ROLE-197). */
 export function formatRoleSwitch(r: RoleSwitchRequest): string {
+  // From the user's words before the turn (ROLE-204): the reason is the words that asked.
+  if (r.source === "words") return `[role switch] your message asks for ${r.to} work (now ${r.from}): "${r.reason}"`;
   return `[role switch] the agent asks to work as ${r.to} (now ${r.from}): ${r.reason}`;
 }
 

@@ -128,7 +128,7 @@ describe("a stricter role", () => {
   test("applies from the next turn without asking, with a line «agent: reason»", async () => {
     const { manager, main, events } = setup();
     main.reply(switchTo("reviewer", "the user asks for a review"), { text: ["switching"] }, { text: ["reviewing"] });
-    const s = await code(manager, "please review the branch");
+    const s = await code(manager, "look at the branch");
     await settled(manager, s.id);
     expect(events.some((e) => e.t === "roleSwitchRequest")).toBe(false);
     const [result] = switchResults(manager, s.id);
@@ -219,7 +219,7 @@ describe("a wider role", () => {
   test("compared with the pending role: back to the session's own role after a stricter pick asks", async () => {
     const { manager, main } = setup();
     main.reply(switchTo("reviewer", "review"), switchTo("coder", "fix after all"), { text: ["ok"] });
-    const s = await code(manager, "review, then fix");
+    const s = await code(manager, "look, then decide");
     const req = (await asking(manager, s.id)).roleSwitchRequest!;
     expect(req).toMatchObject({ from: "reviewer", to: "coder" });
     manager.roleSwitchReply(s.id, req.id, "yes");
@@ -447,7 +447,7 @@ describe("ROLE-199: the codex review from main", () => {
     const { manager, main } = setup({ store: new SlowStore(join(root, "store")) });
     main.reply(switchTo("reviewer", "review"), { text: ["ok"] });
     hold = true;
-    const s = await code(manager, "review it");
+    const s = await code(manager, "look at it");
     await until(() => manager.get(s.id)?.pendingRole === "reviewer" && !hold, "the save waits");
     // The user's choice is set at once; its own save waits behind the held one.
     const set = manager.setRole(s.id, "pm");
@@ -494,7 +494,7 @@ describe("ROLE-199: codex round 2", () => {
     const { manager, main } = setup({ store: new SlowStore(join(root, "store")) });
     main.reply(switchTo("reviewer", "review"), { text: ["ok"] });
     hold = true;
-    const s = await code(manager, "review it");
+    const s = await code(manager, "look at it");
     await until(() => manager.get(s.id)?.pendingRole === "reviewer" && !hold, "the save waits");
     const set = manager.setModel(s.id, { connectionId: "a", modelId: "small" });
     gate.resolve();

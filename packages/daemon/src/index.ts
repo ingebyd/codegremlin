@@ -23,6 +23,7 @@ import { ChatIndex } from "./memory/chat-index.ts";
 import { canEmbed, settingsEmbedder } from "./memory/embeddings.ts";
 import { MemorySettingsStore } from "./memory/settings.ts";
 import { WebSettingsStore } from "./web/settings.ts";
+import { ImageGenSettingsStore } from "./imagegen/settings.ts";
 import { McpManager, folderOf } from "./mcp/manager.ts";
 import { McpRegistry } from "./mcp/registry.ts";
 import { sessionMcpRevision, sessionMcpTools } from "./mcp/tools.ts";
@@ -107,6 +108,10 @@ for (const w of webWarnings) console.warn(w);
 const { store: toolGroupsSettings, warnings: toolGroupsWarnings } = await ToolGroupsSettingsStore.load(configPath());
 for (const w of toolGroupsWarnings) console.warn(w);
 
+// Image generation (IMG-201): `imageGen` in `config.json`, the folder of a git ComfyUI.
+const { store: imageGenSettings, warnings: imageGenWarnings } = await ImageGenSettingsStore.load(configPath());
+for (const w of imageGenWarnings) console.warn(w);
+
 const sessionsDir = defaultSessionsDir();
 const manager = new SessionManager({
   // The files each turn of a session in git changed (CHAT-101).
@@ -117,6 +122,7 @@ const manager = new SessionManager({
   browserTools: true,
   // The canvas (CNV-171): the `canvas_*` tools in every session, as the `canvas` group.
   canvasTools: true,
+  imageTools: true,
   connections: registry.all(),
   // At create and restore: the model as far as it can be known; every run builds it again (`prepareRun`).
   modelFactory: hooks.modelFactory,
@@ -130,6 +136,8 @@ const manager = new SessionManager({
   web: { settings: () => webSettings.settings() },
   // A session starts with its core tools; groups (browser, web, drawing, ...) come on demand (TOOL-173).
   toolGroups: { startGroups: () => toolGroupsSettings.settings().startGroups },
+  // ComfyUI and Draw Things (IMG-201): a git ComfyUI also in the folder of the settings.
+  imageServers: { comfyuiPath: () => imageGenSettings.settings().comfyuiPath },
   permissions: permissions.rules,
   // MCP tools reach the model before each turn (MCP-048); a removed worktree's servers stop.
   mcpTools: sessionMcpTools(mcp, () => mcpRegistry.settings()),
@@ -163,6 +171,7 @@ const server = startServer({
   memorySettings,
   webSettings,
   toolGroupsSettings,
+  imageGenSettings,
 });
 
 // Clients find the port and the token here. Never printed: the file is owner-only.
@@ -190,7 +199,11 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
 // Before the file is published, so a launcher that stops the daemon right away still gets it removed.
 process.on("SIGINT", () => void shutdown("SIGINT"));
 // Dev servers (BRW-155) never outlive the daemon, also when it exits without `shutdown` (a crash, `process.exit`).
-process.on("exit", () => manager.devServers.killAllSync());
+// The image servers the daemon started (IMG-201) too.
+process.on("exit", () => {
+  manager.devServers.killAllSync();
+  manager.imageServers.killAllSync();
+});
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
 try {

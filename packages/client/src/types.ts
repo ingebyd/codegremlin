@@ -40,6 +40,8 @@ import type {
   ToolCallProgress,
   ToolGroupName,
   ToolGroupsSettings,
+  ImageGenSettings,
+  ImageServersState,
   RoleInfo,
   ToolGroupUsage,
   WebSearchHit,
@@ -64,6 +66,8 @@ import type {
 } from "@code-gremlin/daemon/src/protocol.ts";
 
 export type { RoleChangeReason, RoleId, RoleInfo, RoleSessionKind, RoleSwitchDecision, RoleSwitchOutcome, RoleSwitchRequest, RoleWrites } from "@code-gremlin/daemon/src/protocol.ts";
+
+export type { ImageGenSettings, ImageInstallInfo, ImageServerInfo, ImageServersState } from "@code-gremlin/daemon/src/protocol.ts";
 
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "@code-gremlin/daemon/src/protocol.ts";
 
@@ -594,6 +598,10 @@ export type CommandName =
   | "image.read"
   | "web.settings"
   | "toolGroups.settings"
+  | "imageGen.settings"
+  | "imageServers.list"
+  | "imageServers.start"
+  | "imageServers.stop"
   | "web.test"
   | "openrouter.key"
   | "openrouter.key.set"
@@ -736,6 +744,11 @@ export interface ClientState {
    * daemon before protocol 39.
    */
   toolGroups: { settings: ToolGroupsSettings | null };
+  /**
+   * Image generation (IMG-203): the settings from `init`, `imageGenSettings()` and every change; the servers from
+   * `imageServers()`, a start or stop and every `imageServers` event. Null until then, or with a daemon before protocol 50.
+   */
+  imageGen: { settings: ImageGenSettings | null; servers: ImageServersState | null };
   /** The built-in roles (ROLE-186) from `init`, in picker order; null with a daemon before protocol 46. */
   roles: RoleInfo[] | null;
   /**

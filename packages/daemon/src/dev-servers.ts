@@ -351,7 +351,7 @@ if [ -n "\${own// /}" ]; then
   done
 fi`;
 
-class Watchdog {
+export class Watchdog {
   private child: ChildProcess | null = null;
 
   /** `leader`: the start time of the group's leader; the group is stopped only while that process leads it (BRW-164). */
@@ -598,6 +598,16 @@ export class DevServerManager {
     const note = entry.log.dropped > 0 ? `[older output dropped: ${formatBytes(entry.log.dropped)}]\n` : "";
     const text = note + entry.log.tail(n, Math.max(0, maxBytes - Buffer.byteLength(note, "utf8")));
     return { server: { ...entry.info }, text };
+  }
+
+  /**
+   * Waits until server `id` of session `sessionId`, already in the list, answers (as `start` does), and never starts one:
+   * a server that left the list (stopped meanwhile) is an error, not a new process (REL-205).
+   */
+  async waitFor(sessionId: string, id: string, signal?: AbortSignal): Promise<DevServerInfo> {
+    const entry = this.require(sessionId, id);
+    await this.waitReady(entry, signal);
+    return { ...entry.info };
   }
 
   /** Stops server `id` with its whole process group; it leaves the list. */

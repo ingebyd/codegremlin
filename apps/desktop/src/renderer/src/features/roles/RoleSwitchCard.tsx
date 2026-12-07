@@ -12,7 +12,7 @@ import { useRoleName } from "./roles";
 import { roleSwitchOffer } from "./roleSwitchText";
 
 export interface RoleSwitchCardProps {
-  request: Pick<RoleSwitchRequest, "to" | "reason">;
+  request: Pick<RoleSwitchRequest, "to" | "reason" | "source">;
   onReply?(decision: RoleSwitchDecision): void;
   /** An answer is on its way: the buttons wait for the daemon. */
   busy?: boolean;
@@ -24,12 +24,15 @@ export function RoleSwitchCard({ request, onReply, busy, error }: RoleSwitchCard
   const { t } = useTranslation();
   const name = useRoleName();
   const off = !onReply || busy;
+  // The daemon's ask from the user's words (ROLE-204): no agent behind it, its reason is the words that asked.
+  const words = request.source === "words";
+  const reason = request.reason && (words ? t("roleWords.reason", { words: request.reason }) : request.reason);
   return (
-    <div className={`${ps.row} ${s.card}`} data-stroke="" role="group" aria-label={t("roleSwitch.label")} data-role-switch-card="">
+    <div className={`${ps.row} ${s.card}`} data-stroke="" role="group" aria-label={t(words ? "roleWords.label" : "roleSwitch.label")} data-role-switch-card="">
       <span className={`${ps.dot} ${s.dot}`} />
       <div className={s.text}>
-        <span className={s.offer}>{roleSwitchOffer(t, request.to, name)}</span>
-        {request.reason && <span className={s.reason}>{request.reason}</span>}
+        <span className={s.offer}>{roleSwitchOffer(t, request.to, name, words)}</span>
+        {reason && <span className={s.reason}>{reason}</span>}
       </div>
       <div className={s.buttons}>
         <Button variant="ghost" size="compact" disabled={off} onClick={() => onReply?.("no")}>

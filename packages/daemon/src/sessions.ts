@@ -84,7 +84,7 @@ import { DEFAULT_CONTEXT_WINDOW, LOCAL_CONNECTION_ID, localModel } from "./model
 import { browserNavigateTarget, decide, type CallContext, type Decision } from "./permissions/policy.ts";
 import { isPermissionMode, PermissionRules } from "./permissions/store.ts";
 import { REASONING_LEVEL, type RunSettings } from "./profiles.ts";
-import { MAX_RESULT_IMAGE_BASE64, MAX_RESULT_IMAGES, MAX_RESULT_IMAGES_BASE64, MAX_SNAPSHOT_IMAGES_BASE64, type PromptImage } from "./protocol.ts";
+import { MAX_PROMPT_IMAGE_BASE64, MAX_RESULT_IMAGE_BASE64, MAX_RESULT_IMAGES, MAX_RESULT_IMAGES_BASE64, MAX_SNAPSHOT_IMAGES_BASE64, type PromptImage } from "./protocol.ts";
 import type {
   ContextUsage,
   McpScope,
@@ -165,6 +165,9 @@ import { CHAPTER_TOOL, createChapterTool, type ChapterHost } from "./tools/chapt
 import { createDesignShowTool, type DesignShowHost } from "./tools/design-show.ts";
 import { createDevServerTool } from "./tools/dev-server.ts";
 import { DevServerManager, type DevServerManagerOptions } from "./dev-servers.ts";
+import { ImageServers, type ImageServersOptions } from "./imagegen/manager.ts";
+import { MAX_IMAGE_BYTES } from "./imagegen/generate.ts";
+import { createImageGenTools, IMAGE_GENERATE_TOOL, imageGenerateDetailsOf, type ImageGenHost, type ImageGenToolOptions } from "./tools/image-gen.ts";
 import { designRoot, designsDir, resolveDesignPath, strictDesignRoot, type DesignPathError } from "./design-path.ts";
 import { CanvasService } from "./canvas/service.ts";
 import { CANVAS_WRITE_TOOLS, createCanvasTools } from "./canvas/tools.ts";
@@ -181,6 +184,8 @@ import {
   promptImagesOf,
   saveImages,
   ownImagesDir,
+  placePath,
+  readOwnFile,
   type ImagesPlace,
   sessionImagesPlace,
   takenImageNames,
@@ -206,6 +211,7 @@ import { BROWSER_NAVIGATE_TOOL, BROWSER_PINNED_TOOLS, createBrowserTools, isBrow
 import { deriveTaint, forwardTaint, mergeTaint, restoreTaint, sameTaint, taintReason } from "./web/taint.ts";
 import { modelChangeMessage, modelRefOf, restoreModelChanges, sameModel, type ModelChangeRecord } from "./model-change.ts";
 import { availableRoles, baseRole, isRoleId, restoreRoleChanges, roleChangeMessage, roleDef, rolePrompt, roleRefusal, roleRank, roleRefusalText, roleSwitchReason, roleUnavailable, roleUnavailableParams, roleWider, roleWindow, sessionKindOf, type RoleChangeRecord, type RoleRefusal, type RoleToolName } from "./roles.ts";
+import { roleFromMessages } from "./role-words.ts";
 import { createRoleSwitchTool, type RoleSwitchDetails, type RoleSwitchHost } from "./tools/role-switch.ts";
 import { createSkillReadTool } from "./tools/skill-read.ts";
 import { createColorContrastTool } from "./tools/color-contrast.ts";
@@ -267,6 +273,8 @@ export interface SessionRecord extends SessionMeta {
   modelChanges?: ModelChangeRecord[];
   /** Changes of the session's role (ROLE-186), oldest first. Absent: none. */
   roleChanges?: RoleChangeRecord[];
+  /** The user chose the role themselves and no turn of theirs has started since (ROLE-204, `LiveSession.userChoseRole`). */
+  userChoseRole?: true;
   /**
    * Progress notes of the session's chips (`notify_parent`, TALK-122) that its model has not read yet, oldest
    * first: they come at the start of its next turn. Absent: none.
@@ -357,6 +365,8 @@ export interface SessionManagerOptions {
         search?: boolean;
         web?: boolean;
         browser?: boolean;
+        /** The image tools are there (IMG-202). */
+        imageGen?: boolean;
         /** Tool groups on demand (TOOL-173): the session's groups, a line each. */
         groups?: readonly { name: string; line: string }[];
         /** With `groups`: the groups whose rules go in the prompt. */
@@ -395,6 +405,8 @@ export interface SessionManagerOptions {
   questionTool?: boolean;
   /** Root sessions with two or more roles get `role_switch` (ROLE-197). Default true. */
   roleSwitchTool?: boolean;
+  /** A new turn of a root session takes the role its user's words ask for (ROLE-204). Default true. */
+  roleWords?: boolean;
   /** Root sessions get `chapter` (PANEL-092). Default true. */
   chapterTool?: boolean;
   /**
@@ -436,6 +448,15 @@ export interface SessionManagerOptions {
   browserTimeoutMs?: number;
   /** Timings and limits of the dev servers (tests make them short). */
   devServers?: Omit<DevServerManagerOptions, "onChange">;
+  /** The image servers (IMG-201): where to look and how long to wait (tests make them short). */
+  imageServers?: ImageServersOptions;
+  /**
+   * The image tools (IMG-202, group `image_gen`) in every session, chats and chips included. Default false: the daemon
+   * (`index.ts`) turns it on; tests of other things keep their prompts as they were.
+   */
+  imageTools?: boolean;
+  /** Timings of `image_generate` (tests make them short). */
+  imageGen?: ImageGenToolOptions;
   /** Folder of the chats' drawings (`design_write`), one folder per chat. Default: `<GREMLIN_HOME>/designs`. */
   designsDir?: string;
   /**
@@ -706,8 +727,15 @@ interface LiveSession {
   permission?: PendingPermission;
   /** The agent's question waiting for the user's answer (status `waiting`, CHAT-097), or a chip's to its parent (TALK-121). */
   question?: PendingQuestion;
-  /** The agent's ask to work as a wider role (status `waiting`, ROLE-197). */
+  /** The agent's ask to work as a wider role (status `waiting`, ROLE-197), or the daemon's from the user's words (ROLE-204). */
   roleSwitch?: PendingRoleSwitch;
+  /** Ends the ask from the user's words before the turn (ROLE-204) of a run that is being stopped. */
+  cancelWordsAsk?: () => void;
+  /**
+   * The user chose the role themselves (`setRole`, `create` with a role) since the last new turn began (ROLE-204): the
+   * message that starts the next one does not change it by its words.
+   */
+  userChoseRole?: boolean;
   /** The user's answer to the last such ask: the same answer from another client a moment later is no error. */
   lastRoleSwitch?: { requestId: string; decision: RoleSwitchDecision; unavailable?: RoleSwitchUnavailable };
   /** `ask_parent` calls of the chip's current turn (TALK-121): at most `MAX_PARENT_QUESTIONS`. */
@@ -857,6 +885,11 @@ const TITLE_MAX_CHARS = 60;
  * A pi user message with the daemon's `origin` mark and, for a message from another session, its `source`
  * (TALK-120); both kept in the transcript, ignored by providers. The model reads the source in the text.
  */
+/** A message the user wrote themselves (ROLE-204): not a chip's report, not another session's message. */
+function isOwnUserMessage(m: AgentMessage): m is MarkedUserMessage {
+  return m.role === "user" && !(m as MarkedUserMessage).origin && !(m as MarkedUserMessage).source;
+}
+
 type MarkedUserMessage = Extract<AgentMessage, { role: "user" }> & {
   origin?: MessageOrigin;
   source?: MessageSource;
@@ -943,7 +976,7 @@ const ABORTED_TEXT = "Aborted: the session was stopped";
 /** The message `resume` adds: pi continues only from a user message or a tool result. */
 const RESUME_TEXT = "Continue the task from where you stopped.";
 
-export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, ParentQuestionHost, ParentNoteHost, ChapterHost, PlanHost, ChipProposalHost, WebToolsHost, DesignShowHost, BrowserToolsHost {
+export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, ParentQuestionHost, ParentNoteHost, ChapterHost, PlanHost, ChipProposalHost, WebToolsHost, DesignShowHost, BrowserToolsHost, ImageGenHost {
   private readonly sessions = new Map<string, LiveSession>();
   /** Chip proposals being started (`<session id>:<proposal id>`, CHAT-099): a second reply meanwhile is refused. */
   private readonly startingProposals = new Set<string>();
@@ -995,12 +1028,15 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
   private readonly defaultMethod = createSummaryMethod();
   /** The sessions' dev servers (BRW-155): stopped with their session and with the daemon. */
   readonly devServers: DevServerManager;
+  /** Image servers (IMG-201): ComfyUI and Draw Things; the ones the daemon started stop with it. */
+  readonly imageServers: ImageServers;
   /** The app windows' browsers the `browser_*` tools act in (BRW-157); the server says which clients run one. */
   readonly browser: BrowserBridge;
 
   constructor(private readonly opts: SessionManagerOptions = {}) {
     this.browser = opts.browser ?? new BrowserBridge();
     this.devServers = new DevServerManager({ ...opts.devServers, onChange: (id, servers) => this.emit({ t: "devServers", id, servers }) });
+    this.imageServers = new ImageServers(opts.imageServers);
     this.permissions = opts.permissions ?? new PermissionRules();
     this.permissions.subscribe((rules) => {
       this.emit({ t: "permissionRules", rules });
@@ -1083,6 +1119,16 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       if (c) out.push(c);
     });
     while (k < marks.length) out.push(marks[k++]!.message());
+    // Generated images (IMG-202) are read from disk newest first, only while the snapshot's images budget lasts: the
+    // rest stay named, read with `image.read` (codex round 1).
+    let left = MAX_SNAPSHOT_IMAGES_BASE64;
+    for (let i = out.length - 1; i >= 0 && left > 0; i--) {
+      const c = out[i]!;
+      if (c.role !== "toolResult" || c.toolName !== IMAGE_GENERATE_TOOL || !c.images?.some((x) => x.name)) continue;
+      const filled = this.withGeneratedData(s, c, left);
+      for (const x of filled.role === "toolResult" ? (filled.images ?? []) : []) if (x.name && x.data) left -= x.data.length;
+      out[i] = filled;
+    }
     return out;
   }
 
@@ -1318,6 +1364,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       }
     }
     const s = this.attach(meta, []);
+    // A role the user chose for the new session: the words of its first message do not change it (ROLE-204).
+    if (input.role !== undefined && input.role !== null) s.userChoseRole = true;
     // Tool groups from the start (TOOL-173): the settings' for a model window over `SMALL_WINDOW`, and the parent's.
     if (this.opts.toolGroups) {
       const window = s.agent.state.model.contextWindow;
@@ -1380,15 +1428,74 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
 
   /** Names of the images the session's messages carry, sent or still waiting for the agent (POLISH-176). */
   private takenImages(s: LiveSession): Set<string> {
-    return takenImageNames(this.imageMessages(s));
+    const taken = takenImageNames(this.imageMessages(s));
+    // A generated image's name stays its own (IMG-202): a picture the user sends later never takes it (codex round 1).
+    for (const g of generatedImages(s.agent.state.messages)) taken.add(g.name);
+    return taken;
   }
 
-  /** An image of the session's user messages by its name (`image.read`, POLISH-176). */
+  /**
+   * An image of the session's user messages by its name (`image.read`, POLISH-176), or one `image_generate` saved in its
+   * images folder (IMG-202).
+   */
   readImage(id: string, name: string): { name: string; mimeType: string; data: string } {
     const s = this.require(id);
     const found = typeof name === "string" ? findUserImage(this.imageMessages(s), name) : undefined;
-    if (!found?.data) throw new DaemonError("image_not_found", { name: typeof name === "string" ? name : "" });
-    return { name: found.name, mimeType: found.mimeType, data: found.data };
+    if (found?.data) return { name: found.name, mimeType: found.mimeType, data: found.data };
+    const generated = typeof name === "string" ? generatedImages(s.agent.state.messages).find((g) => g.name === name) : undefined;
+    // At most what a generation saves: the file may have been replaced since (codex round 2).
+    const data = generated ? this.generatedData(s, generated.name, Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 4) : undefined;
+    if (!generated || data === undefined) throw new DaemonError("image_not_found", { name: typeof name === "string" ? name : "" });
+    return { name: generated.name, mimeType: generated.mimeType, data };
+  }
+
+  /** Saves a generated image in session `sessionId`'s images folder (`image_generate`, IMG-202) under a free name. */
+  saveGeneratedImage(sessionId: string, image: { name: string; mimeType: string; data: string }): { name: string; path: string } {
+    const s = this.require(sessionId);
+    const taken = this.takenImages(s);
+    const place = this.imagesPlaceOf(s.meta);
+    let saved: SavedImage[];
+    try {
+      saved = saveImages(place, [image], taken);
+    } catch (err) {
+      throw new Error(err instanceof DaemonError ? `cannot save the image in ${placePath(place)}${err.message ? `: ${err.message}` : ""}` : String(err));
+    }
+    return { name: saved[0]!.name, path: join(placePath(place), saved[0]!.name) };
+  }
+
+  /**
+   * The base64 of generated image `name` in session `s`'s images folder, when its file is there and its base64 is at
+   * most `max` long; undefined otherwise. The folder is the session's own (never through a link).
+   */
+  private generatedData(s: LiveSession, name: string, max: number): string | undefined {
+    try {
+      const place = this.imagesPlaceOf(s.meta);
+      const dir = ownImagesDir(place, false);
+      if (!dir) return undefined;
+      // Checked and read through one descriptor, never through a link, the folders still their own (REL-206).
+      return readOwnFile(join(dir, name), Math.floor(max / 4) * 3, () => ownImagesDir(place, false) === dir)?.toString("base64");
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * `c` with the data of its generated images (IMG-202) read from the session's images folder, each at most
+   * `MAX_PROMPT_IMAGE_BASE64` and all within `budget`.
+   */
+  private withGeneratedData(s: LiveSession, c: ChatMessage, budget = Number.POSITIVE_INFINITY): ChatMessage {
+    if (c.role !== "toolResult" || c.toolName !== IMAGE_GENERATE_TOOL || !c.images?.some((x) => x.name && x.data === undefined)) return c;
+    let left = budget;
+    return {
+      ...c,
+      images: c.images.map((x) => {
+        if (!x.name || x.data !== undefined) return x;
+        const data = this.generatedData(s, x.name, Math.min(MAX_PROMPT_IMAGE_BASE64, left));
+        if (data === undefined) return x;
+        left -= data.length;
+        return { ...x, data };
+      }),
+    };
   }
 
   /** Appends user messages that never ran to an idle session's transcript and tells clients. */
@@ -2084,7 +2191,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
         console.warn(`[sessions] skipping saved session ${record.id}: not a session record`);
         continue;
       }
-      const { messages, compactions, discardedUsage, truncations, modelChanges, roleChanges, taskNotes, parentOwes, recapWeb, ...saved } = record;
+      const { messages, compactions, discardedUsage, truncations, modelChanges, roleChanges, taskNotes, parentOwes, recapWeb, userChoseRole, ...saved } = record;
       const meta: SessionMeta = { ...saved };
       // A role change that waited for the turn the daemon died with (ROLE-186): applied below, if the session can have it.
       const pendingRole = isRoleId(meta.pendingRole) ? meta.pendingRole : null;
@@ -2204,6 +2311,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
         );
         // Its chips' notes it has not read yet (TALK-122) wait for its next turn again.
         s.taskNotes = restoreTaskNotes(taskNotes);
+        // The user's own role choice still waits for their next message (ROLE-204).
+        if (userChoseRole === true) s.userChoseRole = true;
         // The web data of its context (WEB-137): as saved, and what its transcript holds (a read whose save the daemon
         // died before); the saved order last, so the latest read still names the card.
         const taint = mergeTaint(deriveTaint(modelView(s.agent.state.messages, latestView(s.compactions))), restoreTaint(meta.webTaint) ?? []);
@@ -3119,6 +3228,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
         this.applyRole(s, to, "user", { save: false });
       }
     }
+    // The user's own choice (a refused one is none): the words of their next message do not change it (ROLE-204).
+    s.userChoseRole = true;
     // Saved even when unchanged: retrying after a failed save must reach the disk.
     const saveError = await this.persist(s);
     if (saveError !== null) throw new DaemonError("save_failed", { id }, saveError);
@@ -3796,7 +3907,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     this.closed = true;
     // The dev servers (BRW-155) stop at once, not after the runs drained: a launcher that kills a slow daemon
     // (the desktop app after 5 s) must not leave them running.
-    const devServersStopped = this.devServers.shutdown();
+    const devServersStopped = Promise.all([this.devServers.shutdown(), this.imageServers.shutdown()]);
     const stop = stopInfo("restart");
     // Sessions waiting for a slot stop now: saved with the shutdown's time and their unread prompts.
     for (const id of this.queue) {
@@ -4641,6 +4752,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     if (!meta.chat && this.opts.devServerTool !== false) tools.push(createDevServerTool(this.devServers, meta.id, meta.cwd, { browser: this.opts.browserTools === true }));
     // The window's built-in browser (BRW-157): in every session, chats and chips included.
     if (this.opts.browserTools === true) tools.push(...createBrowserTools(this, meta.id));
+    // Pictures on the user's local image servers (IMG-202): in every session, chats and chips included.
+    if (this.opts.imageTools === true) tools.push(...createImageGenTools(this, meta.id, this.opts.imageGen));
     // Past chats (MEM-129): only a chat searches them, never the current one.
     const chatIndex = this.opts.chatIndex;
     if (meta.chat && chatIndex) {
@@ -4658,7 +4771,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       initialState: {
         systemPrompt:
           typeof prompt === "function"
-            ? prompt({ cwd: meta.cwd, isChip, editMode: "edit", ...placeOf(meta), ...roleOfPrompt(meta), ...(memory !== undefined ? { memory } : {}), ...(meta.chat && chatIndex ? { search: true } : {}), ...(webOn ? { web: true } : {}), ...(this.opts.browserTools === true ? { browser: true } : {}), ...(this.opts.canvasTools === true ? { canvas: true } : {}) })
+            ? prompt({ cwd: meta.cwd, isChip, editMode: "edit", ...placeOf(meta), ...roleOfPrompt(meta), ...(memory !== undefined ? { memory } : {}), ...(meta.chat && chatIndex ? { search: true } : {}), ...(webOn ? { web: true } : {}), ...(this.opts.browserTools === true ? { browser: true } : {}), ...(this.opts.canvasTools === true ? { canvas: true } : {}), ...(this.opts.imageTools === true ? { imageGen: true } : {}) })
             : (prompt ?? ""),
         model,
         tools: webOn ? [...tools, ...webTools] : tools,
@@ -4969,6 +5082,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     s.cancelProbe?.();
     s.cancelMcpWait?.();
     s.cancelModelWait?.();
+    s.cancelWordsAsk?.();
   }
 
   /** The turn's «model loading» status ends (CONN-140). */
@@ -5194,6 +5308,11 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     const notes = [...s.pending.filter(isNote), ...(goesOn ? [] : this.takeNotes(s))].sort((a, b) => a.timestamp - b.timestamp);
     const batch = [...notes, ...s.pending.filter((m) => !isNote(m))];
     s.pending = [];
+    // The user's own role choice (ROLE-204) is for the first new turn with their own message: taken now, before any
+    // wait, so a choice made while this turn prepares is for the next one; a chip's report does not take it.
+    const wordsTurn = carry === undefined && !goesOn && batch.some(isOwnUserMessage);
+    const userChoseRole = wordsTurn && s.userChoseRole === true;
+    if (wordsTurn) s.userChoseRole = false;
     // The prompts a turn cut by an outage goes on with stay waiting while the run prepares (codex round 1).
     s.carried = carry ? batch.filter((m) => m !== s.autoResume) : [];
     s.autoResume = undefined;
@@ -5240,7 +5359,16 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
         if (carry === undefined) this.refreshMemory(s);
         // The web settings as of this turn (WEB-135): the tools come or go with a new turn only.
         if (carry === undefined) this.refreshWeb(s);
-        await s.agent.prompt(batch);
+        // The role the user's words ask for (ROLE-204), before the model reads them: a new turn only.
+        // No await without an ask: the prompt enters the transcript in the same tick, as before (a save waits on it).
+        if (wordsTurn && !userChoseRole) {
+          const words = this.roleFromWords(s, batch);
+          if (words !== true) prepared = await words;
+        }
+        if (!prepared) {
+          this.dropAgentQueue(s);
+          this.keepInTranscript(s, batch);
+        } else await s.agent.prompt(batch);
       }
       for (;;) {
         if (!prepared) break;
@@ -5817,6 +5945,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       ...(s.webOn ? { web: true } : {}),
       ...(this.opts.browserTools === true ? { browser: true } : {}),
       ...(this.opts.canvasTools === true ? { canvas: true } : {}),
+      ...(this.opts.imageTools === true ? { imageGen: true } : {}),
     };
   }
 
@@ -5979,6 +6108,59 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       return;
     }
     this.applyRole(s, to, "agent", { save: false, agentReason: reason });
+  }
+
+  /**
+   * The role the user's words ask for (ROLE-204, SPEC 6.18), before a new turn of a root session sends anything to the
+   * model: `roleFromWords` on the user's own messages of `batch` (not a chip's report, not another session's message).
+   * A role with no more rights (`roleWider`) applies now, so the whole turn works as it, with a `roleChange` of reason
+   * `words`; a wider one asks the user first (`RoleSwitchRequest` with `source` `words`), a no leaves the turn in its
+   * role. Nothing for a chip, a role the session cannot have on its model, a role the user chose themselves since the
+   * last turn began. True at once without an ask; else resolves false when the turn was stopped while it asked.
+   */
+  private roleFromWords(s: LiveSession, batch: AgentMessage[]): true | Promise<boolean> {
+    if (s.meta.parentId !== null || this.opts.roleWords === false) return true;
+    // Each message on its own (codex round 1): a request at the start of one is not lost in the middle of the batch.
+    const texts = batch.filter(isOwnUserMessage).map((m) => (typeof m.content === "string" ? m.content : m.content.map((c) => (c.type === "text" ? c.text : "")).join("\n")));
+    const asked = roleFromMessages(texts);
+    if (!asked) return true;
+    const from = this.roleOf(s);
+    const to = asked.role;
+    if (to === from || s.meta.pendingRole !== undefined || this.roleRefusalOf(s, to) !== null) return true;
+    if (!roleWider(from, to)) {
+      // Saved with the message when the turn's prompt enters the transcript (codex round 2), not before without it.
+      this.applyRole(s, to, "words", { save: false });
+      return true;
+    }
+    return this.askRoleFromWords(s, batch, from, to, asked.phrase);
+  }
+
+  /**
+   * The ask before the turn for a wider role from the user's words (ROLE-204): false when the turn was stopped. The
+   * batch is saved with the session and shown as waiting meanwhile (codex round 1): a restart keeps the message.
+   */
+  private async askRoleFromWords(s: LiveSession, batch: AgentMessage[], from: RoleId, to: RoleId, phrase: string): Promise<boolean> {
+    const stop = new AbortController();
+    s.cancelWordsAsk = () => stop.abort();
+    s.preparing = batch;
+    s.carried = [...batch];
+    this.syncWaiting(s);
+    try {
+      const request: RoleSwitchRequest = { id: randomUUID(), toolCallId: "", from, to, reason: roleSwitchReason(phrase), at: Date.now(), source: "words" };
+      // A yes applies at once, unless the model changed meanwhile to one too small for the role.
+      const onYes = (): RoleRefusal | null => {
+        const refusal = this.roleRefusalOf(s, to);
+        if (refusal === null) this.applyRole(s, to, "words", { save: false });
+        return refusal;
+      };
+      const outcome = await this.askRoleSwitch(s, request, onYes, stop.signal);
+      return outcome !== "aborted" && !s.abortRequested && !s.deleted && !this.closed;
+    } finally {
+      s.cancelWordsAsk = undefined;
+      s.preparing = undefined;
+      // The batch stays waiting (`carried`) until it is in the transcript (codex round 2): the agent's `message_end`
+      // takes each one out as it lands, `keepInTranscript` for a stopped turn.
+    }
   }
 
   /**
@@ -6439,6 +6621,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     if (s.truncations.length > 0) record.truncations = s.truncations.map((r) => ({ ...r }));
     if (s.modelChanges.length > 0) record.modelChanges = s.modelChanges.map((r) => ({ ...r, from: { ...r.from }, to: { ...r.to } }));
     if (s.roleChanges.length > 0) record.roleChanges = s.roleChanges.map((r) => ({ ...r }));
+    if (s.userChoseRole) record.userChoseRole = true;
     if (s.taskNotes.length > 0) record.taskNotes = s.taskNotes.map((n) => ({ ...n }));
     if (s.recapWeb?.length) record.recapWeb = s.recapWeb.map((x) => ({ ...x }));
     if (s.parentOwes?.length) record.parentOwes = s.parentOwes.map(({ requestId, question, why }) => ({ requestId, question, ...(why ? { why } : {}) }));
@@ -6495,7 +6678,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     }
     s.emitted.add(m);
     const message = toChatMessage(m, s.agent.state.model.baseUrl);
-    if (message && !s.deleted) this.emit({ t: "message", id: s.meta.id, message });
+    if (message && !s.deleted) this.emit({ t: "message", id: s.meta.id, message: this.withGeneratedData(s, message) });
   }
 
   private onAgentEvent(s: LiveSession, event: AgentEvent): void {
@@ -7121,6 +7304,17 @@ function mcpRefOf(v: unknown): McpToolRef | undefined {
   return r && typeof r === "object" && typeof r.server === "string" && typeof r.tool === "string" ? { server: r.server, tool: r.tool } : undefined;
 }
 
+/** The images `image_generate` saved in a session (IMG-202), by its successful results. */
+function generatedImages(messages: readonly AgentMessage[]): { name: string; mimeType: string }[] {
+  const out: { name: string; mimeType: string }[] = [];
+  for (const m of messages) {
+    if (m.role !== "toolResult" || m.toolName !== IMAGE_GENERATE_TOOL || m.isError) continue;
+    const d = imageGenerateDetailsOf(m.details);
+    if (d) out.push({ name: d.name, mimeType: d.mimeType });
+  }
+  return out;
+}
+
 /** Image types a client shows from base64 (raster only: no SVG). */
 const SHOWN_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
@@ -7268,6 +7462,9 @@ export function toChatMessage(m: AgentMessage, llmUrl = ""): ChatMessage | null 
       const ref = m.toolName.startsWith("mcp__") ? mcpRefOf(m.details) : undefined;
       if (ref) msg.mcp = ref;
       const images = Array.isArray(m.content) ? resultImages(m.content) : [];
+      // A generated image (IMG-202) is in the session's images folder, not in the result: named, its data read later.
+      const generated = m.toolName === IMAGE_GENERATE_TOOL && !m.isError ? imageGenerateDetailsOf(m.details) : undefined;
+      if (generated) images.push({ name: generated.name, mimeType: generated.mimeType, bytes: generated.bytes });
       if (images.length > 0) msg.images = images;
       return msg;
     }

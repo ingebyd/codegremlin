@@ -8,8 +8,10 @@ const known = (id: RoleId) => (ROLE_IDS as readonly string[]).includes(id);
  * «Агент предлагает стать Кодером» (the role in the instrumental case, known roles only), or «… роль «X»» with the
  * daemon's name of a role this app does not know.
  */
-export function roleSwitchOffer(t: TFunction, to: RoleId, name: (id: RoleId) => string): string {
-  return known(to) ? t("roleSwitch.offer", { role: t(`roleSwitch.as.${to}`) }) : t("roleSwitch.offerOther", { role: name(to) });
+export function roleSwitchOffer(t: TFunction, to: RoleId, name: (id: RoleId) => string, words = false): string {
+  // Asked by the daemon from the user's own words (ROLE-204): «Стать Кодером по вашей просьбе?».
+  const key = words ? "roleWords" : "roleSwitch";
+  return known(to) ? t(`${key}.offer`, { role: t(`roleSwitch.as.${to}`) }) : t(`${key}.offerOther`, { role: name(to) });
 }
 
 /** The sidebar's line while the session waits for the answer: «Ждёт ответа: стать Кодером». */

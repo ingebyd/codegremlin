@@ -459,7 +459,8 @@ export function withPermission(items: TranscriptItem[], session: Pick<SessionMet
 export function withRoleSwitch(items: TranscriptItem[], session: Pick<SessionMeta, "status" | "roleSwitchRequest"> | undefined): TranscriptItem[] {
   const request = session?.status === "waiting" ? session.roleSwitchRequest : undefined;
   if (!request) return items;
-  const call = runningCall(items, "tool", request.toolCallId);
+  // An ask from the user's words before the turn (ROLE-204) has no call: the card ends the items.
+  const call = request.source === "words" ? -1 : runningCall(items, "tool", request.toolCallId);
   if (call === -1) return [...items, { kind: "roleSwitch", key: `role-switch-${request.id}`, request }];
   // The reply's later calls are «running» to the client before the daemon runs them, which it does only after the
   // answer: they wait with the card, or the steps would say the agent already works on them (codex round 1).

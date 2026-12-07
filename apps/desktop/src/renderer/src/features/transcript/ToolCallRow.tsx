@@ -1,6 +1,7 @@
 // Tool call (DESIGN-SPEC 5.1): one row «› tool args … result» without a frame; a click opens the
 // arguments the row does not show and the output. A failed call opens by itself, red cross, «error»
-// lines red. A running call shows an accent ring and the time since it started.
+// lines red. A running call shows an accent ring and the time since it started. Images a tool saved in the session
+// (`image_generate`, IMG-203: they carry a name) show as thumbnails under the row whether it is open or not.
 import { useEffect, useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronDown, ChevronRight, Globe, Square, X } from "lucide-react";
@@ -12,6 +13,7 @@ import { browserAvailable } from "@/features/browser/store";
 import { useFormat } from "@/i18n/format";
 import { Icon, IconButton } from "@/ui";
 import { outputLines, type McpRef, type ToolCallView } from "./model";
+import { ImageThumbs, type SessionPicture } from "./UserImages";
 import s from "./Transcript.module.css";
 
 export interface ToolCallRowProps {
@@ -37,7 +39,8 @@ export function ToolCallRow({ call, startedAt, summary, stoppedAt, defaultExpand
   // The row cuts its subject: the expanded part shows the whole argument (unless a detail has it).
   const details = clipped && !call.details.some((d) => d.name === call.subjectArg.name) ? [call.subjectArg, ...call.details] : call.details;
   const expanded = toggled ?? (call.status === "error" && !call.interrupted);
-  const canExpand = call.output !== undefined || details.length > 0 || (call.images?.length ?? 0) > 0;
+  const saved = savedImages(call.images);
+  const canExpand = call.output !== undefined || details.length > 0 || (call.images?.length ?? 0) > saved.length;
   const result =
     summary ??
     (call.status === "error" && call.exitCode !== undefined
@@ -98,7 +101,27 @@ export function ToolCallRow({ call, startedAt, summary, stoppedAt, defaultExpand
       ) : (
         head
       )}
+      {saved.length > 0 && <SavedImages images={saved} />}
       {expanded && canExpand && <ToolOutput call={call} details={details} />}
+    </div>
+  );
+}
+
+/** Images a tool saved in the session's images folder (protocol 49): they have a name, read with `image.read`. */
+export function savedImages(images: readonly ToolResultImage[] | undefined): SessionPicture[] {
+  const out: SessionPicture[] = [];
+  for (const img of images ?? []) if (img.name) out.push({ name: img.name, mimeType: img.mimeType, ...(img.data ? { data: img.data } : {}) });
+  return out;
+}
+
+/**
+ * The images an `image_generate` call saved (IMG-203): the user-image thumbnails and viewer. No «to canvas» action: the
+ * canvas has no image node yet (user decision 2026-12-07).
+ */
+export function SavedImages({ images }: { images: readonly SessionPicture[] }) {
+  return (
+    <div className={s.savedImages} data-saved-images="">
+      <ImageThumbs images={images} className={s.savedThumbs} />
     </div>
   );
 }
@@ -163,7 +186,7 @@ export function ToolOutput({ call, details }: { call: ToolCallView; details: Too
           </div>
         </div>
       )}
-      {call.images && call.images.length > 0 && <ResultImages images={call.images} tool={call.mcp?.tool ?? call.name} />}
+      {call.images && call.images.some((img) => !img.name) && <ResultImages images={call.images.filter((img) => !img.name)} tool={call.mcp?.tool ?? call.name} />}
     </>
   );
 }

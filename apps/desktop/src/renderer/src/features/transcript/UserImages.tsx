@@ -1,7 +1,8 @@
 // The pictures of a user message (POLISH-176): thumbnails over the bubble, a click opens one in the viewer over the
 // window (`ImageViewer`, POLISH-180). A picture a snapshot sent without its data (over the transcript's images budget)
 // is read from the daemon (`image.read`) when it comes near the view or is opened, two at a time, kept for the open
-// session only.
+// session only. The images an `image_generate` call saved in the session (IMG-203) are the same thumbnails
+// (`ImageThumbs`), under the tool's row.
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { UserImage } from "@code-gremlin/client";
@@ -32,7 +33,14 @@ function useNearView(ref: RefObject<Element | null>, enabled: boolean): boolean 
  * The picture's `data:` URL: its own data, or the daemon's for one sent without, read once `wanted` (near the view, or
  * opened). Null while it is not read yet, "" when it cannot be.
  */
-function useImageSrc(image: UserImage, wanted = true): string | null {
+/** A picture of the session's images folder: a user's or one a tool saved, by its name; `data` absent: read it. */
+export interface SessionPicture {
+  name: string;
+  mimeType: string;
+  data?: string;
+}
+
+function useImageSrc(image: SessionPicture, wanted = true): string | null {
   const client = useDaemonClient();
   const sessionId = useDaemonState((st) => st.transcript?.sessionId ?? null);
   const own = image.data ? `data:${image.mimeType};base64,${image.data}` : null;
@@ -60,9 +68,14 @@ function useImageSrc(image: UserImage, wanted = true): string | null {
 }
 
 export function UserImages({ images }: { images: readonly UserImage[] }) {
-  const [open, setOpen] = useState<UserImage | null>(null);
+  return <ImageThumbs images={images} className={s.userImages} />;
+}
+
+/** Thumbnails of session pictures in a row; a click opens one in the viewer. `className`: the row's own layout. */
+export function ImageThumbs({ images, className }: { images: readonly SessionPicture[]; className?: string }) {
+  const [open, setOpen] = useState<SessionPicture | null>(null);
   return (
-    <div className={s.userImages}>
+    <div className={className}>
       {images.map((img, i) => (
         <Thumb key={`${img.name}-${i}`} image={img} onOpen={() => setOpen(img)} />
       ))}
@@ -71,7 +84,7 @@ export function UserImages({ images }: { images: readonly UserImage[] }) {
   );
 }
 
-function Thumb({ image, onOpen }: { image: UserImage; onOpen(): void }) {
+function Thumb({ image, onOpen }: { image: SessionPicture; onOpen(): void }) {
   const { t } = useTranslation();
   const box = useRef<HTMLButtonElement>(null);
   const near = useNearView(box, !image.data);
@@ -95,7 +108,7 @@ function Thumb({ image, onOpen }: { image: UserImage; onOpen(): void }) {
 }
 
 /** One picture of a message in the viewer: its data, or the daemon's once read. */
-function UserImageViewer({ image, onClose }: { image: UserImage; onClose(): void }) {
+function UserImageViewer({ image, onClose }: { image: SessionPicture; onClose(): void }) {
   const src = useImageSrc(image);
   return <ImageViewer src={src} name={image.name} onClose={onClose} />;
 }

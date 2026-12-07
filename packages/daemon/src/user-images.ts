@@ -8,7 +8,7 @@
 // A model that does not see images (its `input` has no `image`: the same test as for `browser_screenshot`) gets a line
 // `[картинка <name>: модель не видит изображения]` in place of each picture, at every request: after a change to a model
 // that sees them, the pictures go as pictures.
-import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { ImageContent, TextContent } from "@mariozechner/pi-ai";
@@ -184,6 +184,42 @@ export function saveImages(place: ImagesPlace, images: readonly PromptImage[], t
     out.push({ name, mimeType: image.mimeType, data: image.data });
   }
   return out;
+}
+
+/**
+ * The bytes of regular file `path`, at most `maxBytes`; undefined for a link, anything but a regular file, a larger file,
+ * a file that changed while read, or an error. Opened once without following a link (a FIFO never blocks), checked and
+ * read through that one descriptor, never by its name again (REL-206): a file replaced after a check is never the one
+ * read. `stillOwn`, called once the file is open, tells that the folders on the way are still the checked ones (codex
+ * round 1: `O_NOFOLLOW` guards the last part only); the file at `path` must then be the one opened.
+ */
+export function readOwnFile(path: string, maxBytes: number, stillOwn: () => boolean = () => true): Buffer | undefined {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return undefined;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > maxBytes) return undefined;
+    if (!stillOwn()) return undefined;
+    const there = lstatSync(path);
+    if (there.dev !== st.dev || there.ino !== st.ino) return undefined;
+    // One byte over the size tells a file that grew since the check (codex round 1): never a cut picture.
+    const buf = Buffer.alloc(st.size + 1);
+    let got = 0;
+    while (got < buf.length) {
+      const n = readSync(fd, buf, got, buf.length - got, got);
+      if (n === 0) break;
+      got += n;
+    }
+    return got === st.size ? buf.subarray(0, got) : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** A user message with images: the names of its image blocks, in order (`images` of the pi message, POLISH-176). */

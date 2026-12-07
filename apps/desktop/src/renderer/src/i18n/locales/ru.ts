@@ -38,6 +38,7 @@ import { brw158Ru } from "./brw158";
 import { des144Ru } from "./des144";
 import { cnv169Ru } from "./cnv169";
 import { tool173Ru } from "./tool173";
+import { img203Ru } from "./img203";
 import { polish176Ru } from "./polish176";
 import { des145Ru } from "./des145";
 import { des146Ru } from "./des146";
@@ -58,6 +59,7 @@ import { polish084Ru } from "./polish084";
 import { polish085Ru } from "./polish085";
 import { role187Ru } from "./role187";
 import { role198Ru } from "./role198";
+import { role204Ru } from "./role204";
 import { polish087Ru } from "./polish087";
 import { chat096Ru } from "./chat096";
 import { panel093Ru } from "./panel093";
@@ -111,6 +113,7 @@ export const ru = {
   ...des144Ru,
   ...cnv169Ru,
   ...tool173Ru,
+  ...img203Ru,
   ...polish176Ru,
   ...des145Ru,
   ...des146Ru,
@@ -131,6 +134,7 @@ export const ru = {
   ...polish085Ru,
   ...role187Ru,
   ...role198Ru,
+  ...role204Ru,
   ...polish087Ru,
   ...chat096Ru,
   ...panel093Ru,
