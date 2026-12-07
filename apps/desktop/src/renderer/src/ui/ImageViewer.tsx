@@ -2,7 +2,7 @@
 // window, «×» at its corner. Escape, a click on the backdrop and «×» close it; focus goes back to where it was (the
 // thumbnail that opened it). Rendered into `document.body`, so a box with a transform or a clip (the composer) does
 // not hold it, and its events do not reach the handlers of the tree that opened it.
-import { useEffect, useRef, type SyntheticEvent } from "react";
+import { useEffect, useRef, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
@@ -16,6 +16,10 @@ export interface ImageViewerProps {
   /** The file name: the dialog's name and the picture's alt text. */
   name: string;
   onClose(): void;
+  /** A right click on the picture (POLISH-212: «Скопировать картинку»); on the note too when it cannot be read. */
+  onImageContextMenu?(e: MouseEvent): void;
+  /** Drawn inside the viewer, over it (POLISH-212: the picture's menu and note), so focus stays within. */
+  children?: ReactNode;
 }
 
 /** Events inside the viewer stay in it: React would bubble them to the composer or the row that rendered it. */
@@ -25,7 +29,7 @@ const refuseDrop = (e: SyntheticEvent) => {
   e.preventDefault();
 };
 
-export function ImageViewer({ src, name, onClose }: ImageViewerProps) {
+export function ImageViewer({ src, name, onClose, onImageContextMenu, children }: ImageViewerProps) {
   const { t } = useTranslation();
   const close = useRef<HTMLButtonElement>(null);
   // The built-in browser's page hides under it, as under a dialog (BRW-154).
@@ -92,11 +96,18 @@ export function ImageViewer({ src, name, onClose }: ImageViewerProps) {
       }}
     >
       <div className={s.frame}>
-        {src ? <img className={s.image} src={src} alt={t("images.alt", { name })} /> : <span className={s.note}>{src === null ? t("images.loading") : t("images.missing", { name })}</span>}
+        {src ? (
+          <img className={s.image} src={src} alt={t("images.alt", { name })} onContextMenu={onImageContextMenu} />
+        ) : (
+          <span className={s.note} onContextMenu={src === "" ? onImageContextMenu : undefined}>
+            {src === null ? t("images.loading") : t("images.missing", { name })}
+          </span>
+        )}
         <button ref={close} type="button" className={s.close} aria-label={t("images.close")} title={t("images.close")} onClick={onClose}>
           <Icon icon={X} size={16} />
         </button>
       </div>
+      {children}
     </div>,
     document.body,
   );

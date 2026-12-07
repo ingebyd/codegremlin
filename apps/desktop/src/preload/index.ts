@@ -2,7 +2,7 @@
 // It runs in every frame of the app window (`nodeIntegrationInSubFrames`, DES-147): a subframe is the HTML preview or a
 // document nested in it, which gets no API, only the guard that takes WebRTC away before its scripts run.
 import { contextBridge, ipcRenderer } from "electron";
-import { APP_VERSION_ARG, HOME_DIR_ARG, IPC, type AgentApi, type BrowserActionResult, type BrowserState, type DaemonStatus, type HtmlExportResult, type HtmlSnapshotResult, type HtmlPreviewRead, type HtmlPreviewStat, type TerminalOpenResult, type UiPrefs, type UpdateInstallResult, type UpdateState } from "../shared/api";
+import { APP_VERSION_ARG, HOME_DIR_ARG, IPC, type AgentApi, type BrowserActionResult, type BrowserState, type DaemonStatus, type HtmlExportResult, type HtmlSnapshotResult, type HtmlPreviewRead, type HtmlPreviewStat, type ImageCopyResult, type TerminalOpenResult, type UiPrefs, type UpdateInstallResult, type UpdateState } from "../shared/api";
 import { isLanguageChoice, type LanguageChoice } from "../shared/language";
 import { languageFeed } from "./languageFeed";
 import { BLOCKED_GLOBALS, previewFrameGuard } from "../shared/previewFrameGuard";
@@ -47,6 +47,7 @@ function exposeAgentApi(): void {
     reveal: (path: string) => ipcRenderer.send(IPC.reveal, path),
     openFile: (path: string) => ipcRenderer.send(IPC.openFile, path),
     openUrl: (url: string) => ipcRenderer.send(IPC.openUrl, url),
+    copyImage: (mimeType, data) => ipcRenderer.invoke(IPC.copyImage, mimeType, data) as Promise<ImageCopyResult>,
     prefs: {
       load: () => ipcRenderer.invoke(IPC.prefsLoad) as Promise<UiPrefs>,
       save: (patch: UiPrefs) => ipcRenderer.send(IPC.prefsSave, patch),

@@ -14,6 +14,7 @@ import { useFormat } from "@/i18n/format";
 import { Icon, IconButton } from "@/ui";
 import { outputLines, type McpRef, type ToolCallView } from "./model";
 import { ImageThumbs, type SessionPicture } from "./UserImages";
+import { useImageMenu } from "./ImageCopy";
 import s from "./Transcript.module.css";
 
 export interface ToolCallRowProps {
@@ -231,7 +232,7 @@ export function ResultImages({ images, tool }: { images: readonly ToolResultImag
       <div className={s.images}>
         {images.map((img, i) =>
           img.data ? (
-            <img key={i} className={s.image} src={`data:${img.mimeType};base64,${img.data}`} alt={t("toolResult.imageAlt", { n: i + 1, tool })} />
+            <ResultImage key={i} mimeType={img.mimeType} data={img.data} alt={t("toolResult.imageAlt", { n: i + 1, tool })} />
           ) : (
             <div key={i} className={`${s.outLine} ${s.outDetail} ${s.imageNote}`}>
               {t("toolResult.imageHidden", { type: img.mimeType || "?", size: bytes(img.bytes) })}
@@ -240,6 +241,17 @@ export function ResultImages({ images, tool }: { images: readonly ToolResultImag
         )}
       </div>
     </div>
+  );
+}
+
+/** One image of a tool result drawn from its data, with «Скопировать картинку» on a right click (POLISH-212). */
+function ResultImage({ mimeType, data, alt }: { mimeType: string; data: string; alt: string }) {
+  const menu = useImageMenu({ name: "", mimeType, data });
+  return (
+    <>
+      <img className={s.image} src={`data:${mimeType};base64,${data}`} alt={alt} onContextMenu={menu.onContextMenu} />
+      {menu.layer}
+    </>
   );
 }
 

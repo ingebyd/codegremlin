@@ -40,6 +40,7 @@ import { cnv169Ru } from "./cnv169";
 import { tool173Ru } from "./tool173";
 import { img203Ru } from "./img203";
 import { img209Ru } from "./img209";
+import { polish212Ru } from "./polish212";
 import { polish176Ru } from "./polish176";
 import { des145Ru } from "./des145";
 import { des146Ru } from "./des146";
@@ -116,6 +117,7 @@ export const ru = {
   ...tool173Ru,
   ...img203Ru,
   ...img209Ru,
+  ...polish212Ru,
   ...polish176Ru,
   ...des145Ru,
   ...des146Ru,

@@ -784,3 +784,31 @@ ul.list > .li::before {
   max-width: 240px;
   max-height: 180px;
 }
+/*
+ * «Скопировать картинку» of a chat picture (POLISH-212): the menu at the pointer and the short note after it, fixed in
+ * the window, over the transcript and over the picture viewer (z-index 100). Not in design.pen.
+ */
+.imageMenu {
+  position: fixed;
+  z-index: 110;
+  width: max-content;
+  min-width: 180px;
+  -webkit-app-region: no-drag;
+}
+.imageCopyNote {
+  position: fixed;
+  z-index: 110;
+  max-width: 320px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--popover);
+  --stroke-shadow: var(--shadow-tooltip);
+  --stroke-r: 8px;
+  color: var(--text-1);
+  font-size: 12px;
+  line-height: 16px;
+  pointer-events: none;
+}
+.imageCopyNote[role="alert"] {
+  color: var(--error-text);
+}

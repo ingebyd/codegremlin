@@ -173,7 +173,18 @@ export interface AgentApi {
   htmlPreview: HtmlPreviewApi;
   /** The built-in browser of the right panel (BRW-154): see `BrowserApi`. */
   browser: BrowserApi;
+  /**
+   * «Скопировать картинку» (POLISH-212): puts a chat picture on the clipboard as an image. Its bytes, base64, PNG or JPEG
+   * only (the page turns other types into a PNG first); never a path.
+   */
+  copyImage(mimeType: string, data: string): Promise<ImageCopyResult>;
 }
+
+/**
+ * What `copyImage` did (POLISH-212): `invalid` for arguments main refuses, `unreadable` when they are not a picture,
+ * `too_large` for one of more pixels than main decodes.
+ */
+export type ImageCopyResult = { ok: true } | { ok: false; code: "invalid" | "unreadable" | "too_large" };
 
 /** A tab of the built-in browser as main reports it (BRW-154). */
 export interface BrowserTabState {
@@ -510,6 +521,7 @@ export const IPC = {
   reveal: "shell:reveal",
   openFile: "shell:openFile",
   openUrl: "shell:openUrl",
+  copyImage: "clipboard:copyImage",
   prefsLoad: "prefs:load",
   prefsSave: "prefs:save",
   pickFolder: "folders:pick",

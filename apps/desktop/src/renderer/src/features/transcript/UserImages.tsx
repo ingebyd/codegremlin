@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { UserImage } from "@code-gremlin/client";
 import { readCached } from "./imageReads";
+import { shownPicture, useImageMenu, useReadPicture } from "./ImageCopy";
 import { useDaemonClient, useDaemonState } from "@code-gremlin/client/react";
 import { ImageViewer } from "@/ui/ImageViewer";
 import s from "./Transcript.module.css";
@@ -89,26 +90,37 @@ function Thumb({ image, onOpen }: { image: SessionPicture; onOpen(): void }) {
   const box = useRef<HTMLButtonElement>(null);
   const near = useNearView(box, !image.data);
   const src = useImageSrc(image, near);
+  // «Скопировать картинку» (POLISH-212): on a drawn thumbnail, and on one that could not be read (it is read again).
+  const menu = useImageMenu(src === null ? null : shownPicture(image, src), { read: useReadPicture() });
   if (src === "") {
     return (
-      <span className={s.userImageMissing} data-testid="user-image-missing">
+      <span className={s.userImageMissing} data-testid="user-image-missing" onContextMenu={menu.onContextMenu}>
         {t("images.missing", { name: image.name })}
+        {menu.layer}
       </span>
     );
   }
   return (
-    <button ref={box} type="button" className={s.userImageButton} aria-label={t("images.open", { name: image.name })} title={image.name} onClick={(e) => {
-        // Focus comes back here when the viewer closes, a click on macOS does not always give it.
-        e.currentTarget.focus();
-        onOpen();
-      }} disabled={src === null}>
-      {src ? <img className={s.userImageThumb} src={src} alt={t("images.alt", { name: image.name })} /> : <span className={s.userImageLoading}>{t("images.loading")}</span>}
-    </button>
+    <>
+      <button ref={box} type="button" className={s.userImageButton} aria-label={t("images.open", { name: image.name })} title={image.name} onClick={(e) => {
+          // Focus comes back here when the viewer closes, a click on macOS does not always give it.
+          e.currentTarget.focus();
+          onOpen();
+        }} onContextMenu={menu.onContextMenu} disabled={src === null}>
+        {src ? <img className={s.userImageThumb} src={src} alt={t("images.alt", { name: image.name })} /> : <span className={s.userImageLoading}>{t("images.loading")}</span>}
+      </button>
+      {menu.layer}
+    </>
   );
 }
 
 /** One picture of a message in the viewer: its data, or the daemon's once read. */
 function UserImageViewer({ image, onClose }: { image: SessionPicture; onClose(): void }) {
   const src = useImageSrc(image);
-  return <ImageViewer src={src} name={image.name} onClose={onClose} />;
+  const menu = useImageMenu(src === null ? null : shownPicture(image, src), { read: useReadPicture(), portal: false });
+  return (
+    <ImageViewer src={src} name={image.name} onClose={onClose} onImageContextMenu={menu.onContextMenu}>
+      {menu.layer}
+    </ImageViewer>
+  );
 }

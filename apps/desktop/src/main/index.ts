@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { DaemonClient } from "@code-gremlin/client";
 import { designRoot, designsDir, strictDesignRoot } from "@code-gremlin/client/node";
-import { app, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, session, shell, systemPreferences, type IpcMainEvent } from "electron";
+import { app, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, session, shell, systemPreferences, type IpcMainEvent } from "electron";
 import { IPC, type DaemonStatus, type UpdateInstallResult, type UpdateState } from "../shared/api";
 import { resolveLanguage } from "../shared/language";
 import { webUrl } from "../shared/webUrl";
@@ -19,6 +19,7 @@ import { registerBrowserHandlers, windowOfBrowserTab, type BrowserHandlers } fro
 import { DRAWING_PARTITION, DRAWING_SCHEME, DrawingPages } from "./drawingPages";
 import { registerCanvasSnapshotHandler, registerHtmlExportHandler } from "./htmlExportIpc";
 import { registerHtmlPreviewHandlers } from "./htmlPreviewIpc";
+import { imageCopyHandler } from "./imageClipboard";
 import { readHtml } from "./htmlPreview";
 import { runShutdown } from "./shutdown";
 import { openAsText } from "./openFile";
@@ -108,6 +109,15 @@ ipcMain.on(IPC.openUrl, (event, url: unknown) => {
   // The URL may carry a query worth keeping private: only its origin goes to the log.
   shell.openExternal(href).catch((err: unknown) => console.error(`cannot open ${new URL(href).origin} in the browser:`, err));
 });
+
+// «Скопировать картинку» of a chat image (POLISH-212): its bytes, never a path, written to the clipboard as an image.
+ipcMain.handle(
+  IPC.copyImage,
+  imageCopyHandler(fromAppPage, {
+    fromBuffer: (buffer) => nativeImage.createFromBuffer(buffer),
+    writePng: (png) => clipboard.write([new ClipboardItem({ "image/png": new Blob([new Uint8Array(png)], { type: "image/png" }) })]),
+  }),
+);
 
 /** userData folder of the app before the rename to Code Gremlin (GUI-018): it took the package name. */
 const LEGACY_USER_DATA = "desktop";
