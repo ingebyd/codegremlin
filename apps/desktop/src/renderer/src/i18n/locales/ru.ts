@@ -39,6 +39,7 @@ import { des144Ru } from "./des144";
 import { cnv169Ru } from "./cnv169";
 import { tool173Ru } from "./tool173";
 import { img203Ru } from "./img203";
+import { img209Ru } from "./img209";
 import { polish176Ru } from "./polish176";
 import { des145Ru } from "./des145";
 import { des146Ru } from "./des146";
@@ -114,6 +115,7 @@ export const ru = {
   ...cnv169Ru,
   ...tool173Ru,
   ...img203Ru,
+  ...img209Ru,
   ...polish176Ru,
   ...des145Ru,
   ...des146Ru,
@@ -238,6 +240,7 @@ export const ru = {
     model: "Модель",
     permissions: "Разрешения",
     emptyChat: "Выберите модель и опишите задачу",
+    needsFolder: "Выберите папку проекта",
     hintLoaded: "Загружена, контекст {{size}}",
     hintNotLoaded: "Не загружена, контекст {{size}}",
     hintOffline: "Сервер не отвечает",

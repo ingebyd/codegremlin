@@ -238,7 +238,8 @@ describe("new session, first launch (screen 20)", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /gemma-4-12b-it-q6/ }));
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.getByText("gemma-4-12b-it-q6")).toBeTruthy();
-    expect(send.disabled).toBe(true);
+    // Only the folder is missing now (POLISH-208): still grey, but a click asks for the folder.
+    expect(send.dataset.blocked).toBe("");
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /Выбрать папку/ }));

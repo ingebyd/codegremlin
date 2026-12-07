@@ -64,8 +64,12 @@ describe("send without a folder", () => {
     await settle();
     fireEvent.click(screen.getByRole("menuitem", { name: /qwen3.8-27b/ }));
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "привет" } });
-    expect((screen.getByRole("button", { name: "Отправить" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    // Grey, and a send asks for the folder instead (POLISH-208).
+    expect(screen.getByRole("button", { name: "Отправить" }).dataset.blocked).toBe("");
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    });
+    expect(window.agent!.pickFolder).toHaveBeenCalledTimes(1);
     expect(d.of("create")).toEqual([]);
   });
 

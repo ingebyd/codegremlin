@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { startFakeServer } from "../testing/fake-servers.ts";
 import { startFakeImageServer } from "../testing/fake-image-server.ts";
 import { startTimeSync } from "./apps.ts";
-import { childServer, comboOptions, comfyuiCheckpoints, comfyuiDesktopPort, comfyuiFree, identifyServer, ImageServerHttpError, isComfyuiStats, isDrawThingsOptions, portArg } from "./probe.ts";
+import { childServer, comboOptions, comfyuiCheckpoints, comfyuiDesktopPort, comfyuiDiffusionModels, comfyuiFree, comfyuiNodeInputs, identifyServer, ImageServerHttpError, isComfyuiStats, isDrawThingsOptions, portArg } from "./probe.ts";
 
 const stops: (() => unknown)[] = [];
 afterEach(async () => {
@@ -85,6 +85,25 @@ describe("ComfyUI calls", () => {
     stops.push(dt.stop);
     await expect(comfyuiCheckpoints(dt.url)).rejects.toBeInstanceOf(ImageServerHttpError);
     await expect(comfyuiFree(`http://127.0.0.1:${await freePort()}`)).rejects.toMatchObject({ status: null });
+  });
+
+  test("REL-210: an object_info body that breaks off or runs out of time is an error, not a missing node", async () => {
+    const broken = startFakeImageServer("comfyui", { diffusionModels: ["flux-2-klein-4b.safetensors"], brokenNode: "UNETLoader" });
+    stops.push(broken.stop);
+    await expect(comfyuiDiffusionModels(broken.url)).rejects.toThrow(/unreadable answer to object_info\/UNETLoader/);
+    // Headers sent, the body never ends.
+    const stall = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('{"VAELoader": ')) }), { headers: { "content-type": "application/json" } }),
+    });
+    stops.push(() => stall.stop(true));
+    await expect(comfyuiNodeInputs(`http://127.0.0.1:${stall.port}`, "VAELoader", 300)).rejects.toBeInstanceOf(ImageServerHttpError);
+    // A ComfyUI without the node answers `{}`: no node, no error.
+    const none = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({}) });
+    stops.push(() => none.stop(true));
+    expect(await comfyuiNodeInputs(`http://127.0.0.1:${none.port}`, "UNETLoader")).toBeUndefined();
+    expect(await comfyuiDiffusionModels(`http://127.0.0.1:${none.port}`)).toEqual([]);
   });
 
   test("REL-205: free does not follow a redirect: no POST reaches the other server, and it fails", async () => {

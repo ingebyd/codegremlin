@@ -2,7 +2,8 @@
 // wait for the result, the image fetched; Draw Things' keys; errors, timeouts and aborts.
 import { afterEach, describe, expect, test } from "bun:test";
 import { fakePng, startFakeImageServer } from "../testing/fake-image-server.ts";
-import { comfyuiGenerate, comfyuiWorkflow, defaultSteps, drawThingsGenerate, hasTargetedInterrupt, ImageGenerateError, pickCheckpoint, pngSize, sniffImage } from "./generate.ts";
+import { comfyModelList } from "./split.ts";
+import { comfyuiGenerate, comfyuiWorkflow, defaultSteps, drawThingsGenerate, hasTargetedInterrupt, ImageGenerateError, pickModel, pngSize, sniffImage } from "./generate.ts";
 
 const stops: (() => unknown)[] = [];
 afterEach(async () => {
@@ -48,9 +49,9 @@ describe("ComfyUI", () => {
 
   test("no checkpoints, an unknown checkpoint, an execution error: clear errors", async () => {
     const empty = server("comfyui", { checkpoints: [] });
-    await expect(comfyuiGenerate(empty.url, { prompt: "x", width: 512, height: 512, seed: 1 })).rejects.toThrow(/no checkpoints.*does not download models/);
+    await expect(comfyuiGenerate(empty.url, { prompt: "x", width: 512, height: 512, seed: 1 })).rejects.toThrow(/no image models.*does not download models/);
     const s = server("comfyui");
-    await expect(comfyuiGenerate(s.url, { prompt: "x", width: 512, height: 512, seed: 1, model: "nope" })).rejects.toThrow(/no checkpoint "nope".*sd_xl_base_1.0.safetensors/);
+    await expect(comfyuiGenerate(s.url, { prompt: "x", width: 512, height: 512, seed: 1, model: "nope" })).rejects.toThrow(/no model "nope".*sd_xl_base_1.0.safetensors \(checkpoint\)/);
     s.state.failWith = "MPS backend out of memory";
     await expect(comfyuiGenerate(s.url, { prompt: "x", width: 512, height: 512, seed: 1 }, { pollMs: 10 })).rejects.toThrow("ComfyUI failed: KSampler: MPS backend out of memory");
   });
@@ -146,10 +147,17 @@ describe("helpers", () => {
     expect(sniffImage(Buffer.from("<html>"))).toBeUndefined();
   });
 
-  test("checkpoint choice and default steps", () => {
-    expect(pickCheckpoint(["a.safetensors", "B.ckpt"], "b.ckpt")).toBe("B.ckpt");
-    expect(pickCheckpoint(["sdxl-turbo.safetensors", "sd15.ckpt"], "turbo")).toBe("sdxl-turbo.safetensors");
-    expect(() => pickCheckpoint(["sd-a", "sd-b"], "sd")).toThrow(/several match/);
+  test("model choice and default steps", () => {
+    const pick = (ckpts: string[], model: string | undefined, unets: string[] = []) => pickModel(comfyModelList(ckpts, unets), model).name;
+    expect(pick(["a.safetensors", "B.ckpt"], "b.ckpt")).toBe("B.ckpt");
+    expect(pick(["sdxl-turbo.safetensors", "sd15.ckpt"], "turbo")).toBe("sdxl-turbo.safetensors");
+    expect(() => pick(["sd-a", "sd-b"], "sd")).toThrow(/several match/);
+    // Checkpoints come first by default; without any, the first diffusion model Code Gremlin can use.
+    expect(pick(["sd15.ckpt"], undefined, ["flux-2-klein-4b.safetensors"])).toBe("sd15.ckpt");
+    expect(pick([], undefined, ["wan2.2_t2v.safetensors", "flux-2-klein-4b.safetensors"])).toBe("flux-2-klein-4b.safetensors");
+    expect(pick(["sd15.ckpt"], "klein", ["flux-2-klein-4b.safetensors"])).toBe("flux-2-klein-4b.safetensors");
+    expect(() => pick([], undefined, ["wan2.2_t2v.safetensors"])).toThrow(/no checkpoints and no diffusion model Code Gremlin can use: wan2.2_t2v.safetensors \(diffusion model, not usable/);
+    expect(() => pick([], undefined, ["trellis_2_int8_convrot.safetensors"])).toThrow(/has no image models.*does not download models/);
     expect(defaultSteps("sdxl-turbo")).toBe(4);
     expect(defaultSteps(undefined)).toBe(20);
   });

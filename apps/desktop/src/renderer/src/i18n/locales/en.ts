@@ -37,6 +37,7 @@ import { des144En } from "./des144";
 import { cnv169En } from "./cnv169";
 import { tool173En } from "./tool173";
 import { img203En } from "./img203";
+import { img209En } from "./img209";
 import { polish176En } from "./polish176";
 import { des145En } from "./des145";
 import { des146En } from "./des146";
@@ -118,6 +119,7 @@ export const en: PluralFree<Dictionary> = {
   ...cnv169En,
   ...tool173En,
   ...img203En,
+  ...img209En,
   ...polish176En,
   ...des145En,
   ...des146En,
@@ -240,6 +242,7 @@ export const en: PluralFree<Dictionary> = {
     model: "Model",
     permissions: "Permissions",
     emptyChat: "Choose a model and describe the task",
+    needsFolder: "Choose a project folder",
     hintLoaded: "Loaded, context {{size}}",
     hintNotLoaded: "Not loaded, context {{size}}",
     hintOffline: "The server does not answer",

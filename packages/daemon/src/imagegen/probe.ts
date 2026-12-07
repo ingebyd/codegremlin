@@ -4,6 +4,8 @@
 //   comfyui_version, python_version, pytorch_version, embedded_python, argv, ... }, devices: [...] }`; every route is
 //   under `/api` too. `GET /object_info/CheckpointLoaderSimple` gives the node's inputs: the checkpoint list is
 //   `input.required.ckpt_name[0]` (a list), or `ckpt_name[1].options` in the newer node API (`["COMBO", { options }]`).
+//   The same for `UNETLoader.unet_name`, `CLIPLoader.clip_name` and `type`, `VAELoader.vae_name` (IMG-209); a node the
+//   ComfyUI does not have answers `{}`.
 //   `POST /free` with `{ unload_models, free_memory }` answers a bare 200 and frees on the queue's next turn.
 // - ComfyUI Desktop (Comfy-Org/desktop): default port 8000, set by the user in `<basePath>/user/default/
 //   comfy.settings.json` (`Comfy.Server.LaunchArgs.port`), `basePath` in `~/Library/Application Support/ComfyUI/
@@ -111,13 +113,16 @@ export function comboOptions(spec: unknown): string[] {
   return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : [];
 }
 
-/** ComfyUI's checkpoints (`GET /object_info/CheckpointLoaderSimple`), file names as the server lists them. */
-export async function comfyuiCheckpoints(url: string, timeoutMs = 10_000, signal?: AbortSignal): Promise<string[]> {
+/**
+ * The inputs of ComfyUI node `node` (`GET /object_info/<node>`): `required` and `optional` together. Undefined when this
+ * ComfyUI has no such node (it answers `{}`); an answer that cannot be read throws.
+ */
+export async function comfyuiNodeInputs(url: string, node: string, timeoutMs = 10_000, signal?: AbortSignal): Promise<Record<string, unknown> | undefined> {
   const base = url.replace(/\/+$/, "");
   let res: Response;
   try {
     const limit = AbortSignal.timeout(timeoutMs);
-    res = await fetch(`${base}/object_info/CheckpointLoaderSimple`, { redirect: "error", signal: signal ? AbortSignal.any([signal, limit]) : limit });
+    res = await fetch(`${base}/object_info/${node}`, { redirect: "error", signal: signal ? AbortSignal.any([signal, limit]) : limit });
   } catch (err) {
     throw new ImageServerHttpError(`ComfyUI at ${base} does not answer: ${err instanceof Error ? err.message : String(err)}`, null);
   }
@@ -125,11 +130,48 @@ export async function comfyuiCheckpoints(url: string, timeoutMs = 10_000, signal
     await res.body?.cancel().catch(() => {});
     throw new ImageServerHttpError(`ComfyUI at ${base} answered ${res.status} to object_info`, res.status);
   }
-  const body = record(await res.json().catch(() => undefined));
-  const node = record(body?.CheckpointLoaderSimple);
-  const required = record(record(node?.input)?.required);
-  if (!required) throw new ImageServerHttpError(`ComfyUI at ${base} has no CheckpointLoaderSimple node`, res.status);
-  return comboOptions(required.ckpt_name);
+  // A body that breaks off, runs out of time or is not JSON is an error, not a ComfyUI without the node (REL-210).
+  let parsed: unknown;
+  try {
+    parsed = await res.json();
+  } catch (err) {
+    throw new ImageServerHttpError(`ComfyUI at ${base} gave an unreadable answer to object_info/${node}: ${err instanceof Error ? err.message : String(err)}`, res.status);
+  }
+  const body = record(parsed);
+  const input = record(record(body?.[node])?.input);
+  const required = record(input?.required);
+  if (!required) return undefined;
+  return { ...record(input?.optional), ...required };
+}
+
+/** ComfyUI's checkpoints (`GET /object_info/CheckpointLoaderSimple`), file names as the server lists them. */
+export async function comfyuiCheckpoints(url: string, timeoutMs = 10_000, signal?: AbortSignal): Promise<string[]> {
+  const inputs = await comfyuiNodeInputs(url, "CheckpointLoaderSimple", timeoutMs, signal);
+  if (!inputs) throw new ImageServerHttpError(`ComfyUI at ${url.replace(/\/+$/, "")} has no CheckpointLoaderSimple node`, 200);
+  return comboOptions(inputs.ckpt_name);
+}
+
+/**
+ * The parts of split models as ComfyUI lists them (IMG-209): `UNETLoader.unet_name` (models/diffusion_models),
+ * `CLIPLoader.clip_name` (models/text_encoders) and its `type` choices, `VAELoader.vae_name` (models/vae). A node this
+ * ComfyUI lacks gives an empty list.
+ */
+export interface ComfyuiParts {
+  diffusionModels: string[];
+  textEncoders: string[];
+  clipTypes: string[];
+  vaes: string[];
+}
+
+/** ComfyUI's diffusion models (`GET /object_info/UNETLoader`); empty when it has no such node. */
+export async function comfyuiDiffusionModels(url: string, timeoutMs = 10_000, signal?: AbortSignal): Promise<string[]> {
+  return comboOptions((await comfyuiNodeInputs(url, "UNETLoader", timeoutMs, signal))?.unet_name);
+}
+
+/** ComfyUI's text encoders, `CLIPLoader` types and VAEs (`GET /object_info/CLIPLoader`, `/object_info/VAELoader`). */
+export async function comfyuiTextEncodersAndVaes(url: string, timeoutMs = 10_000, signal?: AbortSignal): Promise<Omit<ComfyuiParts, "diffusionModels">> {
+  const [clip, vae] = await Promise.all([comfyuiNodeInputs(url, "CLIPLoader", timeoutMs, signal), comfyuiNodeInputs(url, "VAELoader", timeoutMs, signal)]);
+  return { textEncoders: comboOptions(clip?.clip_name), clipTypes: comboOptions(clip?.type), vaes: comboOptions(vae?.vae_name) };
 }
 
 /** Frees ComfyUI's memory (`POST /free`): unloads the models and empties the cache, on the queue's next turn. */

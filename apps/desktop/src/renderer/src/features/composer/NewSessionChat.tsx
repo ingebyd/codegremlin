@@ -87,6 +87,7 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
   useEffect(() => {
     setFolder(cwd ?? null);
     setInPlace(false);
+    setFolderAsked(false);
     // A «git init» failure was about the folder before.
     setGitInitError(null);
   }, [cwd, cwdSeq, chat]);
@@ -188,6 +189,11 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
   const showRole = !!allRoles && !!role && kindRoles.length > 1;
   // Without a folder no chip model is sent: its connection's scan is not waited for.
   const canStart = connected && !!model && (!chipPending || !folder) && placeOk && hasContent && !creating && !attach.preparing;
+  // The project folder is the only thing missing (POLISH-208): the grey send button says so, and a send asks for one.
+  // A chip model still being scanned would hold the send after the pick too: no hint then (codex round 1).
+  const needsFolder = !chat && !folder && connected && !!model && !chipPending && hasContent && !creating && !attach.preparing;
+  // «Выбрать папку» stands out after such a send until a folder is there.
+  const [folderAsked, setFolderAsked] = useState(false);
 
   /**
    * `create`; `placeIn` overrides the toggle (the «Работать в папке» action of a git error). `afterInit`:
@@ -248,6 +254,20 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
     setInPlace(false);
     if (gitErrorKind(useNewSessionDraft.getState().error)) useNewSessionDraft.setState({ error: null, errorCwd: null });
     setGitInitError(null);
+  };
+
+  /** A send with the folder as the only thing missing (POLISH-208): the picker, never a send; the draft stays. */
+  const pickingFolder = useRef(false);
+  const askFolder = async () => {
+    setFolderAsked(true);
+    if (pickingFolder.current) return;
+    pickingFolder.current = true;
+    try {
+      await pickFolder();
+    } finally {
+      pickingFolder.current = false;
+    }
+    frame.current?.focus();
   };
 
   /** «Работать в папке»: on screen 4 it turns the switch on (seen there); without the form it is one-shot. */
@@ -544,7 +564,7 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (!enterAction(e)) return;
     e.preventDefault();
-    void start();
+    void (needsFolder ? askFolder() : start());
   };
   return (
     <ChatCard
@@ -586,7 +606,13 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
                   </>
                 ) : undefined
               }
-              send={<SendButton state={!connected ? "disabled" : canStart ? "ready" : "empty"} onSend={() => void start()} />}
+              send={
+                <SendButton
+                  state={!connected ? "disabled" : canStart ? "ready" : "empty"}
+                  onSend={() => void start()}
+                  blocked={needsFolder ? { hint: t("newSession.needsFolder"), onClick: () => void askFolder() } : undefined}
+                />
+              }
             />
             <ComposerBar
               dimmed={!connected}
@@ -595,7 +621,9 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
                   {rowMode.button}
                   {showRole && rowRole.button}
                   {/* A chat has no folder (POLISH-113). */}
-                  {!chat && <FolderButton label={folder ? folderName(folder) : undefined} onClick={() => void pickFolder()} />}
+                  {!chat && (
+                    <FolderButton label={folder ? folderName(folder) : undefined} highlight={folderAsked && !folder} onClick={() => void pickFolder()} />
+                  )}
                 </>
               }
               right={

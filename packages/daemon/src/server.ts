@@ -6,6 +6,7 @@ import { MemorySettingsStore } from "./memory/settings.ts";
 import { normalizeSearxngUrl, WebSettingsStore } from "./web/settings.ts";
 import { ToolGroupsSettingsStore } from "./tool-groups-settings.ts";
 import { ImageGenSettingsError, ImageGenSettingsStore } from "./imagegen/settings.ts";
+import { comfyuiModelList } from "./imagegen/split.ts";
 import { roleInfos } from "./roles.ts";
 import { searxngSearch } from "./web/search.ts";
 import { resolve } from "node:path";
@@ -243,6 +244,8 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     const comfyuiPath = imageGenSettings.settings().comfyuiPath;
     const seq = ++imageServersSeq;
     const snap = await manager.imageServers.snapshot();
+    // ComfyUI's models for the settings (IMG-209); a server that does not tell them in time is shown without.
+    const models = await Promise.all(snap.servers.map((x) => (x.kind === "comfyui" ? comfyuiModelList(x.url, 3000).catch(() => undefined) : Promise.resolve(undefined))));
     return {
       t: "imageServers",
       ...(reqId !== undefined ? { reqId } : {}),
@@ -250,7 +253,14 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         seq,
         comfyuiPath,
         installs: snap.installs.map((i) => ({ id: i.id, kind: i.kind, path: i.path, ...(i.python !== undefined ? { python: i.python } : {}), status: i.status, ...(i.url !== undefined ? { url: i.url } : {}), owned: i.owned })),
-        servers: snap.servers.map((x) => ({ kind: x.kind, url: x.url, port: x.port, ...(x.version !== undefined ? { version: x.version } : {}), ...(x.ownedBy !== undefined ? { ownedBy: x.ownedBy } : {}) })),
+        servers: snap.servers.map((x, i) => ({
+          kind: x.kind,
+          url: x.url,
+          port: x.port,
+          ...(x.version !== undefined ? { version: x.version } : {}),
+          ...(x.ownedBy !== undefined ? { ownedBy: x.ownedBy } : {}),
+          ...(models[i] !== undefined ? { models: models[i] } : {}),
+        })),
       },
     };
   };

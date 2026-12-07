@@ -74,3 +74,46 @@ test("codex round 2: every snapshot carries a growing seq (an older one does not
   expect(second.seq).toBeGreaterThan(first.seq!);
   expect(c.getState().imageGen.servers?.seq).toBe(second.seq);
 });
+
+test("IMG-209 (protocol 51): a ComfyUI's servers entry carries its image models by kind, 3D models left out", async () => {
+  const comfy = startFakeImageServer("comfyui", {
+    checkpoints: [],
+    diffusionModels: ["flux-2-klein-4b.safetensors", "trellis_2_int8_convrot.safetensors"],
+    textEncoders: ["qwen_3_4b.safetensors"],
+    vaes: ["flux2-vae.safetensors"],
+  });
+  const d2 = await startDaemon(home, 0, undefined, {
+    imageServers: {
+      home: home.home,
+      appDirs: [],
+      // Draw Things' port among the ones looked at, so its entry is really there (REL-210).
+      ports: [comfy.port, dt.port],
+      drawThingsPort: dt.port,
+      desktopSettingsPort: () => undefined,
+      childServerPort: async () => undefined,
+      appProcesses: async () => [],
+      openApp: async () => {
+        throw new Error("no app is opened in tests");
+      },
+      probeTimeoutMs: 500,
+      probeIntervalMs: 20,
+      readyTimeoutMs: 300,
+    },
+  });
+  const c2 = new DaemonClient({ port: d2.port, token: TEST_TOKEN, backoff: { initialMs: 20, maxMs: 200 } });
+  try {
+    c2.start();
+    await waitFor(c2, (s) => s.connection.status === "connected", "connected");
+    const state = await c2.imageServers();
+    const server = state.servers.find((x) => x.kind === "comfyui");
+    expect(server?.models).toEqual([{ name: "flux-2-klein-4b.safetensors", kind: "diffusion_model", family: "Flux 2 Klein 4B" }]);
+    // Draw Things has no list of its own: found first, then no `models` on it.
+    const drawThings = state.servers.find((x) => x.kind === "drawthings");
+    expect(drawThings).toMatchObject({ kind: "drawthings", port: dt.port });
+    expect(drawThings && "models" in drawThings).toBe(false);
+  } finally {
+    c2.stop();
+    await d2.stop();
+    comfy.stop();
+  }
+});

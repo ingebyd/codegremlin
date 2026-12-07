@@ -1,10 +1,10 @@
 // Controls of the composer row and the queue bar (DESIGN-SPEC 7.2-7.6). Presentational: data and
 // handlers come through props, so the stand renders them with fixtures.
-import { forwardRef } from "react";
+import { forwardRef, useEffect, useId, useState } from "react";
 import { ArrowUp, ChevronDown, ChevronUp, CornerDownLeft, Folder, Pencil, Plus, ShieldCheck, ShieldOff, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { PermissionMode } from "@code-gremlin/client";
-import { Icon } from "@/ui";
+import { Icon, Tooltip } from "@/ui";
 import s from "./Composer.module.css";
 import { ModelDot, type ModelDotState } from "./ModelDot";
 
@@ -106,27 +106,77 @@ export const PickModelButton = forwardRef<HTMLButtonElement, { open?: boolean; o
 /** What the send button shows (7.2). `empty` and `disabled` look the same. */
 export type SendState = "empty" | "ready" | "running" | "disabled";
 
-export function SendButton({ state, onSend, onStop }: { state: SendState; onSend?(): void; onStop?(): void }) {
+/**
+ * `blocked` (POLISH-208): the grey button is waiting for one thing the user can give it (a project folder). It
+ * stays grey, says what is missing on hover and focus, and a click asks for it instead of sending.
+ */
+export interface SendBlocked {
+  hint: string;
+  onClick(): void;
+}
+
+export function SendButton({ state, onSend, onStop, blocked }: { state: SendState; onSend?(): void; onStop?(): void; blocked?: SendBlocked }) {
   const { t } = useTranslation();
-  if (state === "running") {
-    return (
-      <button type="button" className={cx(s.btn, s.send, s.sendStop)} aria-label={t("composer.stop")} title={t("composer.stop")} onClick={onStop}>
-        <span className={s.square} />
-      </button>
-    );
-  }
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  // Escape hides the hint until the pointer or the focus comes back (codex round 1: it may cover the text).
+  const [dismissed, setDismissed] = useState(false);
+  const descId = useId();
+  const running = state === "running";
   const ready = state === "ready";
+  // Waiting for something a click can ask for: not `disabled`, which gets no hover, focus or click.
+  const ask = !running && !ready && blocked ? blocked : null;
+  const tip = !!ask && (hover || focus) && !dismissed;
+  useEffect(() => {
+    if (!tip) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDismissed(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [tip]);
+  const label = t(running ? "composer.stop" : "composer.send");
+  // One wrapper and one button in every state (codex round 1): the focus stays on it when «Стоп» turns into
+  // «Отправить», and when `blocked` comes and goes.
   return (
-    <button
-      type="button"
-      className={cx(s.btn, s.send, ready ? s.sendReady : s.sendEmpty)}
-      aria-label={t("composer.send")}
-      title={t("composer.send")}
-      disabled={!ready}
-      onClick={onSend}
+    <span
+      className={s.sendWrap}
+      onMouseEnter={() => {
+        setHover(true);
+        setDismissed(false);
+      }}
+      onMouseLeave={() => setHover(false)}
     >
-      <Icon icon={ArrowUp} size={16} />
-    </button>
+      <button
+        type="button"
+        className={cx(s.btn, s.send, running ? s.sendStop : ready ? s.sendReady : s.sendEmpty)}
+        aria-label={label}
+        title={ask ? undefined : label}
+        // A blocked button is an action (it asks for the folder): no `aria-disabled`, the hint describes it.
+        disabled={!running && !ready && !ask}
+        // The hint is the button's description whenever it applies, not only while seen (codex round 2: a virtual cursor).
+        aria-describedby={ask ? descId : undefined}
+        data-blocked={ask ? "" : undefined}
+        onFocus={() => {
+          setFocus(true);
+          setDismissed(false);
+        }}
+        onBlur={() => setFocus(false)}
+        onClick={running ? onStop : ask ? ask.onClick : onSend}
+      >
+        {running ? <span className={s.square} /> : <Icon icon={ArrowUp} size={16} />}
+      </button>
+      {ask && (
+        <span id={descId} hidden>
+          {ask.hint}
+        </span>
+      )}
+      {tip && (
+        <Tooltip className={s.sendTip}>
+          {ask.hint}
+        </Tooltip>
+      )}
+    </span>
   );
 }
 
@@ -161,11 +211,19 @@ export function QueueBar({ count, first, onSendNow, onEdit, onRemove }: QueueBar
 }
 
 /** «Выбрать папку ⌄» in the row under the composer (7.6, GUI-031), or the picked folder's name. */
-export function FolderButton({ label, onClick, disabled }: { label?: string; onClick?(): void; disabled?: boolean }) {
+/** `highlight` (POLISH-208): a send without a folder points here until one is picked. */
+export function FolderButton({ label, onClick, disabled, highlight }: { label?: string; onClick?(): void; disabled?: boolean; highlight?: boolean }) {
   const { t } = useTranslation();
   return (
     // The name may be cut in a narrow chat: the full one on hover.
-    <button type="button" className={cx(s.btn, s.folder)} title={label} disabled={disabled} onClick={onClick}>
+    <button
+      type="button"
+      className={cx(s.btn, s.folder, highlight && s.folderHighlight)}
+      title={label}
+      disabled={disabled}
+      data-highlight={highlight ? "" : undefined}
+      onClick={onClick}
+    >
       <Icon icon={Folder} size={14} />
       <span className={s.folderLabel}>{label ?? t("composer.pickFolder")}</span>
       <Icon icon={ChevronDown} size={12} />

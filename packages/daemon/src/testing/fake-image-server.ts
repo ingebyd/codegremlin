@@ -3,6 +3,7 @@
 // Things (`/`, `/sdapi/v1/options`), and an AUTOMATIC1111 webui, which is neither. Generation (IMG-202): ComfyUI's
 // `/prompt`, `/history/<id>`, `/view`, `/interrupt`, `/queue`; Draw Things' `/sdapi/v1/txt2img`, which refuses keys it does
 // not know as the app does. The image is a PNG whose header has the size asked for.
+// Split models (IMG-209): `/object_info/UNETLoader`, `CLIPLoader`, `VAELoader`, and `/prompt` checks their file names.
 // Run as a script it serves one of them: `bun fake-image-server.ts --kind comfyui --port N` (also the arguments of
 // ComfyUI's `main.py`: `main.py --listen H --port N ...`, so it stands in for a git ComfyUI's Python).
 
@@ -11,6 +12,16 @@ export type FakeImageKind = "comfyui" | "drawthings" | "a1111";
 export interface FakeImageState {
   kind: FakeImageKind;
   checkpoints: string[];
+  /** ComfyUI's models/diffusion_models, models/text_encoders, models/vae (IMG-209). Default none. */
+  diffusionModels?: string[];
+  textEncoders?: string[];
+  vaes?: string[];
+  /** `/object_info/<node>` of this node answers 500. */
+  failNode?: string;
+  /** `/object_info/<node>` of this node answers 200 with a body that breaks off (not JSON). */
+  brokenNode?: string;
+  /** `CLIPLoader.type` choices. Default ComfyUI's of 2026-12 (with `flux2`). */
+  clipTypes?: string[];
   /** ComfyUI's newer node API form of the checkpoint list (`["COMBO", { options }]`). */
   comboForm?: boolean;
   /** Requests seen: method, path, body. */
@@ -56,9 +67,22 @@ export function fakeImageHandler(state: FakeImageState): (req: Request) => Promi
           devices: [{ name: "mps", type: "mps", index: null, vram_total: 1, vram_free: 1, torch_vram_total: 1, torch_vram_free: 1 }],
         });
       }
+      if (state.failNode && path === `/object_info/${state.failNode}`) return new Response("Internal Server Error", { status: 500 });
+      if (state.brokenNode && path === `/object_info/${state.brokenNode}`) return new Response(`{"${state.brokenNode}": {"input": {"requ`, { headers: { "content-type": "application/json" } });
       if (req.method === "GET" && path === "/object_info/CheckpointLoaderSimple") {
         const spec = state.comboForm ? ["COMBO", { options: state.checkpoints, multiselect: false }] : [state.checkpoints, { tooltip: "The name of the checkpoint (model) to load." }];
         return Response.json({ CheckpointLoaderSimple: { input: { required: { ckpt_name: spec } }, output: ["MODEL", "CLIP", "VAE"], name: "CheckpointLoaderSimple" } });
+      }
+      const combo = (list: string[]) => (state.comboForm ? ["COMBO", { options: list, multiselect: false }] : [list, {}]);
+      if (req.method === "GET" && path === "/object_info/UNETLoader") {
+        return Response.json({ UNETLoader: { input: { required: { unet_name: combo(state.diffusionModels ?? []), weight_dtype: combo(["default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2"]) } }, output: ["MODEL"], name: "UNETLoader" } });
+      }
+      if (req.method === "GET" && path === "/object_info/CLIPLoader") {
+        const types = state.clipTypes ?? ["stable_diffusion", "stable_cascade", "sd3", "flux2", "qwen_image", "flux3"];
+        return Response.json({ CLIPLoader: { input: { required: { clip_name: combo(state.textEncoders ?? []), type: combo(types) }, optional: { device: combo(["default", "cpu"]) } }, output: ["CLIP"], name: "CLIPLoader" } });
+      }
+      if (req.method === "GET" && path === "/object_info/VAELoader") {
+        return Response.json({ VAELoader: { input: { required: { vae_name: combo([...(state.vaes ?? []), "pixel_space"]) } }, output: ["VAE"], name: "VAELoader" } });
       }
       if (req.method === "POST" && path === "/free") return new Response(null, { status: 200 });
       if (state.redirectTo && req.method === "POST") return new Response(null, { status: 307, headers: { location: state.redirectTo } });
@@ -71,12 +95,22 @@ export function fakeImageHandler(state: FakeImageState): (req: Request) => Promi
       if (req.method === "POST" && path === "/prompt") {
         const b = body as { prompt?: Record<string, { class_type: string; inputs: Record<string, unknown> }> } | null;
         if (!b?.prompt) return Response.json({ error: { type: "no_prompt", message: "No prompt provided", details: "No prompt provided", extra_info: {} }, node_errors: {} }, { status: 400 });
-        const ckpt = Object.values(b.prompt).find((n) => n.class_type === "CheckpointLoaderSimple")?.inputs.ckpt_name;
-        if (typeof ckpt !== "string" || !state.checkpoints.includes(ckpt)) {
+        // Every loader's file must be one ComfyUI lists, as its validation does.
+        const loaders: [string, string, string[]][] = [
+          ["CheckpointLoaderSimple", "ckpt_name", state.checkpoints],
+          ["UNETLoader", "unet_name", state.diffusionModels ?? []],
+          ["CLIPLoader", "clip_name", state.textEncoders ?? []],
+          ["VAELoader", "vae_name", state.vaes ?? []],
+        ];
+        const nodes = Object.entries(b.prompt);
+        const bad = loaders.flatMap(([cls, key, list]) => nodes.filter(([, n]) => n.class_type === cls && !list.includes(String(n.inputs[key]))).map(([id, n]) => ({ id, cls, value: `${key}: '${String(n.inputs[key])}'` })));
+        const hasModel = nodes.some(([, n]) => n.class_type === "CheckpointLoaderSimple" || n.class_type === "UNETLoader");
+        if (bad.length > 0 || !hasModel) {
+          const first = bad[0] ?? { id: "4", cls: "CheckpointLoaderSimple", value: "ckpt_name: 'undefined'" };
           return Response.json(
             {
               error: { type: "prompt_outputs_failed_validation", message: "Prompt outputs failed validation", details: "", extra_info: {} },
-              node_errors: { "4": { errors: [{ type: "value_not_in_list", message: "Value not in list", details: `ckpt_name: '${String(ckpt)}' not in []`, extra_info: {} }], dependent_outputs: ["9"], class_type: "CheckpointLoaderSimple" } },
+              node_errors: { [first.id]: { errors: [{ type: "value_not_in_list", message: "Value not in list", details: `${first.value} not in []`, extra_info: {} }], dependent_outputs: ["9"], class_type: first.cls } },
             },
             { status: 400 },
           );
@@ -102,7 +136,7 @@ export function fakeImageHandler(state: FakeImageState): (req: Request) => Promi
         const id = (q.get("filename") ?? "").replace(/\.png$/, "");
         const p = state.prompts.get(id);
         if (!p || q.get("type") !== "output") return new Response(null, { status: 404 });
-        const latent = Object.values(p.workflow).find((n) => n.class_type === "EmptyLatentImage")!.inputs;
+        const latent = Object.values(p.workflow).find((n) => n.class_type === "EmptyLatentImage" || n.class_type === "EmptyFlux2LatentImage")!.inputs;
         return new Response(new Uint8Array(fakePng(Number(latent.width), Number(latent.height))), { headers: { "content-type": "image/png" } });
       }
       if (req.method === "POST" && path === "/interrupt") {
@@ -147,8 +181,12 @@ export function fakeImageHandler(state: FakeImageState): (req: Request) => Promi
 }
 
 /** Serves a fake image server in this process; `port` 0: any free port. */
-export function startFakeImageServer(kind: FakeImageKind, init: { port?: number; checkpoints?: string[]; comboForm?: boolean } = {}) {
-  const state: FakeImageState = { kind, checkpoints: init.checkpoints ?? ["sd_xl_base_1.0.safetensors", "flux1-schnell.safetensors"], comboForm: init.comboForm, log: [], prompts: new Map() };
+export function startFakeImageServer(
+  kind: FakeImageKind,
+  init: { port?: number; checkpoints?: string[]; comboForm?: boolean } & Pick<FakeImageState, "diffusionModels" | "textEncoders" | "vaes" | "clipTypes" | "failNode" | "brokenNode"> = {},
+) {
+  const { port: _port, checkpoints, ...rest } = init;
+  const state: FakeImageState = { kind, checkpoints: checkpoints ?? ["sd_xl_base_1.0.safetensors", "flux1-schnell.safetensors"], ...rest, log: [], prompts: new Map() };
   const server = Bun.serve({ port: init.port ?? 0, hostname: "127.0.0.1", fetch: fakeImageHandler(state) });
   return { state, port: server.port as number, url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
 }

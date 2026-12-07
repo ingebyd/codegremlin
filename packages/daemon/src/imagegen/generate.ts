@@ -9,12 +9,13 @@
 //   interrupt handler"; an older one stops whatever runs), `POST /queue` with `{ delete: [id] }` drops it while it waits. Node inputs: `CheckpointLoaderSimple` (ckpt_name) gives MODEL, CLIP, VAE; `EmptyLatentImage` (width,
 //   height multiples of 8, batch_size); `CLIPTextEncode` (text, clip); `KSampler` (model, seed, steps, cfg, sampler_name,
 //   scheduler, positive, negative, latent_image, denoise); `VAEDecode` (samples, vae); `SaveImage` (images,
-//   filename_prefix).
+//   filename_prefix). Split models (diffusion model, text encoder, VAE as separate files, IMG-209): `split.ts`.
 // - Draw Things (drawthingsai/draw-things-community `HTTPAPIServer.swift`, `ServerModels.swift`, `Parameters.swift`):
 //   `POST /sdapi/v1/txt2img` with the A1111 keys it knows (`prompt`, `negative_prompt`, `width`, `height` 128-8192, `steps`
 //   1-150, `seed` -1 to 2^32-1, `model`; a key it does not know fails the request), the rest from the app's settings;
 //   answers `{ images: [<base64>] }`, or 422 `{ error, detail }`. No way to stop a generation over HTTP.
-import { comfyuiCheckpoints, ImageServerHttpError, type ImageServerKind } from "./probe.ts";
+import { comfyuiTextEncodersAndVaes, ImageServerHttpError, type ImageServerKind } from "./probe.ts";
+import { type ComfyModelInfo, type ComfyModelKind, KIND_FOLDER, type ComfyWorkflow, MissingPartError, modelLine, pickPart, readComfyModels, SAVE_NODE, splitFamily, splitWorkflow } from "./split.ts";
 
 /** How long a generation may take, first model load included. */
 export const DEFAULT_GENERATE_TIMEOUT_MS = 10 * 60_000;
@@ -30,7 +31,10 @@ export interface GenerateRequest {
   /** Default by the model (`defaultSteps`). */
   steps?: number;
   seed: number;
-  /** ComfyUI: a checkpoint file name; Draw Things: a model file name. Absent: ComfyUI's first, Draw Things' current. */
+  /**
+   * ComfyUI: a checkpoint or diffusion model file name; Draw Things: a model file name. Absent: ComfyUI's first
+   * checkpoint (else its first usable diffusion model), Draw Things' current.
+   */
   model?: string;
 }
 
@@ -43,6 +47,8 @@ export interface GeneratedImage {
   steps: number;
   /** The model as the server took it; absent when Draw Things used its current one. */
   model?: string;
+  /** Something the agent should know about how it was made (a negative prompt a distilled model does not use). */
+  note?: string;
 }
 
 export interface GenerateOptions {
@@ -100,7 +106,7 @@ export function pngSize(bytes: Uint8Array): { width: number; height: number } | 
 }
 
 /** The built-in text-to-image workflow (API form): checkpoint, prompts, empty latent, KSampler, VAE decode, SaveImage. */
-export function comfyuiWorkflow(req: GenerateRequest & { model: string; steps: number }): Record<string, { class_type: string; inputs: Record<string, unknown> }> {
+export function comfyuiWorkflow(req: GenerateRequest & { model: string; steps: number }): ComfyWorkflow {
   return {
     "4": { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: req.model } },
     "5": { class_type: "EmptyLatentImage", inputs: { width: req.width, height: req.height, batch_size: 1 } },
@@ -114,9 +120,6 @@ export function comfyuiWorkflow(req: GenerateRequest & { model: string; steps: n
     "9": { class_type: "SaveImage", inputs: { images: ["8", 0], filename_prefix: "CodeGremlin" } },
   };
 }
-
-/** The node of the workflow whose output is the image. */
-const SAVE_NODE = "9";
 
 /** A generation that failed: what the model reads. */
 export class ImageGenerateError extends Error {}
@@ -205,38 +208,130 @@ function executionError(status: Record<string, unknown> | undefined): string {
   return "the workflow failed";
 }
 
-/** The checkpoint for `model`: one of ComfyUI's by exact name, or the one whose name contains it. */
-export function pickCheckpoint(checkpoints: readonly string[], model: string | undefined): string {
-  if (checkpoints.length === 0) {
-    throw new ImageGenerateError("ComfyUI has no checkpoints (models/checkpoints is empty). Put a model there yourself: Code Gremlin does not download models");
-  }
-  if (!model) return checkpoints[0]!;
-  const exact = checkpoints.find((c) => c === model) ?? checkpoints.find((c) => c.toLowerCase() === model.toLowerCase());
-  if (exact) return exact;
-  const part = checkpoints.filter((c) => c.toLowerCase().includes(model.toLowerCase()));
-  if (part.length === 1) return part[0]!;
-  const list = checkpoints.slice(0, 20).join(", ") + (checkpoints.length > 20 ? `, ... (${checkpoints.length})` : "");
-  throw new ImageGenerateError(`ComfyUI has no checkpoint "${model}"${part.length > 1 ? " (several match)" : ""}. Checkpoints: ${list}`);
+/** At most 20 names of `models` for an error. */
+function listOf(models: readonly ComfyModelInfo[]): string {
+  return models.slice(0, 20).map(modelLine).join(", ") + (models.length > 20 ? `, ... (${models.length})` : "");
 }
 
-/** Text to image on the ComfyUI at `url` with the built-in workflow. */
+/**
+ * The model for `model` among ComfyUI's checkpoints and diffusion models: by exact name, or the one whose name contains
+ * it. Without `model`: the first checkpoint, else the first diffusion model Code Gremlin can use.
+ */
+export function pickModel(models: readonly ComfyModelInfo[], model: string | undefined): ComfyModelInfo {
+  if (models.length === 0) {
+    throw new ImageGenerateError("ComfyUI has no image models (models/checkpoints and models/diffusion_models have none). Put a model there yourself: Code Gremlin does not download models");
+  }
+  if (!model) {
+    const first = models.find((m) => m.kind === "checkpoint") ?? models.find((m) => m.family);
+    if (first) return first;
+    throw new ImageGenerateError(`ComfyUI has no checkpoints and no diffusion model Code Gremlin can use: ${listOf(models)}`);
+  }
+  // `checkpoints/<name>` or `diffusion_models/<name>` says which one when a name is in both folders (codex rounds 1, 2):
+  // tried first, so the form the error below suggests always picks that one.
+  for (const k of Object.keys(KIND_FOLDER) as ComfyModelKind[]) {
+    const prefix = `${KIND_FOLDER[k]}/`;
+    const named = model.startsWith(prefix) ? models.find((m) => m.kind === k && m.name === model.slice(prefix.length)) : undefined;
+    if (named) return named;
+  }
+  const want = model.toLowerCase();
+  const exact = models.filter((m) => m.name === model);
+  const same = exact.length > 0 ? exact : models.filter((m) => m.name.toLowerCase() === want);
+  const part = same.length > 0 ? same : models.filter((m) => m.name.toLowerCase().includes(want));
+  if (part.length === 1) return part[0]!;
+  if (part.length > 1 && part.every((m) => m.name === part[0]!.name)) {
+    throw new ImageGenerateError(`ComfyUI has "${part[0]!.name}" both as a checkpoint and as a diffusion model: say ${part.map((m) => `${KIND_FOLDER[m.kind]}/${m.name}`).join(" or ")}`);
+  }
+  throw new ImageGenerateError(`ComfyUI has no model "${model}"${part.length > 1 ? " (several match)" : ""}. Models: ${listOf(models)}`);
+}
+
+type PartLists = Awaited<ReturnType<typeof comfyuiTextEncodersAndVaes>>;
+
+/** The workflow for `picked` and the request's values as it uses them; `lists` asks ComfyUI for the parts (once). */
+async function comfyuiPlan(
+  picked: ComfyModelInfo,
+  req: GenerateRequest,
+  lists: () => Promise<PartLists>,
+): Promise<{ workflow: ComfyWorkflow; width: number; height: number; steps: number; note?: string }> {
+  const model = picked.name;
+  if (picked.kind === "checkpoint") {
+    const width = roundSize(req.width, 8, 64, 4096);
+    const height = roundSize(req.height, 8, 64, 4096);
+    const steps = req.steps ?? defaultSteps(model);
+    return { workflow: comfyuiWorkflow({ ...req, model, width, height, steps }), width, height, steps };
+  }
+  const f = splitFamily(model);
+  if ("unsupported" in f) throw new ImageGenerateError(`Cannot generate with ${model}: ${f.unsupported}. Use a checkpoint or a Flux 2 Klein model`);
+  const family = f.family;
+  const { textEncoders, clipTypes, vaes } = await lists();
+  if (!clipTypes.includes(family.clipType)) {
+    throw new ImageGenerateError(`This ComfyUI cannot load ${family.label} (its CLIPLoader has no type "${family.clipType}"): update ComfyUI`);
+  }
+  let parts: { textEncoder: string; vae: string };
+  try {
+    parts = { textEncoder: pickPart(textEncoders, family.textEncoder, family.label, "text encoder"), vae: pickPart(vaes, family.vae, family.label, "VAE") };
+  } catch (err) {
+    throw new ImageGenerateError(err instanceof MissingPartError ? err.message : String(err));
+  }
+  const width = roundSize(req.width, 16, 64, 4096);
+  const height = roundSize(req.height, 16, 64, 4096);
+  const steps = req.steps ?? family.steps;
+  const note = family.distilled && req.negative ? `The negative prompt was not used: ${family.label} is distilled and runs without one.` : undefined;
+  return { workflow: splitWorkflow(family, { ...req, model, width, height, steps }, parts), width, height, steps, ...(note ? { note } : {}) };
+}
+
+/** The first of `candidates` ComfyUI has every part of, and its plan. */
+async function firstReady(candidates: readonly ComfyModelInfo[], req: GenerateRequest, lists: () => Promise<PartLists>): Promise<[ComfyModelInfo, Awaited<ReturnType<typeof comfyuiPlan>>] | undefined> {
+  for (const m of candidates) {
+    try {
+      return [m, await comfyuiPlan(m, req, lists)];
+    } catch {
+      // Not ready either: the next one.
+    }
+  }
+  return undefined;
+}
+
+/** Text to image on the ComfyUI at `url` with the built-in workflow (checkpoint) or one built from parts (`split.ts`). */
 export async function comfyuiGenerate(url: string, req: GenerateRequest, opts: GenerateOptions = {}): Promise<GeneratedImage> {
   const base = url.replace(/\/+$/, "");
   const gen = generationSignal(opts);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_GENERATE_TIMEOUT_MS;
   let promptId: string | undefined;
   try {
-    let checkpoints: string[];
-    try {
-      checkpoints = await comfyuiCheckpoints(base, 10_000, gen.signal);
-    } catch (err) {
-      throw new ImageGenerateError(err instanceof ImageServerHttpError ? err.message : String(err));
+    const asked = <T>(p: Promise<T>): Promise<T> => p.catch((err) => Promise.reject(new ImageGenerateError(err instanceof ImageServerHttpError ? err.message : String(err))));
+    // Each list on its own: a ComfyUI whose UNETLoader or checkpoint list fails still generates with the other (codex
+    // round 1, REL-210).
+    const { models, error: listError, failed } = await readComfyModels(base, 10_000, gen.signal);
+    // A model named with the folder of a list that could not be read: that list's error, never a file of the other
+    // folder whose name happens to start with it (codex round 2).
+    for (const k of Object.keys(KIND_FOLDER) as ComfyModelKind[]) {
+      const err = failed[k];
+      if (err !== undefined && req.model?.startsWith(`${KIND_FOLDER[k]}/`)) throw new ImageGenerateError(err instanceof ImageServerHttpError ? err.message : String(err));
     }
-    const model = pickCheckpoint(checkpoints, req.model);
-    const width = roundSize(req.width, 8, 64, 4096);
-    const height = roundSize(req.height, 8, 64, 4096);
-    const steps = req.steps ?? defaultSteps(model);
-    const workflow = comfyuiWorkflow({ ...req, model, width, height, steps });
+    let parts: Promise<PartLists> | undefined;
+    const lists = () => (parts ??= asked(comfyuiTextEncodersAndVaes(base, 10_000, gen.signal)));
+    let picked: ComfyModelInfo;
+    try {
+      picked = pickModel(models, req.model);
+    } catch (err) {
+      // Nothing fits in what was read and a list could not be read: that is the error, not a missing file (codex round 2).
+      if (listError !== undefined) throw new ImageGenerateError(listError instanceof ImageServerHttpError ? listError.message : String(listError));
+      throw err;
+    }
+    let plan: Awaited<ReturnType<typeof comfyuiPlan>>;
+    try {
+      plan = await comfyuiPlan(picked, req, lists);
+    } catch (err) {
+      // No model named: the next diffusion model whose parts ComfyUI has, before telling what to download (codex round 1).
+      const next = req.model || picked.kind === "checkpoint" ? undefined : await firstReady(models.filter((m) => m.family && m !== picked), req, lists);
+      if (!next) throw err;
+      [picked, plan] = next;
+    }
+    // The loader takes the file name; the result says the folder too unless the bare name picks this same model again
+    // (REL-210): not when it is in both folders, when a folder prefix in it means another one (codex round 1), or when
+    // a list could not be read and its names are not known.
+    const model = listError === undefined && sameModel(models, picked) ? picked.name : `${KIND_FOLDER[picked.kind]}/${picked.name}`;
+    const { workflow, width, height, steps, note } = plan;
     const call = async (path: string, init?: RequestInit): Promise<Response> => {
       try {
         return await fetch(`${base}${path}`, { ...NO_REDIRECT, ...init, signal: gen.signal });
@@ -285,7 +380,7 @@ export async function comfyuiGenerate(url: string, req: GenerateRequest, opts: G
     const mimeType = sniffImage(bytes);
     if (!mimeType) throw new ImageGenerateError("ComfyUI gave a file that is not an image");
     const size = pngSize(bytes) ?? { width, height };
-    return { bytes, mimeType, ...size, seed: req.seed, steps, model };
+    return { bytes, mimeType, ...size, seed: req.seed, steps, model, ...(note ? { note } : {}) };
   } catch (err) {
     if (gen.signal.aborted && !(err instanceof ImageGenerateError && err.message !== "aborted")) throw stopped(gen.timedOut(), timeoutMs);
     throw err;
@@ -293,6 +388,15 @@ export async function comfyuiGenerate(url: string, req: GenerateRequest, opts: G
     gen.done();
     // Stopped while it waited or ran: ComfyUI drops it from the queue and stops it, so the GPU is free again.
     if (promptId) await cancelComfy(base, promptId);
+  }
+}
+
+/** Whether `pickModel` takes `picked` again by its bare name. */
+function sameModel(models: readonly ComfyModelInfo[], picked: ComfyModelInfo): boolean {
+  try {
+    return pickModel(models, picked.name) === picked;
+  } catch {
+    return false;
   }
 }
 

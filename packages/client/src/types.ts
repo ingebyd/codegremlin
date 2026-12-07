@@ -67,7 +67,7 @@ import type {
 
 export type { RoleChangeReason, RoleId, RoleInfo, RoleSessionKind, RoleSwitchDecision, RoleSwitchOutcome, RoleSwitchRequest, RoleWrites } from "@code-gremlin/daemon/src/protocol.ts";
 
-export type { ImageGenSettings, ImageInstallInfo, ImageServerInfo, ImageServersState } from "@code-gremlin/daemon/src/protocol.ts";
+export type { ImageGenSettings, ImageInstallInfo, ImageModelInfo, ImageServerInfo, ImageServersState } from "@code-gremlin/daemon/src/protocol.ts";
 
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "@code-gremlin/daemon/src/protocol.ts";
 

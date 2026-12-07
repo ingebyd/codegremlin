@@ -5,7 +5,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import type { ClientError, ImageGenSettings, ImageInstallInfo, ImageServerInfo, ImageServersState } from "@code-gremlin/client";
+import type { ClientError, ImageGenSettings, ImageInstallInfo, ImageModelInfo, ImageServerInfo, ImageServersState } from "@code-gremlin/client";
 import { Button } from "@/ui";
 import { SettingsBlock, SettingsError, SettingsInput, SettingsLink, SettingsPage, SettingsRow } from "../SettingsRows";
 import c from "../connections/Connections.module.css";
@@ -139,6 +139,7 @@ export function ImagesView(props: ImagesViewProps) {
           </>
         )}
       </SettingsBlock>
+      {servers && <ComfyModels servers={servers.servers} />}
       <GitFolder {...props} />
       <SettingsBlock title={t("settingsImages.drawThings.title")}>
         <p className={s.hint} data-images-drawthings="">
@@ -204,6 +205,40 @@ function InstallRow({
       {noPython && <p className={s.warn}>{t("settingsImages.noPython")}</p>}
       {failure && <SettingsError>{imagesErrorText(t, failure)}</SettingsError>}
     </div>
+  );
+}
+
+/** ComfyUI's image models by kind (IMG-209), one block per ComfyUI that told them. */
+function ComfyModels({ servers }: { servers: readonly ImageServerInfo[] }) {
+  const { t } = useTranslation();
+  const comfy = servers.filter((x): x is ImageServerInfo & { models: ImageModelInfo[] } => x.kind === "comfyui" && x.models !== undefined);
+  // Every ComfyUI found, not only those that told their models: with two, the heading says whose files these are (REL-210).
+  const found = servers.filter((x) => x.kind === "comfyui").length;
+  return (
+    <>
+      {comfy.map((x) => (
+        <SettingsBlock key={x.url} title={found > 1 ? t("settingsImageModels.titleAt", { url: hostOf(x.url) }) : t("settingsImageModels.title")}>
+          <div data-comfy-models={x.url}>
+            {x.models.length === 0 ? (
+              <p className={s.note}>{t("settingsImageModels.empty")}</p>
+            ) : (
+              x.models.map((m) => (
+                <div key={`${m.kind}:${m.name}`} className={s.model} data-stroke="line" data-edge="bottom" data-image-model={m.kind}>
+                  <span className={s.modelName} title={m.name}>
+                    {m.name}
+                  </span>
+                  <span className={s.meta}>
+                    {m.kind === "checkpoint"
+                      ? t("settingsImageModels.checkpoint")
+                      : [t("settingsImageModels.diffusion"), m.family ?? t("settingsImageModels.unsupported")].join(" · ")}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </SettingsBlock>
+      ))}
+    </>
   );
 }
 

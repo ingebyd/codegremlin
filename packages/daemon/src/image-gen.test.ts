@@ -228,6 +228,23 @@ describe("generate, image in the session", () => {
     expect(free!.text).toContain("unloads its models");
     expect(comfy.state.log.find((l) => l.path === "/free")?.body).toEqual({ unload_models: true, free_memory: true });
   });
+
+  test("IMG-209: the user's ComfyUI (no checkpoints, Flux 2 Klein and 3D models): the list marks the kind, a picture comes from Flux 2", async () => {
+    const comfy = startFakeImageServer("comfyui", {
+      checkpoints: [],
+      diffusionModels: ["flux-2-klein-4b.safetensors", "pixal3d_int8_convrot.safetensors", "trellis_2_int8_convrot.safetensors"],
+      textEncoders: ["qwen_3_4b.safetensors"],
+      vaes: ["flux2-vae.safetensors", "trellis_2_shape_dec_int8_convrot.safetensors"],
+    });
+    stops.push(comfy.stop);
+    const { manager, llm } = await setup({ ports: [comfy.port] });
+    llm.reply({ toolCalls: [enable] }, { toolCalls: [{ name: "image_models", args: {} }] }, { toolCalls: [{ name: "image_generate", args: { prompt: "a fox", negative: "blur", width: 512, height: 512, seed: 3 } }] }, { text: ["ok"] });
+    const s = await code(manager, "x");
+    await settled(manager, s.id);
+    const [models, generated] = results(manager, s.id).filter((x) => x.toolName.startsWith("image_m") || x.toolName === "image_generate");
+    expect(models!.text).toBe("ComfyUI models:\nflux-2-klein-4b.safetensors (diffusion model, Flux 2 Klein 4B)");
+    expect(generated!.text).toMatch(/4 steps, model flux-2-klein-4b.safetensors, ComfyUI\. The negative prompt was not used: Flux 2 Klein 4B is distilled/);
+  });
 });
 
 describe("images on disk and the snapshot", () => {

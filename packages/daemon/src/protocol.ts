@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 50;
+export const PROTOCOL_VERSION = 51;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -130,6 +130,17 @@ export interface ImageInstallInfo {
   owned: boolean;
 }
 
+/** A model ComfyUI lists (protocol 51, IMG-209). */
+export interface ImageModelInfo {
+  name: string;
+  /** A full checkpoint (models/checkpoints) or a diffusion model with a separate text encoder and VAE (models/diffusion_models). */
+  kind: "checkpoint" | "diffusion_model";
+  /** A diffusion model Code Gremlin builds a workflow for: its family (`Flux 2 Klein 4B`). */
+  family?: string;
+  /** A diffusion model Code Gremlin cannot use: why (English, from the daemon). */
+  unsupported?: string;
+}
+
 /** An image server that answers now (protocol 50, IMG-203). */
 export interface ImageServerInfo {
   kind: "comfyui" | "drawthings";
@@ -138,6 +149,8 @@ export interface ImageServerInfo {
   version?: string;
   /** The install Code Gremlin started it from; absent: started by someone else. */
   ownedBy?: string;
+  /** ComfyUI: its image models, 3D and image-conditioned models left out (protocol 51, IMG-209, REL-210); absent when they could not be read. */
+  models?: ImageModelInfo[];
 }
 
 /** The image servers as the daemon sees them now (protocol 50, IMG-203). */

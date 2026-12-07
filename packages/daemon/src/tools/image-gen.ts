@@ -7,7 +7,8 @@ import { Type } from "typebox";
 import { DEFAULT_GENERATE_TIMEOUT_MS, generateImage, ImageGenerateError, MAX_SEED, type GenerateOptions } from "../imagegen/generate.ts";
 import type { FoundImageServer, ImageServers, ImageServersSnapshot } from "../imagegen/manager.ts";
 import { ImageServerError } from "../imagegen/manager.ts";
-import { comfyuiCheckpoints, comfyuiFree, DRAW_THINGS_DEFAULT_PORT, identifyServer, ImageServerHttpError, type ImageServerKind } from "../imagegen/probe.ts";
+import { comfyuiFree, DRAW_THINGS_DEFAULT_PORT, identifyServer, ImageServerHttpError, type ImageServerKind } from "../imagegen/probe.ts";
+import { type ComfyModelInfo, comfyuiModelList, modelLine } from "../imagegen/split.ts";
 import { formatBytes, textResult, throwIfAborted } from "./common.ts";
 
 export const IMAGE_SERVERS_TOOL = "image_servers";
@@ -164,19 +165,22 @@ export function createImageGenTools(host: ImageGenHost, sessionId: string, optio
       }
     },
   };
-  const models: AgentTool<typeof modelsParams, { server: ImageServerKind; models: string[] }> = {
+  const models: AgentTool<typeof modelsParams, { server: ImageServerKind; models: string[]; comfyui?: ComfyModelInfo[] }> = {
     name: IMAGE_MODELS_TOOL,
     label: "Image models",
-    description: "List the models of the image server that answers (ComfyUI's checkpoints, Draw Things' current model).",
+    description: "List the models of the image server that answers (ComfyUI's checkpoints and diffusion models, Draw Things' current model).",
     parameters: modelsParams,
     async execute(_id, args, signal) {
       throwIfAborted(signal);
       try {
         const server = await pickServer(host, args.server);
         if (server.kind === "comfyui") {
-          const list = await comfyuiCheckpoints(server.url);
-          const text = list.length > 0 ? `ComfyUI checkpoints:\n${list.join("\n")}` : "ComfyUI has no checkpoints (models/checkpoints is empty). Code Gremlin does not download models.";
-          return textResult(text, { server: server.kind, models: list });
+          const list = await comfyuiModelList(server.url);
+          const text =
+            list.length > 0
+              ? `ComfyUI models:\n${list.map(modelLine).join("\n")}`
+              : "ComfyUI has no image models (models/checkpoints and models/diffusion_models have none). Code Gremlin does not download models.";
+          return textResult(text, { server: server.kind, models: list.map((m) => m.name), comfyui: list });
         }
         const id = await identifyServer(new URL(server.url).hostname, server.port);
         const current = id.kind === "drawthings" && id.model ? [id.model] : [];
@@ -219,7 +223,7 @@ export function createImageGenTools(host: ImageGenHost, sessionId: string, optio
           ...(usedModel ? { model: usedModel } : {}),
           server: server.kind,
         };
-        const text = `Saved ${saved.name} (${image.width}x${image.height}, ${formatBytes(image.bytes.length)}) at ${saved.path}; the user sees it in the chat. Seed ${image.seed}, ${image.steps} steps, ${usedModel ? `model ${usedModel}, ` : ""}${NAMES[server.kind]}.`;
+        const text = `Saved ${saved.name} (${image.width}x${image.height}, ${formatBytes(image.bytes.length)}) at ${saved.path}; the user sees it in the chat. Seed ${image.seed}, ${image.steps} steps, ${usedModel ? `model ${usedModel}, ` : ""}${NAMES[server.kind]}.${image.note ? ` ${image.note}` : ""}`;
         return textResult(text, details);
       } catch (err) {
         rethrow(IMAGE_GENERATE_TOOL, err);

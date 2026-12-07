@@ -324,6 +324,28 @@
 .sendReady:not(:disabled):hover {
   background: var(--accent-hover);
 }
+/* POLISH-208: the grey send button waiting for a folder, its tooltip above it, right edges together. */
+.sendWrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.sendTip {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 3;
+  /* The pointer may rest on the text (codex round 2): it is a part of the button's wrapper, the gap bridged below. */
+  pointer-events: auto;
+}
+.sendTip::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 6px;
+}
 .sendStop {
   background: var(--text-1);
 }
@@ -406,6 +428,15 @@
 }
 .folder svg {
   flex: none;
+}
+/* POLISH-208: a send without a folder points here: accent text and soft accent fill until a folder is picked. */
+.folderHighlight {
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.folderHighlight .folderLabel {
+  color: var(--accent);
 }
 
 /*
