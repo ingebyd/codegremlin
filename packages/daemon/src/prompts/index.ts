@@ -47,6 +47,11 @@ export interface PromptVars {
   platform?: string;
   /** The session is a chip (CHIP-023): keeps `{{#chip}}` sections, drops `{{#root}}` ones. Default false. */
   isChip?: boolean;
+  /**
+   * A background subagent (CHIP-217): keeps `{{#subagent}}` sections and drops `{{#root}}`, `{{#chip}}`, `{{#scratch}}`
+   * and `{{#main}}` ones (what every other session keeps). Default false.
+   */
+  subagent?: boolean;
   /** The model's edit mode (SPEC 6.3): keeps `{{#edit}}` or `{{#write}}` sections. Default `edit`. */
   editMode?: "edit" | "write";
   /**
@@ -89,7 +94,8 @@ export function loadPromptTemplate(path: string = SYSTEM_PROMPT_PATH): string {
 
 /**
  * Keeps `{{#root}}...{{/root}}` for root sessions and `{{#chip}}...{{/chip}}` for chips (a session without a
- * folder keeps neither, only `{{#scratch}}...{{/scratch}}`), and
+ * folder keeps neither, only `{{#scratch}}...{{/scratch}}`; a subagent only `{{#subagent}}...{{/subagent}}`, CHIP-217),
+ * `{{#main}}...{{/main}}` for every session but a subagent, and
  * `{{#edit}}...{{/edit}}` or `{{#write}}...{{/write}}` by the edit mode (the markers go, the other kind of
  * section goes whole), then fills `{{cwd}}` and `{{platform}}`. Other `{{...}}` text is left as is.
  * `{{#files}}...{{/files}}` (about the file tools) stays unless `chat`, `{{#chat}}...{{/chat}}` only with it;
@@ -98,9 +104,10 @@ export function loadPromptTemplate(path: string = SYSTEM_PROMPT_PATH): string {
  * Sections of one kind group do not nest; an edit-mode section may sit inside a root, chip or scratch one.
  */
 export function renderPrompt(template: string, vars: PromptVars): string {
-  const place = vars.scratch ? "scratch" : vars.isChip ? "chip" : "root";
+  const place = vars.subagent ? "subagent" : vars.scratch ? "scratch" : vars.isChip ? "chip" : "root";
   const keep = new Set([
     place,
+    ...(vars.subagent ? [] : ["main"]),
     vars.editMode === "write" ? "write" : "edit",
     ...(vars.chat ? ["chat"] : ["files"]),
     ...(vars.groups ? ["groups"] : []),
@@ -112,7 +119,8 @@ export function renderPrompt(template: string, vars: PromptVars): string {
   const section = (kinds: string) => new RegExp(`\\{\\{#(${kinds})\\}\\}\\n?([\\s\\S]*?)\\{\\{\\/\\1\\}\\}\\n?`, "g");
   const pick = (_m: string, kind: string, body: string) => (keep.has(kind) ? body : "");
   const sections = template
-    .replace(section("root|chip|scratch"), pick)
+    .replace(section("root|chip|scratch|subagent"), pick)
+    .replace(section("main"), pick)
     .replace(section("edit|write"), pick)
     .replace(section("files|chat"), pick)
     .replace(section("groups"), pick)
@@ -138,6 +146,8 @@ export function renderPrompt(template: string, vars: PromptVars): string {
 export interface PromptContext {
   cwd: string;
   isChip?: boolean;
+  /** A background subagent (CHIP-217). */
+  subagent?: boolean;
   editMode?: "edit" | "write";
   codeMode?: boolean;
   scratch?: boolean;
@@ -166,7 +176,7 @@ export interface PromptContext {
 
 /** The rules of group `name` for a session like `ctx` (TOOL-173): what `tools_enable` returns. */
 export function renderGroupDoc(name: ToolGroupName, ctx: PromptContext): string {
-  return renderPrompt(GROUP_DOCS[name], { cwd: ctx.chat ? "" : ctx.cwd, isChip: ctx.isChip, editMode: ctx.editMode, scratch: ctx.chat ? false : ctx.scratch, chat: ctx.chat });
+  return renderPrompt(GROUP_DOCS[name], { cwd: ctx.chat ? "" : ctx.cwd, isChip: ctx.isChip, subagent: ctx.subagent, editMode: ctx.editMode, scratch: ctx.chat ? false : ctx.scratch, chat: ctx.chat });
 }
 
 /** The documents in a prompt: the ones asked for, or (no groups on demand) every group's the session has, as before TOOL-173. */
@@ -174,7 +184,7 @@ function docsOf(ctx: PromptContext): string {
   const names = ctx.groups
     ? (ctx.groupDocs ?? [])
     : LEGACY_DOC_ORDER.filter((g) => {
-        if (g === "tasks") return !ctx.chat && !ctx.scratch && !ctx.isChip;
+        if (g === "tasks") return !ctx.chat && !ctx.scratch && !ctx.isChip && !ctx.subagent;
         if (g === "memory") return ctx.memory !== undefined;
         if (g === "web") return !!ctx.web;
         if (g === "browser") return !!ctx.browser;
@@ -206,12 +216,12 @@ export function systemPromptBuilder(
   const chat = loadPromptTemplate(chatPath);
   const chatWithCode = insertSection(chat, code);
   return (ctx) => {
-    const { cwd, isChip, editMode, codeMode, scratch, chat: isChat, memory, search, web, browser } = ctx;
+    const { cwd, isChip, subagent, editMode, codeMode, scratch, chat: isChat, memory, search, web, browser } = ctx;
     const groups = ctx.groups?.map((g) => `- \`${g.name}\`: ${g.line}`).join("\n");
     const groupDocs = docsOf(ctx);
     const text = isChat
       ? renderPrompt(codeMode ? chatWithCode : chat, { cwd: "", editMode, chat: true, memory, search: !!search, web: !!web, browser: !!browser, groups, groupDocs })
-      : renderPrompt(codeMode ? withCode : template, { cwd, isChip, editMode, scratch, memory, web: !!web, browser: !!browser, groups, groupDocs });
+      : renderPrompt(codeMode ? withCode : template, { cwd, isChip, subagent, editMode, scratch, memory, web: !!web, browser: !!browser, groups, groupDocs });
     return ctx.role?.trim() ? insertSection(text, ctx.role).trimEnd() : text;
   };
 }

@@ -5,7 +5,8 @@
 // «Изменения» (PANEL-093): a block and a tab of their own. «Терминал» (PANEL-094): the user's shells in the
 // session's folder. «Главы» (PANEL-092): the session's chapters, from the first one on (an older daemon has none);
 // a click scrolls the transcript to the chapter's start. «Группы инструментов» (TOOL-173): the tool groups on in the
-// session with their cost in tokens, hidden without any.
+// session with their cost in tokens, hidden without any. «Субагенты» (CHIP-218): the session's running background
+// helpers by name, hidden without any.
 import { useEffect, useMemo, useState } from "react";
 import { Cable, Cpu, Diff, FileCode2, Folder, FolderGit2, GitBranch, Globe, Laptop, List, Split, Terminal, Workflow } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -21,6 +22,7 @@ import { projectKey, splitPath, tildify } from "@/features/sidebar/tree";
 import { ContextBlock } from "./ContextBlock";
 import { ToolsBlock } from "./ToolsBlock";
 import { ToolGroupsBlock } from "./ToolGroupsBlock";
+import { SubagentsBlock, runningSubagents } from "./SubagentsBlock";
 import { sessionToolGroups } from "@/features/tool-groups/groups";
 import { ChaptersBlock } from "@/features/chapters/ChaptersBlock";
 import { requestChapterJump, setActiveChapter, useActiveChapter } from "@/features/chapters/jump";
@@ -185,6 +187,7 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
   const toolsCollapsed = usePanelStore((x) => x.collapsed.includes("tools"));
   const chaptersCollapsed = usePanelStore((x) => x.collapsed.includes("chapters"));
   const toolGroupsCollapsed = usePanelStore((x) => x.collapsed.includes("toolGroups"));
+  const subagentsCollapsed = usePanelStore((x) => x.collapsed.includes("subagents"));
   // The chapter the reader is in (POLISH-127): the transcript reports it as it scrolls, a click sets it.
   const activeChapter = useActiveChapter((x) => (x.active && x.active.sessionId === openId ? x.active.n : undefined));
   // The open session's tool calls only (another transcript, still loading the switch, never counts here). Selected
@@ -217,6 +220,7 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
   const chat = session ? isChatSession(session) : newChat;
 
   const preview = usePreviewTarget(session?.id ?? null);
+  const subagents = useMemo(() => runningSubagents(session?.subagents), [session?.subagents]);
   const toolGroups = useMemo(() => sessionToolGroups(session?.toolGroups, session?.context), [session?.toolGroups, session?.context]);
   const resize = { width, min: PANEL_WIDTH.min, max, onResize: (w: number, done: boolean) => panelActions.setWidth(w, done) };
   // The browser's tabs (BRW-162), the shells (POLISH-165) or the changes' summary (POLISH-167) in the header (alone
@@ -292,6 +296,10 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
             />
           )}
         </PanelBlock>
+        )}
+        {/* Right under «Среда»: who works in the session now. No block without a running one. */}
+        {subagents.length > 0 && (
+          <SubagentsBlock subagents={subagents} collapsed={subagentsCollapsed} onToggle={() => panelActions.toggleBlock("subagents")} />
         )}
         {session?.chapters && session.chapters.length > 0 && (
           <ChaptersBlock

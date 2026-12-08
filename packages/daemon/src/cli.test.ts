@@ -526,3 +526,69 @@ describe("POLISH-073: the CLI against an older daemon", () => {
     expect(errors).toBe(`cli: warning: the daemon is newer than this CLI (protocol 99, the CLI has ${PROTOCOL_VERSION}); update this checkout\n`);
   });
 });
+
+describe("REL-220: subagents in the CLI", () => {
+  test("a subagent's permission request names it; a dangerous one too", () => {
+    const base = { id: "r", toolCallId: "c", tool: "bash", args: { command: "rm -rf build" }, reasons: [], project: "/p", at: 0 };
+    expect(formatPermissionRequest({ ...base, dangerous: false, subagent: { id: "x", name: "Шмыг" } })).toStartWith('[permission of subagent "Шмыг"] bash: rm -rf build');
+    expect(formatPermissionRequest({ ...base, dangerous: true, subagent: { id: "x", name: "Шмыг" } })).toStartWith('[permission, dangerous of subagent "Шмыг"] bash: rm -rf build');
+    expect(formatPermissionRequest({ ...base, dangerous: false })).toStartWith("[permission] bash: rm -rf build");
+  });
+
+  test("--wait-tasks prints a subagent's report as a subagent's and exits when the last subagent is interrupted", async () => {
+    const meta = (status: string, subagents: object[]) => ({
+      id: "s1",
+      parentId: null,
+      title: "t",
+      repoRoot: "/p",
+      cwd: "/p",
+      branch: null,
+      isolation: "in-place",
+      model: { connectionId: "lm", modelId: "m" },
+      permissionMode: "bypass",
+      status,
+      recap: "",
+      createdAt: 0,
+      updatedAt: 0,
+      subagents,
+    });
+    const a = (status: string) => ({ id: "a", name: "Шмыг", status, startedAt: 1 });
+    const b = (status: string) => ({ id: "b", name: "Пыхтелка", status, startedAt: 2 });
+    const report = { kind: "taskReport", taskId: "a", title: "Шмыг", status: "done", branch: null, recap: "all good", subagent: true };
+    let socket: { send(x: string): void } | undefined;
+    const send = (x: object) => socket!.send(JSON.stringify(x));
+    const fake = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (req, srv) => (srv.upgrade(req, { data: undefined }) ? undefined : new Response("no", { status: 400 })),
+      websocket: {
+        message(ws, raw) {
+          socket = ws;
+          const msg = JSON.parse(String(raw)) as { t: string; text?: string };
+          if (msg.t === "hello") send({ t: "init", protocolVersion: PROTOCOL_VERSION, sessions: [meta("done", [])], models: [], defaultModel: null, llmUrl: "http://llm.test/v1", llmOnline: true, connections: [], permissionRules: { rules: [] } });
+          if (msg.t === "prompt") {
+            send({ t: "message", id: "s1", message: { role: "user", text: msg.text } });
+            send({ t: "session", session: meta("running", [a("running"), b("running")]) });
+            send({ t: "session", session: meta("done", [a("done"), b("running")]) });
+            send({ t: "message", id: "s1", message: { role: "user", text: "report", origin: report, source: { kind: "chip", sessionId: "a", title: "Шмыг", subagent: true } } });
+            send({ t: "session", session: meta("running", [a("done"), b("running")]) });
+            send({ t: "session", session: meta("done", [a("done"), b("running")]) });
+            // Another client stops the last subagent: no report comes, the session stays `done`.
+            send({ t: "session", session: meta("done", [a("done"), b("interrupted")]) });
+          }
+        },
+      },
+    });
+    try {
+      let output = "";
+      const run = runCli({ kind: "prompt", session: "s1", text: "go", waitTasks: true }, { url: `ws://127.0.0.1:${fake.port}`, token: TEST_TOKEN, out: (x) => void (output += x), err: () => {} });
+      const code = await Promise.race([run, Bun.sleep(2000).then(() => "hangs")]);
+      expect(code).toBe(0);
+      expect(output).toContain('[report] subagent "Шмыг" done: all good');
+      expect(output).not.toContain("[report] task");
+      expect(output).toContain('[subagent "Пыхтелка" interrupted]');
+    } finally {
+      fake.stop(true);
+    }
+  });
+});

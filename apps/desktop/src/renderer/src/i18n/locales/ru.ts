@@ -38,6 +38,8 @@ import { brw158Ru } from "./brw158";
 import { des144Ru } from "./des144";
 import { cnv169Ru } from "./cnv169";
 import { tool173Ru } from "./tool173";
+import { chip218Ru } from "./chip218";
+import { rel220Ru } from "./rel220";
 import { img203Ru } from "./img203";
 import { img209Ru } from "./img209";
 import { polish212Ru } from "./polish212";
@@ -115,6 +117,8 @@ export const ru = {
   ...des144Ru,
   ...cnv169Ru,
   ...tool173Ru,
+  ...chip218Ru,
+  ...rel220Ru,
   ...img203Ru,
   ...img209Ru,
   ...polish212Ru,

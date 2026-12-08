@@ -40,6 +40,7 @@ import type {
   ServerMessage,
   SessionMeta,
   SessionStatus,
+  SubagentStatus,
   UserError,
 } from "./protocol.ts";
 
@@ -95,7 +96,7 @@ const USAGE = `Usage:
 Options:
   --connection <id>  connection of the model, from config.json (default: the daemon's default one)
   --in-place         work right in <folder> on its current branch (default: a new git worktree)
-  --wait-tasks       wait until the session's chips (start_task) end and their reports are handled
+  --wait-tasks       wait until the session's chips (start_task) and subagents end and their reports are handled
   --mode <mode>      permission mode of a new session: ask, auto or bypass (default: the daemon's)
   --answer <d>       answer every permission request of the session (and its chips) with once, always
                      or deny; without it the CLI prints the request and waits for --reply
@@ -398,7 +399,9 @@ function questionHint(id: string, q: QuestionRequest): string {
 
 export function formatPermissionRequest(r: PermissionRequest): string {
   const args = r.tool === "bash" && r.args && typeof r.args === "object" ? String((r.args as { command?: unknown }).command) : JSON.stringify(r.args);
-  const lines = [`[permission${r.dangerous ? ", dangerous" : ""}] ${r.tool}: ${args}`];
+  // A subagent's call (CHIP-217) names it (REL-220): the card is in its parent, but the action is not the parent's.
+  const who = r.subagent ? ` of subagent "${r.subagent.name}"` : "";
+  const lines = [`[permission${r.dangerous ? ", dangerous" : ""}${who}] ${r.tool}: ${args}`];
   for (const reason of r.reasons) lines.push(`  reason: ${reason.code} ${JSON.stringify(reason.params)}`);
   if (r.alwaysRules) lines.push(`  always adds: ${r.alwaysRules.map((x) => (x.kind === "command" ? `"${x.prefix}"` : x.kind === "tool" ? `tool ${x.tool}` : x.kind === "mcpTool" ? mcpRuleText(x) : "edits")).join(", ")}`);
   else lines.push("  always: not offered");
@@ -548,7 +551,11 @@ export async function runCli(
   const awaitingReports = new Set<string>();
   /** The session's last status from the daemon. */
   let lastStatus: SessionStatus | null = null;
-  const activeChips = (): number => [...chips.values()].filter((c) => !FINAL.includes(c.status)).length;
+  /** The session's subagents (CHIP-217) seen so far, with their last status (`--wait-tasks`). */
+  const subagents = new Map<string, SubagentStatus>();
+  const activeSubagent = (st: SubagentStatus | undefined) => st === "queued" || st === "running";
+  const activeChips = (): number =>
+    [...chips.values()].filter((c) => !FINAL.includes(c.status)).length + [...subagents.values()].filter(activeSubagent).length;
   /** Our request (`create` or `prompt`) went out; before that Ctrl+C just quits. */
   let requestSent = false;
   /**
@@ -737,13 +744,33 @@ export async function runCli(
             return;
           }
           if (msg.session.id !== sessionId) return;
+          // Its subagents (CHIP-217): one that ended while we watched owes a report, as a chip does.
+          let subagentsChanged = false;
+          if (waitTasks) {
+            for (const x of msg.session.subagents ?? []) {
+              const before = subagents.get(x.id);
+              subagents.set(x.id, x.status);
+              if (before === x.status) continue;
+              subagentsChanged = true;
+              if (x.status === "running" && before !== "running") printer.line(`[subagent "${x.name}" running]`);
+              else if (!activeSubagent(x.status) && (before === undefined || activeSubagent(before))) {
+                if (activeSubagent(before) && (x.status === "done" || x.status === "error")) awaitingReports.add(x.id);
+                if (before !== undefined) printer.line(`[subagent "${x.name}" ${x.status}]`);
+              }
+            }
+          }
           const status = msg.session.status;
           const previous = lastStatus;
           lastStatus = status;
           if (!FINAL.includes(status)) return;
           // `stopped` before our text was taken: the abort dropped it with the queue.
           if (!started && status !== "stopped") return;
-          if (status === previous) return;
+          if (status === previous) {
+            // The last subagent ended without a report (interrupted by another client) while the session stayed idle
+            // (REL-220): nothing more comes, the wait is over.
+            if (waitTasks && subagentsChanged && started && activeChips() === 0 && awaitingReports.size === 0) done();
+            return;
+          }
           printer.line(`[${status}]${status === "done" ? "" : ` ${msg.session.title}`}`);
           if (status === "error" && msg.session.error) printer.error(msg.session.error);
           // Chips still work, or a report is on its way: the session will run again.
@@ -813,7 +840,8 @@ export async function runCli(
           }
           if (msg.message.role === "user" && msg.message.origin?.kind === "taskReport") {
             const r = msg.message.origin;
-            printer.line(`[report] task "${r.title}" ${r.status}${r.recap ? `: ${r.recap.split("\n")[0]}` : ""}`);
+            // A subagent's report (CHIP-217) is not a chip's (REL-220).
+            printer.line(`[report] ${r.subagent ? "subagent" : "task"} "${r.title}" ${r.status}${r.recap ? `: ${r.recap.split("\n")[0]}` : ""}`);
             return;
           }
           printer.message(msg.message);

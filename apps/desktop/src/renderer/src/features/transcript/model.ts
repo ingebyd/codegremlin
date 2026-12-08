@@ -440,6 +440,9 @@ const BUSY: readonly SessionMeta["status"][] = ["queued", "running", "waiting"];
 export function withPermission(items: TranscriptItem[], session: Pick<SessionMeta, "status" | "permissionRequest"> | undefined): TranscriptItem[] {
   const request = session?.status === "waiting" ? session.permissionRequest : undefined;
   if (!request) return items;
+  // A subagent's call (CHIP-217) is in its own history, not this one (REL-220): its card ends the items by itself, and
+  // no call of the session with the same id is hidden or given the card.
+  if (request.subagent) return [...items, { kind: "permission", key: `permission-${request.id}`, request }];
   // A call of a script: the card goes into the script's block, in the place of the call's row.
   if (request.parentToolCallId !== undefined) {
     const i = runningCall(items, "script", request.parentToolCallId);

@@ -26,6 +26,7 @@ import s from "./Composer.module.css";
 import { sendPrompt } from "./send";
 import { addAttachments, attachmentsOf, preparingOf, promptImages, setAttachments, useAttachmentsStore } from "./attachments";
 import { AttachmentStrip, useImageAttach, useImagesSupported, useModelSeesImages } from "./ImageAttach";
+import { hasActiveSubagents } from "@/features/right-panel/SubagentsBlock";
 
 /** Statuses in which the agent works on the session: the send button is «stop». */
 const BUSY: readonly SessionStatus[] = ["queued", "running", "waiting"];
@@ -59,7 +60,13 @@ export function SessionComposer({ sessionId }: SessionComposerProps) {
   const sees = useModelSeesImages(session ? (session.pendingModel ?? session.model) : null);
   const hasContent = text.trim() !== "" || commentFiles.length > 0 || attach.attachments.length > 0;
   // A picture still being prepared (POLISH-176) goes with the message: send waits for it.
-  const sendState: SendState = !connected || !session ? "disabled" : busy ? "running" : changing || attach.preparing ? "disabled" : hasContent ? "ready" : "empty";
+  // Its subagents still work after its turn ended (REL-220): with nothing typed the button stops them; a message still
+  // goes the moment there is one to send.
+  const helpers = !busy && hasActiveSubagents(session?.subagents);
+  // `waiting` for a subagent's card (CHIP-217) whatever the session itself does: typed text is sent, not a stop (REL-220).
+  const subagentAsk = session?.status === "waiting" && !!session.permissionRequest?.subagent;
+  const stops = busy && !(subagentAsk && hasContent);
+  const sendState: SendState = !connected || !session ? "disabled" : stops ? "running" : changing || attach.preparing ? "disabled" : hasContent ? "ready" : helpers ? "running" : "empty";
 
   /**
    * The message of the box: the text, the queued comments and the pictures; the comments it carries leave the queue

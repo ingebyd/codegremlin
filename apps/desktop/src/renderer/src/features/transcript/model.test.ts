@@ -358,3 +358,22 @@ describe("the role switch answer hides the later calls of its reply (ROLE-199)",
     expect(items.some((i) => i.kind === "tool" && i.call.name === "bash")).toBe(true);
   });
 });
+
+describe("a subagent's permission card (REL-220)", () => {
+  it("ends the items by itself: no call of the session with the same id is hidden or given the card", () => {
+    const tool = (key: string, status: "running" | "done"): TranscriptItem => ({ kind: "tool", key, call: toolCallView({ name: "bash", args: { command: "ls" }, status }) });
+    const items = [tool("1:c1", "done"), tool("3:c2", "running")];
+    const subagent = { id: "s1", name: "Шмыг" };
+    const request = { id: "r1", toolCallId: "c2", tool: "bash", args: { command: "ls" }, dangerous: false, reasons: [], project: "/p", at: 0, subagent };
+    expect(withPermission(items, { status: "waiting", permissionRequest: request }).map((i) => i.key)).toEqual(["1:c1", "3:c2", "permission-r1"]);
+    // A script call of the subagent's whose id a running script of the session has: that block gets no card.
+    const script: TranscriptItem = { kind: "script", key: "4:c3", call: toolCallView({ name: "script", args: { code: "x" }, status: "running" }), code: "x", calls: [] };
+    const nested = { ...request, toolCallId: "c3.1", parentToolCallId: "c3" };
+    const out = withPermission([...items, script], { status: "waiting", permissionRequest: nested });
+    expect(out.map((i) => i.key)).toEqual(["1:c1", "3:c2", "4:c3", "permission-r1"]);
+    expect(out[2]).toBe(script);
+    // The session's own script call still gets its card in its block.
+    const own = withPermission([...items, script], { status: "waiting", permissionRequest: { ...nested, subagent: undefined } });
+    expect(own.map((i) => i.key)).toEqual(["1:c1", "3:c2", "4:c3"]);
+  });
+});

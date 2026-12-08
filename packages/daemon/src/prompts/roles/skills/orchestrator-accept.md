@@ -16,6 +16,8 @@ A report is a claim, not proof. Check it before you accept it.
 4. Scope: work the brief did not ask for, or a hidden shortcut ("TODO", a skipped test), goes back to the chip.
 5. Open questions in the report are answered, by you or the user.
 
+Checks that take a while (a review of the diff, a criterion that needs reading many files) go to subagents with `start_subagent`, never to a new chip: one criterion or one lens each, the branch and the commit in the brief, `role` `reviewer`. Their reports are claims too: check what you accept on.
+
 | The report says | You need | Not enough |
 |---|---|---|
 | Done (code task) | the commits in the branch | "success" in the reply |

@@ -323,6 +323,17 @@ export function supportsImageServers(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= IMAGE_SERVERS_PROTOCOL;
 }
 
+/** First protocol with background subagents (`SessionMeta.subagents`, `PermissionRequest.subagent`, CHIP-217). */
+export const SUBAGENTS_PROTOCOL = 52;
+
+/**
+ * Whether a daemon of this protocol version runs background subagents (CHIP-217): sessions carry `subagents`, and a
+ * subagent's permission card shows in its session with `subagent`. An older one sends neither.
+ */
+export function supportsSubagents(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= SUBAGENTS_PROTOCOL;
+}
+
 /** The protocol version from which the daemon has the agent's canvas tools (tool group `canvas`, `canvasShow`, CNV-171). */
 export const CANVAS_TOOLS_PROTOCOL = 40;
 

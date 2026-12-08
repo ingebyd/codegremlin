@@ -23,6 +23,7 @@ import { useAppVersion, useUpdateBadge } from "@/features/updates/updateStore";
 import { Sidebar } from "./Sidebar";
 import { sidebarActions, useSidebarStore } from "./sidebarStore";
 import { groupProjects, moveProject } from "./tree";
+import { hasActiveSubagents } from "@/features/right-panel/SubagentsBlock";
 import s from "./connected.module.css";
 
 const homeDir = () => window.agent?.homeDir || undefined;
@@ -376,7 +377,8 @@ export function SessionPopovers() {
           key={`${menu.sessionId}`}
           anchor={menu.anchor as MenuAnchor}
           // A compaction of an idle session stops too (its status stays as it is).
-          canStop={chipActionOf(menuSession.status) === "stop" || !!menuSession.compacting}
+          // So do its subagents after its own turn ended (REL-220).
+          canStop={chipActionOf(menuSession.status) === "stop" || !!menuSession.compacting || hasActiveSubagents(menuSession.subagents)}
           canCompact={canCompact(menuSession, connected, compactionSupported)}
           canCopyBranch={!!menuSession.branch}
           chat={isChatSession(menuSession)}

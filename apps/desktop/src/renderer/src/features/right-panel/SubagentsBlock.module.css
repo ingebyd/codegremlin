@@ -1,0 +1,34 @@
+/* «Субагенты» (CHIP-218), built from the «Среда» rows: 24 tall, gap 10, the running mark in a 16 slot, the name 13
+   text-1, «работает» 12 text-3 on the right. */
+
+.list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 24px;
+  min-width: 0;
+}
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-1);
+  font-family: var(--font);
+  font-size: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.state {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 12px;
+  white-space: nowrap;
+}

@@ -26,11 +26,13 @@ function useTitle(id: string): string {
 export function SourceBadge({ source }: { source: MessageSource }) {
   const { t } = useTranslation();
   const { onOpen } = useChipData();
-  const meta = useSessionMeta(source.sessionId);
+  // A subagent (CHIP-217) has no session to open, and is not a chip (REL-220): named as a subagent, not a link.
+  const sub = source.kind === "chip" && source.subagent === true;
+  const meta = useSessionMeta(sub ? null : source.sessionId);
   const title = meta?.title ?? (source.title || t("chips.unknown"));
-  const text = t(source.kind === "chip" ? "talkSource.chip" : "talkSource.parent", { title });
+  const text = sub ? t("rel220.subagentSource", { title }) : t(source.kind === "chip" ? "talkSource.chip" : "talkSource.parent", { title });
   return (
-    <span className={s.source} data-kind={source.kind}>
+    <span className={s.source} data-kind={source.kind} data-subagent={sub ? "" : undefined}>
       <Icon icon={source.kind === "chip" ? Split : CornerDownRight} size={14} />
       {onOpen && meta ? (
         <button type="button" className={s.sourceName} onClick={() => onOpen(source.sessionId)}>
@@ -145,12 +147,14 @@ export function TaskReport({ report, source }: { report: TaskReportOrigin; at: n
   const chipExists = !!useSessionMeta(report.taskId);
   const status = REPORT_STATUSES.includes(report.status) ? report.status : "stopped";
   const title = t(`chips.report.${status}`, { title: report.title });
+  // A subagent's report (CHIP-217) is named as one even without a source (REL-220).
+  const badge: MessageSource | undefined = source ?? (report.subagent ? { kind: "chip", sessionId: report.taskId, title: report.title, subagent: true } : undefined);
   return (
     <div className={s.report} data-status={status}>
       <div className={s.reportHead}>
-        {source ? (
+        {badge ? (
           <>
-            <SourceBadge source={source} />
+            <SourceBadge source={badge} />
             <span className={s.reportStatus}>· {t(`talkSource.status.${status}`)}</span>
           </>
         ) : (

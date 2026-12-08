@@ -89,7 +89,7 @@ describe("assembled core", () => {
     expect(llm.calls[0]!.systemPrompt).toContain(`Working folder: ${project}`);
     expect(llm.calls[0]!.systemPrompt).not.toContain("{{");
     // The core and `tools_enable` (TOOL-173): the chip, drawing and dev server tools are groups on demand.
-    expect(llm.calls[0]!.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "role_switch", "tools_enable"]);
+    expect(llm.calls[0]!.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "start_subagent", "list_subagents", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "role_switch", "tools_enable"]);
 
     await stopDaemon(d);
     // Checkpoints: the prompt, the tool turn (its file is already written), the finished run.

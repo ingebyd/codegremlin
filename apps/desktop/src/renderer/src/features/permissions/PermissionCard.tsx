@@ -6,6 +6,7 @@
 // transcript gives `onReply` (PermissionActionsContext), the stand renders it with fixtures.
 import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
 import { TriangleAlert } from "lucide-react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type { PermissionDecision, PermissionRequest } from "@code-gremlin/client";
 import { Button, Icon } from "@/ui";
@@ -14,7 +15,7 @@ import { alwaysText, consequenceText, reasonMcp, reasonsText, requestSubject, we
 import s from "./PermissionCard.module.css";
 
 export interface PermissionCardProps {
-  request: Pick<PermissionRequest, "tool" | "args" | "dangerous" | "reasons" | "alwaysRules" | "mcp">;
+  request: Pick<PermissionRequest, "tool" | "args" | "dangerous" | "reasons" | "alwaysRules" | "mcp" | "subagent">;
   onReply?(decision: PermissionDecision): void;
   /** An answer is on its way: the buttons wait for the daemon. */
   busy?: boolean;
@@ -75,11 +76,13 @@ function RequestRow({ request, onReply, busy }: PermissionCardProps) {
       className={s.row}
       data-stroke=""
       role="group"
-      aria-label={t("permission.label", { tool: mcp ? t("mcpCall.label", { server: mcp.server, tool: mcp.tool }) : request.tool })}
+      aria-label={withSubagent(t, request, t("permission.label", { tool: mcp ? t("mcpCall.label", { server: mcp.server, tool: mcp.tool }) : request.tool }))}
       data-permission-card=""
       data-permission-hidden={hidden ? "" : undefined}
     >
       <span className={s.dot} />
+      {/* A subagent's call (CHIP-217, REL-220): the card is in its parent, so it says whose call it is. */}
+      {request.subagent && <SubagentName name={request.subagent.name} />}
       {/* An MCP name sits in the row itself: its width cap is the row's share, not the label's. */}
       {mcp ? <ToolName name={request.tool} mcp={mcp} /> : <span className={s.tool}>{request.tool}</span>}
       <span
@@ -141,10 +144,11 @@ function DangerCard({ request, onReply, busy }: PermissionCardProps) {
   const title = t(bash ? "permission.dangerTitle" : "permission.dangerTitleAction");
   const consequence = consequenceText(t, request);
   return (
-    <div className={s.danger} data-stroke="" data-permission-card="" role="group" aria-label={title}>
+    <div className={s.danger} data-stroke="" data-permission-card="" role="group" aria-label={withSubagent(t, request, title)}>
       <div className={s.head}>
         <Icon icon={TriangleAlert} size={14} className={s.alert} />
         <span className={s.title}>{title}</span>
+        {request.subagent && <SubagentName name={request.subagent.name} />}
         <span className={s.meta}>{reasonsText(t, request.reasons)}</span>
       </div>
       <div className={s.command} data-stroke="line">
@@ -165,6 +169,21 @@ function DangerCard({ request, onReply, busy }: PermissionCardProps) {
       </div>
     </div>
   );
+}
+
+/** Whose call a subagent's card is (REL-220): «Субагент «Шмыг»». */
+function SubagentName({ name }: { name: string }) {
+  const { t } = useTranslation();
+  return (
+    <span className={s.subagent} data-permission-subagent="">
+      {t("rel220.permissionBy", { name })}
+    </span>
+  );
+}
+
+/** A card's label for screen readers, with the subagent whose call it is (REL-220). */
+function withSubagent(t: TFunction, request: Pick<PermissionRequest, "subagent">, label: string): string {
+  return request.subagent ? `${label} · ${t("rel220.permissionBy", { name: request.subagent.name })}` : label;
 }
 
 /** Why the call asks because of the web (WEB-136): a line per reason under the row, or in the dangerous card's body. */

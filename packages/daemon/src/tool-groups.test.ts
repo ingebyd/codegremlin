@@ -119,7 +119,7 @@ describe("the start prompt", () => {
     const chip = main.calls.find((c) => c.systemPrompt?.includes("You are a task started by another session"))!;
     const chatCall = main.calls.find((c) => c.systemPrompt?.startsWith("You are a helpful assistant"))!;
     // The code session: the core and `tools_enable`, then `tasks` (the user's words); without the group: about 2.3k.
-    expect(names(first)).toEqual(["read", "write", "edit", "bash", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "role_switch", "tools_enable", "start_task", "message_task", "list_tasks"]);
+    expect(names(first)).toEqual(["read", "write", "edit", "bash", "start_subagent", "list_subagents", "ask_user", "chapter", "update_plan", "propose_chip", "turn_summary", "role_switch", "tools_enable", "start_task", "message_task", "list_tasks"]);
     const core = { ...first, tools: first.tools!.filter((t) => groupOfTool(t.name) === undefined) };
     expect(tokens(core)).toBeLessThan(3000);
     expect(first.systemPrompt).toContain("# Tool groups");

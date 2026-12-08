@@ -427,10 +427,12 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     refresh: (id) => connectionState(id, true),
     publish: (state) => server.publish(TOPIC, JSON.stringify({ t: "modelLoad", ...state } satisfies ServerMessage)),
     // By server and model: two connections may name the same server (another conversation format).
-    inUse: (ref) => manager.list().some((m) => sameServerModel(m.model, ref) || (m.pendingModel !== undefined && sameServerModel(m.pendingModel, ref))),
+    inUse: (ref) => manager.modelsInUse().some((m) => sameServerModel(m, ref)),
     options: opts.autoloadOptions ?? opts.loadOptions,
   });
   manager.setModelWait((ref, signal) => autoloader.beforeTurn(ref, signal));
+  // A subagent that ran on a model its parent left (REL-220): that model is unloaded once nobody uses it.
+  manager.setSubagentGone((ref) => autoloader.retryRelease(ref));
   // The status dot of a session's model (CONN-141): its server is looked at again (one scan, which never loads or
   // unloads a model) before a turn and after it, so a model the server unloaded or loaded meanwhile shows at once.
   manager.setModelLook((ref) => {
@@ -769,6 +771,9 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     // Only a change on the same server: another server's model stays (the spec of CONN-120).
     if (msg.t === "message" && msg.message.role === "modelChange" && serverOf(msg.message.from.connectionId) === serverOf(msg.message.to.connectionId)) {
       autoloader.release(msg.message.from);
+    } else if (msg.t === "message" && msg.message.role === "modelChange") {
+      // To another server: the old model stays, also after a subagent still on it ends (REL-220).
+      autoloader.keep(msg.message.from);
     }
     if (msg.t !== "session") return;
     // A run just failed to reach the model server: tell clients now, not at the next poll.

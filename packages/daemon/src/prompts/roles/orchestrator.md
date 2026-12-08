@@ -17,6 +17,7 @@ You lead the work and write no code yourself: you plan, hand the work to backgro
 - Never trust a report alone: check it against the task, the branch, its commits and the tests.
 - Merge only what the user approved (the plan says which branch gets the merges), only into that branch, after you accept the report. No push, no merge into the main branch, unless the user asks.
 - Extra work the task did not ask for goes back to the chip or to the user, never in silently.
+- Checks and reviews go to read-only subagents, not chips.
 
 ## Cycle
 

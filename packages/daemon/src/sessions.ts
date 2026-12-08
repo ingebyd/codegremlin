@@ -147,6 +147,9 @@ import type {
   ToolGroupUsage,
 } from "./protocol.ts";
 import { ROLE_IDS, SMALL_WINDOW, TOOL_GROUP_NAMES, type RoleChangeReason, type RoleId } from "./protocol.ts";
+import { MAX_LISTED_SUBAGENTS, type SubagentInfo, type SubagentStatus } from "./protocol.ts";
+import { pickSubagentName } from "./subagent-names.ts";
+import { createSubagentTools, MAX_ACTIVE_SUBAGENTS, MAX_RUNNING_SUBAGENTS, SUBAGENT_ROLES, type SubagentHost } from "./tools/subagents.ts";
 import { autoGroups, cleanGroups, groupDef, groupOfTool, isToolGroupName, TOOLS_ENABLE_TOOL } from "./tool-groups.ts";
 import { createToolsEnableTool } from "./tools/tools-enable.ts";
 import { renderGroupDoc } from "./prompts/index.ts";
@@ -288,6 +291,8 @@ export interface SessionRecord extends SessionMeta {
   parentOwes?: ParentOwed[];
   /** A chip's web data when it wrote its latest result (`LiveSession.recapWeb`, WEB-137). Absent: none. */
   recapWeb?: WebTaintSource[];
+  /** Every name the session's subagents had (CHIP-217), so a new one never repeats one. Absent: none yet. */
+  subagentNames?: string[];
 }
 
 /**
@@ -357,6 +362,8 @@ export interface SessionManagerOptions {
     | ((ctx: {
         cwd: string;
         isChip: boolean;
+        /** The session is a background subagent (CHIP-217): no chip tools, no questions, its reply is its report. */
+        subagent?: boolean;
         editMode: EditMode;
         codeMode?: boolean;
         scratch?: boolean;
@@ -401,6 +408,8 @@ export interface SessionManagerOptions {
   web?: { settings: () => WebSettings; resolve?: Resolver; dial?: Dialer; fetchTimeoutMs?: number; searchTimeoutMs?: number };
   /** Root sessions get `start_task`, `message_task`, `list_tasks` (SPEC 5.2). Default true. */
   taskTools?: boolean;
+  /** Root sessions with a project folder get `start_subagent`, `list_subagents` (CHIP-217). Default: as `taskTools`. */
+  subagentTools?: boolean;
   /** Root sessions get `ask_user` (CHAT-097). Default true. */
   questionTool?: boolean;
   /** Root sessions with two or more roles get `role_switch` (ROLE-197). Default true. */
@@ -476,6 +485,10 @@ export interface SessionManagerOptions {
   turnChanges?: boolean;
   /** Active chips (queued, running, waiting) per session. Default 4 (SPEC 5.2). */
   maxActiveTasks?: number;
+  /** Subagents of one session that run at once (CHIP-217). Default `MAX_RUNNING_SUBAGENTS`. */
+  maxRunningSubagents?: number;
+  /** Active subagents (queued or running) of one session (CHIP-217). Default `MAX_ACTIVE_SUBAGENTS`. */
+  maxActiveSubagents?: number;
   /** How long `startChip` waits for the title from the parent's model (POLISH-080). Default 15 s. */
   chipTitleTimeoutMs?: number;
   /** How long the commit message request may take (PANEL-093); default 30 s. For tests. */
@@ -592,6 +605,18 @@ type Listener = (msg: ServerMessage) => void;
 interface LiveSession {
   meta: SessionMeta;
   agent: Agent;
+  /**
+   * Set on a background subagent (CHIP-217): a hidden session of its parent. It is not listed, sends no events, is
+   * never saved; its permission cards show in the parent (`subagentAsks`), its edits make the parent's branch, and
+   * when its run ends it reports to the parent and goes away.
+   */
+  subagent?: SubagentLink;
+  /** The names its subagents had (CHIP-217), saved with the record: a new one never repeats one. */
+  subagentNames: Set<string>;
+  /** Its subagents waiting for the user's permission (CHIP-217), oldest first: the first one's card shows in this session. */
+  subagentAsks: LiveSession[];
+  /** The card of a subagent the clients were last shown for this session (CHIP-217): to tell them of a change only. */
+  shownAsk?: string;
   /** API key of the session's connection, set at each run's start (`prepareRun`). */
   apiKey?: string;
   /** The model profile's run settings, set at each run's start (`prepareRun`); absent: defaults. */
@@ -837,6 +862,16 @@ interface LiveSession {
   outcomeOnDisk?: RunOutcome;
 }
 
+/** A subagent's tie to its parent (CHIP-217). */
+interface SubagentLink {
+  parentId: string;
+  name: string;
+  /** The parent was stopped or deleted, or the daemon is stopping: the run ends `interrupted`, with no report. */
+  interrupted?: boolean;
+  /** The run ended and was handled: nothing more happens to it. */
+  ended?: boolean;
+}
+
 interface PendingPermission {
   request: PermissionRequest;
   /** The call as checked, to check again when the mode or the rules change. */
@@ -976,8 +1011,10 @@ const ABORTED_TEXT = "Aborted: the session was stopped";
 /** The message `resume` adds: pi continues only from a user message or a tool result. */
 const RESUME_TEXT = "Continue the task from where you stopped.";
 
-export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, ParentQuestionHost, ParentNoteHost, ChapterHost, PlanHost, ChipProposalHost, WebToolsHost, DesignShowHost, BrowserToolsHost, ImageGenHost {
+export class SessionManager implements SubagentHost, TaskHost, QuestionHost, RoleSwitchHost, ParentQuestionHost, ParentNoteHost, ChapterHost, PlanHost, ChipProposalHost, WebToolsHost, DesignShowHost, BrowserToolsHost, ImageGenHost {
   private readonly sessions = new Map<string, LiveSession>();
+  /** Ids of background subagents (CHIP-217), kept after they end: nothing about them reaches the clients. */
+  private readonly hidden = new Set<string>();
   /** Chip proposals being started (`<session id>:<proposal id>`, CHAT-099): a second reply meanwhile is refused. */
   private readonly startingProposals = new Set<string>();
   /** Session ids waiting for a run slot, FIFO. */
@@ -995,6 +1032,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
   private modelWait: ModelWait | undefined;
   /** Told before a turn's model wait and after the turn ends (`setModelLook`, CONN-141). */
   private modelLook: ((ref: SessionModelRef) => void) | undefined;
+  /** Told when a subagent went (`setSubagentGone`, REL-220): a model only it kept may be free now. */
+  private subagentGone: ((ref: SessionModelRef) => void) | undefined;
   private readonly toolsFactory: ToolsFactory;
   private readonly modelFactory: (modelId: string, connectionId: string) => Model<any>;
   /** Tail of the store operations per session id; kept until the last one settles. */
@@ -1073,7 +1112,21 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
   }
 
   list(): SessionMeta[] {
-    return [...this.sessions.values()].map((s) => ({ ...s.meta }));
+    return [...this.sessions.values()].filter((s) => !s.subagent).map((s) => this.outward(s));
+  }
+
+  /**
+   * The models the sessions use now or next, the hidden subagents (CHIP-217) included: an app-loaded model one of them
+   * still runs on is never unloaded.
+   */
+  modelsInUse(): SessionModelRef[] {
+    const out: SessionModelRef[] = [];
+    for (const s of this.sessions.values()) {
+      if (s.deleted) continue;
+      out.push(s.meta.model);
+      if (s.meta.pendingModel !== undefined) out.push(s.meta.pendingModel);
+    }
+    return out;
   }
 
   /**
@@ -1088,7 +1141,68 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
 
   get(id: string): SessionMeta | undefined {
     const s = this.sessions.get(id);
-    return s ? { ...s.meta } : undefined;
+    return s && !s.subagent ? this.outward(s) : undefined;
+  }
+
+  /**
+   * What the clients see of session `s` (CHIP-217): its meta, and while one of its subagents waits for the user's
+   * permission and the session has no card of its own, that card, the session `waiting` for it. The session's own
+   * status stays as it is inside the daemon (its runs, its saves).
+   */
+  private outward(s: LiveSession): SessionMeta {
+    const meta = { ...s.meta };
+    const ask = this.shownSubagentAsk(s);
+    if (ask) {
+      meta.status = "waiting";
+      meta.permissionRequest = ask;
+      delete meta.queueReason;
+    }
+    return meta;
+  }
+
+  /** The card of a subagent session `s` shows now (CHIP-217): the oldest one, unless `s` has a card of its own. */
+  private shownSubagentAsk(s: LiveSession): PermissionRequest | undefined {
+    if (s.permission || s.deleted) return undefined;
+    for (const sub of s.subagentAsks) {
+      const request = sub.permission?.request;
+      if (request && sub.subagent) return { ...request, subagent: { id: sub.meta.id, name: sub.subagent.name } };
+    }
+    return undefined;
+  }
+
+  /** A permission card of `s` came up (CHIP-217): a subagent's joins its parent's queue; a session's own hides theirs. */
+  private subagentAskStarted(s: LiveSession): void {
+    const parent = s.subagent ? this.sessions.get(s.subagent.parentId) : s;
+    if (!parent) return;
+    if (s.subagent && !parent.subagentAsks.includes(s)) parent.subagentAsks.push(s);
+    this.syncSubagentAsk(parent);
+  }
+
+  /** A permission card of `s` went with `outcome` (CHIP-217): out of its parent's queue; the next card shows. */
+  private subagentAskEnded(s: LiveSession, outcome: PermissionOutcome, requestId: string): void {
+    const parent = s.subagent ? this.sessions.get(s.subagent.parentId) : s;
+    if (!parent) return;
+    if (s.subagent) {
+      const at = parent.subagentAsks.indexOf(s);
+      if (at >= 0) parent.subagentAsks.splice(at, 1);
+    }
+    const shown = parent.shownAsk;
+    this.syncSubagentAsk(parent, s.subagent ? outcome : "aborted");
+    // A subagent's card answered while the parent's own card hid it: the reply still learns its outcome.
+    if (s.subagent && shown !== requestId && !parent.deleted) this.emit({ t: "permissionResolved", id: parent.meta.id, requestId, outcome });
+  }
+
+  /** Tells the clients when the subagent card session `s` shows changed (CHIP-217). */
+  private syncSubagentAsk(s: LiveSession, outcome: PermissionOutcome = "aborted"): void {
+    if (s.deleted) return;
+    const ask = this.shownSubagentAsk(s);
+    if (ask?.id === s.shownAsk) return;
+    const was = s.shownAsk;
+    s.shownAsk = ask?.id;
+    // The card that went: answered (`outcome`), stopped, or hidden by the session's own card (shown again after it).
+    if (was !== undefined && !s.permission) this.emit({ t: "permissionResolved", id: s.meta.id, requestId: was, outcome });
+    this.emit({ t: "session", session: { ...s.meta } });
+    if (ask) this.emit({ t: "permissionRequest", id: s.meta.id, request: ask });
   }
 
   /** Transcript of a session in the client format; images within `MAX_SNAPSHOT_IMAGES_BASE64`, newest first. */
@@ -1451,7 +1565,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
 
   /** Saves a generated image in session `sessionId`'s images folder (`image_generate`, IMG-202) under a free name. */
   saveGeneratedImage(sessionId: string, image: { name: string; mimeType: string; data: string }): { name: string; path: string } {
-    const s = this.require(sessionId);
+    // A subagent's images go in its parent's folder (CHIP-217): they stay, and go, with the parent.
+    const s = this.outwardOwner(this.live(sessionId));
     const taken = this.takenImages(s);
     const place = this.imagesPlaceOf(s.meta);
     let saved: SavedImage[];
@@ -1566,6 +1681,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
   /** Stops the current run, or takes the session out of the queue. A chip's parent is told either way. */
   abort(id: string): void {
     const s = this.require(id);
+    // Its subagents stop with it (CHIP-217), and their cards go.
+    this.stopSubagents(id, stopInfo("user"));
     // A compaction outside a run (`compact` on an idle session) stops too; its status does not change.
     s.compactAbort?.abort();
     const wasQueued = this.queue.includes(id);
@@ -1682,7 +1799,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
   /** The root session with a folder that a chip the user starts goes under (POLISH-080); throws the codes of `startChip`. */
   private chipParent(parentId: string): LiveSession {
     const parent = this.sessions.get(typeof parentId === "string" ? parentId : "");
-    if (!parent || parent.deleting || parent.deleted) throw new DaemonError("unknown_session", { id: String(parentId) });
+    // A subagent (CHIP-217) is unknown to the clients: never a chip's parent.
+    if (!parent || parent.subagent || parent.deleting || parent.deleted) throw new DaemonError("unknown_session", { id: String(parentId) });
     const id = parent.meta.id;
     if (parent.meta.parentId !== null) throw new DaemonError("nested_chip", { id });
     if (folderless(parent.meta)) throw new DaemonError("scratch_chip", { id });
@@ -1711,11 +1829,270 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     }
   }
 
+  // ---- background subagents (CHIP-217), called by the parent's agent ----
+
+  /**
+   * `start_subagent`: a background subagent of root session `parentId`, a hidden session in the parent's folder (no
+   * worktree, no branch, never listed or saved) on the parent's model and permission mode, its brief queued for a run
+   * slot like any session. Returns at once. Errors are plain text for the model.
+   */
+  startSubagent(parentId: string, input: { brief: string; role?: string; groups?: readonly string[] }): SubagentInfo {
+    this.assertOpen();
+    const parent = this.require(parentId);
+    if (parent.subagent || parent.meta.parentId !== null) throw new Error("A subagent or a task cannot start subagents (one level of nesting).");
+    if (parent.deleting || parent.deleted) throw new Error(`Unknown session ${parentId}.`);
+    if (folderless(parent.meta)) throw new Error("A session without a project folder cannot start subagents.");
+    const brief = typeof input.brief === "string" ? input.brief : "";
+    if (!brief.trim()) throw new Error("The brief is empty: describe the job.");
+    if (parent.meta.isolation === "worktree" && !existsSync(parent.meta.cwd)) throw new Error(`The worktree ${parent.meta.cwd} is gone.`);
+    const active = this.activeSubagents(parentId);
+    const max = this.maxActiveSubagents();
+    if (active >= max) {
+      throw new Error(`Too many active subagents: ${active} of ${max} are queued or running. Wait until one reports (you will get a message), then start the next one.`);
+    }
+    // The tool groups the parent names (TOOL-173): known ones only.
+    const groups = input.groups ?? [];
+    if (!Array.isArray(groups)) throw new Error("`groups` must be a list of tool group names.");
+    const unknown = groups.filter((g) => !isToolGroupName(g));
+    if (unknown.length > 0) throw new Error(`Unknown tool group ${unknown.map((g) => `"${String(g)}"`).join(", ")}. Groups: ${TOOL_GROUP_NAMES.join(", ")}.`);
+    // The roles of a chip (ROLE-186), checked against the parent's model.
+    const role = typeof input.role === "string" && input.role.trim() ? input.role.trim() : "coder";
+    if (!isRoleId(role) || !SUBAGENT_ROLES.includes(role)) throw new Error(`Unknown role "${role}". Roles of a subagent: ${SUBAGENT_ROLES.join(", ")}.`);
+    const window = roleWindow(this.modelFactory(parent.meta.model.modelId, parent.meta.model.connectionId).contextWindow);
+    const refusal = roleRefusal(role, "chip", window);
+    if (refusal) throw new Error(`${roleRefusalText(role, refusal)} Roles of a subagent: ${SUBAGENT_ROLES.join(", ")}.`);
+    const name = pickSubagentName(parent.subagentNames);
+    parent.subagentNames.add(name);
+    const id = randomUUID();
+    const now = Date.now();
+    const meta: SessionMeta = {
+      id,
+      parentId: null,
+      title: name,
+      repoRoot: parent.meta.repoRoot,
+      cwd: parent.meta.cwd,
+      branch: parent.meta.branch,
+      isolation: parent.meta.isolation,
+      ...(parent.meta.worktree !== undefined ? { worktree: parent.meta.worktree } : {}),
+      model: { ...parent.meta.model },
+      // The parent's mode, now and whenever it changes (`setPermissionMode`).
+      permissionMode: parent.meta.permissionMode,
+      role,
+      status: "queued",
+      recap: "",
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.hidden.add(id);
+    const sub = this.attach(meta, [], [], undefined, [], [], [], { parentId, name });
+    // The project's rules key is the parent's (the same folder).
+    if (parent.project !== undefined) sub.project = parent.project;
+    // Tool groups from the start (TOOL-173), as `create` does: the settings', the parent's, the role's.
+    if (this.opts.toolGroups) {
+      const big = sub.agent.state.model.contextWindow > SMALL_WINDOW;
+      const start = big ? cleanGroups(this.opts.toolGroups.startGroups?.() ?? []) : [];
+      this.turnOnGroups(sub, [...start, ...cleanGroups(groups), ...(big ? roleDef(role).groups : [])], false);
+    }
+    const info: SubagentInfo = { id, name, status: "queued", startedAt: now };
+    this.setSubagents(parent, [...(parent.meta.subagents ?? []), info]);
+    // The brief comes from the parent (its web data with it, WEB-137), as a chip's does.
+    const source = parentSource(parent.meta);
+    this.enqueuePrompt(sub, brief, { kind: "parent", parentId }, false, source, forwardTaint(parent.meta.webTaint, source));
+    return { ...(this.subagentEntry(parentId, id) ?? info) };
+  }
+
+  /** `list_subagents`: the subagents of session `parentId`, oldest first. */
+  listSubagents(parentId: string): SubagentInfo[] {
+    const parent = this.require(parentId);
+    return (parent.meta.subagents ?? []).map((x) => ({ ...x }));
+  }
+
+  private maxActiveSubagents(): number {
+    return Math.max(1, this.opts.maxActiveSubagents ?? MAX_ACTIVE_SUBAGENTS);
+  }
+
+  private maxRunningSubagents(): number {
+    return Math.max(1, this.opts.maxRunningSubagents ?? MAX_RUNNING_SUBAGENTS);
+  }
+
+  /** The live subagents of session `parentId` (queued or running). */
+  private subagentsOf(parentId: string): LiveSession[] {
+    return [...this.sessions.values()].filter((x) => x.subagent?.parentId === parentId && !x.subagent.ended && !x.deleted);
+  }
+
+  private activeSubagents(parentId: string): number {
+    return this.subagentsOf(parentId).length;
+  }
+
+  /** Subagents of session `parentId` that hold a run (a permission wait included). */
+  private runningSubagents(parentId: string): number {
+    return this.subagentsOf(parentId).filter((x) => this.running.has(x.meta.id)).length;
+  }
+
+  private subagentEntry(parentId: string, id: string): SubagentInfo | undefined {
+    return this.sessions.get(parentId)?.meta.subagents?.find((x) => x.id === id);
+  }
+
+  /**
+   * Puts the subagent list of `parent` (CHIP-217): the active ones always, of the finished ones the latest, within
+   * `MAX_LISTED_SUBAGENTS`. Clients get a `session` event (not activity: `updatedAt` stays); saved unless a run will.
+   */
+  private setSubagents(parent: LiveSession, list: SubagentInfo[], save = true): void {
+    let out = list;
+    while (out.length > MAX_LISTED_SUBAGENTS) {
+      const i = out.findIndex((x) => x.status !== "queued" && x.status !== "running");
+      if (i < 0) break;
+      // An ended subagent leaves the list: nothing of it can reach the clients any more.
+      if (!this.sessions.has(out[i]!.id)) this.hidden.delete(out[i]!.id);
+      out = [...out.slice(0, i), ...out.slice(i + 1)];
+    }
+    parent.meta.subagents = out;
+    if (parent.deleted) return;
+    this.emit({ t: "session", session: { ...parent.meta } });
+    // A run saves the session at its end; a save now would write its transcript halfway.
+    if (save && !this.running.has(parent.meta.id)) void this.persist(parent);
+  }
+
+  /** The status of subagent `s` in its parent's list. `save: false`: the caller saves the parent. */
+  private setSubagentStatus(s: LiveSession, status: SubagentStatus, save = true): void {
+    const link = s.subagent;
+    const parent = link ? this.sessions.get(link.parentId) : undefined;
+    if (!link || !parent) return;
+    const list = parent.meta.subagents ?? [];
+    const at = list.findIndex((x) => x.id === s.meta.id);
+    if (at < 0 || list[at]!.status === status) return;
+    const done = status !== "queued" && status !== "running";
+    const entry: SubagentInfo = { ...list[at]!, status, ...(done ? { endedAt: Date.now() } : {}) };
+    this.setSubagents(parent, list.map((x, i) => (i === at ? entry : x)), save);
+  }
+
+  /**
+   * Stops the subagents of session `parentId` (CHIP-217): its stop, its delete. A queued one ends at once, a running
+   * one when its run settles; neither reports, both end `interrupted`, and their permission cards go.
+   */
+  private stopSubagents(parentId: string, stop: StopInfo): void {
+    for (const sub of this.subagentsOf(parentId)) {
+      sub.subagent!.interrupted = true;
+      if (this.running.has(sub.meta.id)) this.stopRun(sub, stop);
+      else {
+        this.removeFromQueue(sub.meta.id);
+        sub.pending = [];
+        this.subagentEnded(sub, undefined);
+      }
+    }
+  }
+
+  /**
+   * Subagent `s` ended (CHIP-217): its run settled, or it was stopped before it ran. Its status goes to its parent's
+   * list; a run that finished (`done`) or failed (`error`) reports to the parent with its last reply as a message, the
+   * way a chip's report does; then it goes away.
+   */
+  private subagentEnded(s: LiveSession, outcome: RunOutcome | undefined): void {
+    const link = s.subagent;
+    if (!link || link.ended) return;
+    link.ended = true;
+    const reported = outcome !== undefined && !link.interrupted && (outcome.status === "done" || outcome.status === "error");
+    const status: SubagentStatus = reported ? (outcome.status as "done" | "error") : "interrupted";
+    const report = reported ? subagentReportOf(s) : "";
+    const web = s.meta.webTaint ? [...s.meta.webTaint] : undefined;
+    const usage = s.meta.usage;
+    this.disposeSubagent(s);
+    try {
+      this.subagentGone?.({ ...s.meta.model });
+    } catch (err) {
+      console.warn("[sessions] subagentGone failed:", err);
+    }
+    const parent = this.sessions.get(link.parentId);
+    if (!parent || parent.deleted) return;
+    // Its tokens count in the parent's total (saved there), never in the parent's context. A report is saved with its
+    // status in one write of the parent (REL-220): a crash between two writes would leave a finished subagent without it.
+    if (usage) this.addSubagentUsage(parent, usage, !reported);
+    this.setSubagentStatus(s, status, !reported);
+    if (!reported) return;
+    const origin: TaskReportOrigin = { kind: "taskReport", taskId: s.meta.id, title: link.name, status: status as "done" | "error", branch: null, recap: report, subagent: true };
+    if (status === "error" && outcome.error) origin.error = outcome.error;
+    this.deliverSubagentReport(parent, origin, web);
+  }
+
+  /** Adds the tokens of an ended subagent to `parent`'s count: kept with its other uncounted requests' tokens. */
+  private addSubagentUsage(parent: LiveSession, u: TokenUsage, save = true): void {
+    if (u.input + u.output + u.cacheRead + u.cacheWrite + u.totalTokens <= 0) return;
+    parent.discardedUsage = addUsage(parent.discardedUsage ?? zeroUsage(), u);
+    parent.meta.usage = addUsage(parent.meta.usage ?? zeroUsage(), u);
+    // The status change right after sends it; a run saves the session at its end.
+    if (save && !this.running.has(parent.meta.id)) void this.persist(parent);
+  }
+
+  /**
+   * Hands a subagent's report to its parent: a follow-up of a running parent, a new turn of an idle one. The parent is
+   * saved with it (its subagent list included) before a turn of it starts (REL-220): the report has no other copy.
+   */
+  private deliverSubagentReport(parent: LiveSession, origin: TaskReportOrigin, sources: WebTaintSource[] | undefined): void {
+    if (parent.deleting || parent.deleted) return;
+    const source: MessageSource = { kind: "chip", sessionId: origin.taskId, title: origin.title, subagent: true };
+    const web = forwardTaint(sources, source);
+    if (parent.meta.isolation === "worktree" && !existsSync(parent.meta.cwd)) {
+      console.warn(`[sessions] subagent ${origin.title} ended, but its parent's worktree ${parent.meta.cwd} is gone`);
+      if (!this.running.has(parent.meta.id)) void this.persist(parent);
+      return;
+    }
+    if (this.closed) {
+      // The daemon is stopping: no new turn, but the report is saved with the parent for after the restart.
+      const msg: MarkedUserMessage = { role: "user", content: withSourceMarker(source, subagentReportText(origin)), timestamp: Date.now(), origin, source };
+      if (web) {
+        msg.web = web;
+        this.addTaint(parent, web);
+      }
+      parent.pending.push(msg);
+      void this.persist(parent);
+      return;
+    }
+    // An idle parent waits in the queue until the save with the report is on disk: `enqueuePrompt` saves a queued
+    // prompt, but one that starts a run at once is saved only when it enters the transcript. A running parent saves
+    // the follow-up at once.
+    const release = this.holdQueued(parent.meta.id);
+    this.enqueuePrompt(parent, subagentReportText(origin), origin, false, source, web);
+    void (this.storeOps.get(parent.meta.id) ?? Promise.resolve()).finally(release);
+  }
+
+  /** Drops subagent `s` (CHIP-217): out of the queue, the sessions and its parent's card queue. Its id stays hidden while its parent lists it. */
+  private disposeSubagent(s: LiveSession): void {
+    const id = s.meta.id;
+    this.removeFromQueue(id);
+    s.deleted = true;
+    s.toolProgress.reset();
+    s.unsubscribe();
+    this.sessions.delete(id);
+    const parent = s.subagent ? this.sessions.get(s.subagent.parentId) : undefined;
+    if (!parent || parent.deleted) this.hidden.delete(id);
+    if (parent) {
+      const at = parent.subagentAsks.indexOf(s);
+      if (at >= 0) {
+        parent.subagentAsks.splice(at, 1);
+        this.syncSubagentAsk(parent);
+      }
+    }
+  }
+
+  /** The session the clients see for `s` (CHIP-217): a subagent's parent (gone: the subagent, deleted), else `s`. */
+  private outwardOwner(s: LiveSession): LiveSession {
+    if (!s.subagent) return s;
+    const parent = this.sessions.get(s.subagent.parentId);
+    return parent && !parent.deleted ? parent : s;
+  }
+
+  /** The session whose branch a change of files of `s` makes (CHIP-112): a subagent's parent, else `s` itself. */
+  private branchOwner(s: LiveSession): LiveSession | undefined {
+    if (!s.subagent) return s;
+    const parent = this.sessions.get(s.subagent.parentId);
+    return parent && !parent.deleted ? parent : undefined;
+  }
+
   // ---- chip proposals (CHAT-099, DESIGN-SPEC 5.5 element 04) ----
 
   /** `propose_chip` of session `sessionId`: a pending proposal, saved with the session and broadcast. */
   proposeChip(sessionId: string, toolCallId: string, title: string, brief: string): ChipProposal {
-    const s = this.require(sessionId);
+    const s = this.live(sessionId);
     const proposal: ChipProposal = { id: randomUUID(), toolCallId, title, brief, status: "pending", at: Date.now() };
     // The brief was written with the session's web data in its context (WEB-137): the chip gets it at the start.
     if (s.meta.webTaint) proposal.web = s.meta.webTaint.map((x) => ({ ...x }));
@@ -2013,6 +2390,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     // Set before anything else: no new chips, and chips stopped below do not report to this session.
     s.deleting = true;
     this.removeFromQueue(id);
+    // Its subagents stop (CHIP-217): they work in its folder, which may go below.
+    this.stopSubagents(id, stopInfo("delete"));
     // Its chips' notes (TALK-122) that waited with its prompts wait again: a delete that fails keeps them.
     s.taskNotes = [...s.pending.flatMap(noteOf), ...s.taskNotes];
     s.pending = [];
@@ -2042,6 +2421,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       // The stopped run settles first: a tool still writing would put files back into a removed
       // worktree, and a chip's last reply must reach its recap for the report below.
       if (s.runPromise) await s.runPromise;
+      // So do its subagents' runs (CHIP-217).
+      for (const sub of [...this.sessions.values()]) if (sub.subagent?.parentId === id && sub.runPromise) await sub.runPromise;
       s.compactAbort?.abort();
       if (s.idleCompaction) await s.idleCompaction;
       // Its dev servers (BRW-155) stop before its folder goes: they hold files in it. A delete that fails below
@@ -2141,6 +2522,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     s.deleted = true;
     s.toolProgress.reset();
     s.chapterCheck?.abort();
+    // The ids of its ended subagents (CHIP-217); a live one's goes when it ends (`disposeSubagent`).
+    for (const x of s.meta.subagents ?? []) if (!this.sessions.has(x.id)) this.hidden.delete(x.id);
     // No dev server for it from now on (one started meanwhile stops too).
     void this.devServers.stopSession(id);
     // Its pictures go with it (POLISH-176), also those of prompts it dropped before they ran: its own images folder,
@@ -2191,7 +2574,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
         console.warn(`[sessions] skipping saved session ${record.id}: not a session record`);
         continue;
       }
-      const { messages, compactions, discardedUsage, truncations, modelChanges, roleChanges, taskNotes, parentOwes, recapWeb, userChoseRole, ...saved } = record;
+      const { messages, compactions, discardedUsage, truncations, modelChanges, roleChanges, taskNotes, parentOwes, recapWeb, userChoseRole, subagentNames, ...saved } = record;
       const meta: SessionMeta = { ...saved };
       // A role change that waited for the turn the daemon died with (ROLE-186): applied below, if the session can have it.
       const pendingRole = isRoleId(meta.pendingRole) ? meta.pendingRole : null;
@@ -2220,6 +2603,10 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       const proposals = restoredProposals(meta.chipProposals);
       if (proposals.length > 0) meta.chipProposals = proposals;
       else delete meta.chipProposals;
+      // Subagents (CHIP-217) die with the daemon: a queued or running one comes back `interrupted`.
+      const subagents = restoredSubagents(meta.subagents);
+      if (subagents.length > 0) meta.subagents = subagents;
+      else delete meta.subagents;
       if (!isPermissionMode(meta.permissionMode)) meta.permissionMode = "bypass";
       // A chip's latest note (TALK-122): only a well-formed one.
       if (meta.parentNote !== undefined && !isParentNote(meta.parentNote)) delete meta.parentNote;
@@ -2311,6 +2698,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
         );
         // Its chips' notes it has not read yet (TALK-122) wait for its next turn again.
         s.taskNotes = restoreTaskNotes(taskNotes);
+        // The names its subagents had (CHIP-217): a new one never repeats one.
+        for (const n of [...(Array.isArray(subagentNames) ? subagentNames : []), ...subagents.map((x) => x.name)]) if (typeof n === "string" && n) s.subagentNames.add(n);
         // The user's own role choice still waits for their next message (ROLE-204).
         if (userChoseRole === true) s.userChoseRole = true;
         // The web data of its context (WEB-137): as saved, and what its transcript holds (a read whose save the daemon
@@ -2344,7 +2733,9 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
         restored.push({ ...s.meta });
         // A run the daemon died with: saved as stopped now, so the stop keeps its first time.
         // (Not a missing worktree: that may come back with its disk.)
-        if ((meta.status === "stopped" && saved.status !== "stopped") || applied || saved.pendingModel !== undefined || saved.pendingRole !== undefined) void this.persist(s);
+        // A subagent the daemon died with is saved `interrupted` at once: its end time stays the one found now (CHIP-217).
+        const subagentsEnded = Array.isArray(saved.subagents) && (saved.subagents as Partial<SubagentInfo>[]).some((x) => x?.status === "queued" || x?.status === "running");
+        if ((meta.status === "stopped" && saved.status !== "stopped") || applied || subagentsEnded || saved.pendingModel !== undefined || saved.pendingRole !== undefined) void this.persist(s);
       } catch (err) {
         // One bad record must not keep the daemon from starting.
         console.warn(`[sessions] skipping saved session ${record.id}: ${err instanceof Error ? err.message : String(err)}`);
@@ -2493,6 +2884,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       const sid = s.meta.id;
       if (this.running.has(sid) || this.queue.includes(sid) || s.gitBusy) throw new DaemonError("session_busy", { id: sid });
     }
+    // The parent's subagents work in its folder (CHIP-217): a merge waits until none is queued or running.
+    if (this.activeSubagents(parent.meta.id) > 0) throw new DaemonError("session_busy", { id: parent.meta.id });
     // At once, before any await: a prompt that comes right after the merge waits for it.
     child.gitBusy = parent.gitBusy = true;
     try {
@@ -2712,7 +3105,10 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
    * `config_write_failed` (the rules hold in memory until restart).
    */
   async permissionReply(id: string, requestId: string, decision: PermissionDecision): Promise<void> {
-    const s = this.require(id);
+    const shown = this.sessions.get(id);
+    // The card of a subagent shown in its parent (CHIP-217): the answer is the subagent's.
+    const sub = shown?.subagentAsks.find((x) => x.permission?.request.id === requestId);
+    const s = sub && !shown?.permission ? sub : this.require(id);
     const pending = s.permission;
     if (!pending || pending.request.id !== requestId) {
       throw new DaemonError("permission_request_gone", { id, requestId: String(requestId) });
@@ -2761,7 +3157,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
    * Clients learn it from the `session` event; it is saved right away (the transcript with its call is saved too).
    */
   addChapter(sessionId: string, toolCallId: string, title: string): Chapter {
-    const s = this.require(sessionId);
+    const s = this.live(sessionId);
     // The reply with this call is in the messages already (pi adds a reply before it runs its calls).
     const nth = Math.max(0, chapterReplies(s.agent.state.messages, toolCallId) - 1);
     if (s.turnChapters) s.turnChapters.set = true;
@@ -2851,7 +3247,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
    * brings the plan back without its card.
    */
   setPlan(sessionId: string, toolCallId: string, steps: PlanStep[]): void {
-    const s = this.require(sessionId);
+    const s = this.live(sessionId);
     if (s.deleted) return;
     const plan = { steps: steps.map((x) => ({ ...x })), toolCallId, at: Date.now() };
     s.meta.plan = plan;
@@ -2866,6 +3262,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
 
   /** Session `id`'s drawings root and whether it is a folder the app made (CNV-169); null once deleted. */
   designRootRef(id: string): { root: string; strict: boolean } | null {
+    // The clients' canvas commands: a subagent (CHIP-217) has no canvas tools, and its id is unknown to them.
     const s = this.require(id);
     if (s.deleted) return null;
     return { root: this.designRootOf(s.meta), strict: strictDesignRoot(s.meta) };
@@ -2873,7 +3270,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
 
   /** `design_show` (DES-144): a drawing of the session's root, shown in every client's preview. */
   async showDesign(sessionId: string, path: string): Promise<{ ok: true; path: string; root: string } | { ok: false; code: DesignPathError }> {
-    const s = this.require(sessionId);
+    // A subagent's drawing shows in its parent's preview (CHIP-217): the clients know only the parent.
+    const s = this.outwardOwner(this.live(sessionId));
     if (s.deleted) return { ok: false, code: "session_unknown" };
     const root = this.designRootOf(s.meta);
     const r = await resolveDesignPath(root, path, { strictRoot: strictDesignRoot(s.meta) });
@@ -2884,7 +3282,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
 
   /** `canvas_show` (CNV-171): canvas `path` (relative to the session's root, read by the tool) shown in every client. */
   showCanvas(sessionId: string, path: string): void {
-    const s = this.require(sessionId);
+    const s = this.outwardOwner(this.live(sessionId));
     if (s.deleted) return;
     this.emit({ t: "canvasShow", id: s.meta.id, path });
   }
@@ -2906,7 +3304,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
    * daemon: a restart brings the session back `stopped`, the question gone.
    */
   askUser(sessionId: string, toolCallId: string, input: QuestionInput, signal?: AbortSignal): Promise<QuestionAnswer> {
-    const s = this.require(sessionId);
+    const s = this.live(sessionId);
     if (signal?.aborted || s.abortRequested || s.deleted || this.closed) return Promise.reject(new Error(ABORTED_TEXT));
     return this.ask(s, this.questionRequestOf(toolCallId, input), signal).then((r) => r.answer);
   }
@@ -2918,7 +3316,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
    * once (`SessionMeta.parentNote`). Throws when the parent is gone and after `MAX_PARENT_NOTES` notes of the turn.
    */
   noteToParent(sessionId: string, text: string): void {
-    const s = this.require(sessionId);
+    const s = this.live(sessionId);
     if (s.abortRequested || s.deleted || s.deleting || this.closed) throw new Error(ABORTED_TEXT);
     const note = checkNote(text);
     const parentId = s.meta.parentId;
@@ -2967,7 +3365,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
    * like `askUser`, when the parent is gone or cannot run, and after `MAX_PARENT_QUESTIONS` questions of the turn.
    */
   askParent(sessionId: string, toolCallId: string, input: QuestionInput, signal?: AbortSignal): Promise<{ answer: QuestionAnswer; by: QuestionAnsweredBy }> {
-    const s = this.require(sessionId);
+    const s = this.live(sessionId);
     if (signal?.aborted || s.abortRequested || s.deleted || this.closed) return Promise.reject(new Error(ABORTED_TEXT));
     const parentId = s.meta.parentId;
     const parent = parentId ? this.sessions.get(parentId) : undefined;
@@ -3141,7 +3539,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     if (!isPermissionMode(mode)) throw new DaemonError("invalid_permission_mode", { mode: String(mode) });
     // A chip works under its parent's mode (DESIGN-SPEC 8.4 «как у родителя»): changed through the parent.
     if (s.meta.parentId !== null) throw new DaemonError("mode_follows_parent", { id, parentId: s.meta.parentId });
-    const targets = [s, ...(s.meta.parentId === null ? [...this.sessions.values()].filter((c) => c.meta.parentId === id && !c.deleting) : [])];
+    // Its subagents (CHIP-217) too: they work under its mode.
+    const targets = [s, ...(s.meta.parentId === null ? [...this.sessions.values()].filter((c) => (c.meta.parentId === id || c.subagent?.parentId === id) && !c.deleting) : [])];
     for (const t of targets) {
       if (t.meta.permissionMode === mode) continue;
       t.meta.permissionMode = mode;
@@ -3305,6 +3704,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
    */
   private fitRoleToModel(s: LiveSession, opts: { save?: boolean } = {}): boolean {
     if (s.deleted) return false;
+    // A subagent keeps the role its parent started it with (CHIP-217): the start's permission check counted on it.
+    if (s.subagent) return false;
     let changed = false;
     // A pending role goes with the next turn's model (ROLE-199, codex): a model chosen during the turn is checked, not
     // the one the session leaves.
@@ -3331,6 +3732,11 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
    * the turn it waits with goes to the model the change picks. Returns the release (which starts the queue).
    */
   holdForModelChange(id: string): () => void {
+    return this.holdQueued(id);
+  }
+
+  /** Keeps queued session `id` from starting until the returned release (which starts the queue) is called. */
+  private holdQueued(id: string): () => void {
     this.held.set(id, (this.held.get(id) ?? 0) + 1);
     let released = false;
     return () => {
@@ -3538,6 +3944,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
           // Back to `running` also when stopped: the run settles and reports `stopped` by itself.
           if (s.meta.status === "waiting") this.setStatus(s, "running");
           this.emit({ t: "permissionResolved", id: s.meta.id, requestId: pending.request.id, outcome });
+          // A subagent's card leaves its parent (CHIP-217); the parent's own card gone, a subagent's may show again.
+          this.subagentAskEnded(s, outcome, pending.request.id);
           if (outcome === "deny" || outcome === "aborted") s.browserPins.delete(ctx.toolCall.id);
           const result: BeforeToolCallResult | undefined =
             outcome === "deny"
@@ -3592,6 +4000,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       signal?.addEventListener("abort", onAbort, { once: true });
       this.setStatus(s, "waiting");
       this.emit({ t: "permissionRequest", id: s.meta.id, request });
+      // A subagent asks the user in its parent (CHIP-217); a session's own card hides its subagents' meanwhile.
+      this.subagentAskStarted(s);
       // While the user thinks, the session does not use the model server: its run slot goes to others.
       s.parked = true;
       this.pump();
@@ -3642,6 +4052,9 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     this.emit({ t: "session", session: { ...s.meta } });
     this.emit({ t: "permissionRequest", id: s.meta.id, request: next });
     void this.persist(s);
+    // A subagent's card shown in its parent is the new one now (CHIP-217).
+    const parent = s.subagent ? this.sessions.get(s.subagent.parentId) : undefined;
+    if (parent) this.syncSubagentAsk(parent);
     return true;
   }
 
@@ -3883,6 +4296,14 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     this.modelLook = look ?? undefined;
   }
 
+  /**
+   * Told with its model when a subagent (CHIP-217) left the sessions (REL-220): `modelsInUse` no longer has it, so a
+   * model the app loaded that only it kept (its parent switched models meanwhile) may be unloaded now.
+   */
+  setSubagentGone(gone: ((ref: SessionModelRef) => void) | null): void {
+    this.subagentGone = gone ?? undefined;
+  }
+
   /** Tells `modelLook` about `ref`; a failure of it never reaches the turn. */
   private lookAtModel(ref: SessionModelRef): void {
     try {
@@ -3910,9 +4331,14 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     const devServersStopped = Promise.all([this.devServers.shutdown(), this.imageServers.shutdown()]);
     const stop = stopInfo("restart");
     // Sessions waiting for a slot stop now: saved with the shutdown's time and their unread prompts.
-    for (const id of this.queue) {
+    for (const id of [...this.queue]) {
       const s = this.sessions.get(id);
       if (!s || s.deleted || s.deleting || this.running.has(id)) continue;
+      // A subagent waiting for a slot ends `interrupted` (CHIP-217); its parent is saved with that.
+      if (s.subagent) {
+        this.subagentEnded(s, undefined);
+        continue;
+      }
       s.meta.status = "stopped";
       s.meta.stop = stop;
       delete s.meta.queueReason;
@@ -3921,8 +4347,12 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     }
     this.queue.length = 0;
     for (const s of this.sessions.values()) {
-      s.pending = [];
-      if (this.running.has(s.meta.id)) this.stopRun(s, stop);
+      // A session stopped from the queue above keeps its prompts in memory too (REL-220): a save of it after this one
+      // (a subagent of it that ends later) must not write it without them.
+      if (this.running.has(s.meta.id)) {
+        s.pending = [];
+        this.stopRun(s, stop);
+      }
       s.chapterCheck?.abort();
       s.compactAbort?.abort();
     }
@@ -4699,10 +5129,14 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     truncations: TruncationRecord[] = [],
     modelChanges: ModelChangeRecord[] = [],
     roleChanges: RoleChangeRecord[] = [],
+    sub?: SubagentLink,
   ): LiveSession {
     const apiKey = this.opts.apiKey ?? "local";
     const prompt = this.opts.systemPrompt;
     const isChip = meta.parentId !== null;
+    // A subagent (CHIP-217) has neither chip nor subagent tools, asks nobody, and has none of the tools that show in the
+    // window of its own session (it has none): chapters, the plan, proposals, the dev server, the browser, the canvas.
+    const isSub = sub !== undefined;
     // The session's token count is its replies' (restored ones included): never taken from a saved record.
     // Its compactions' summaries count too (M6).
     meta.usage = compactions.reduce((sum, r) => (r.usage ? addUsage(sum, usageOfCounts(r.usage)) : sum), sumUsage(messages));
@@ -4712,19 +5146,22 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     let live: LiveSession | undefined;
     const tools = meta.chat ? [] : this.toolsFactory({ cwd: meta.cwd, canEdit: () => live?.editMode !== "write" });
     // One level of nesting: chips never get the chip tools. A session without a folder has no repository for them.
-    if (!isChip && !folderless(meta) && this.opts.taskTools !== false) tools.push(...createTaskTools(this, meta.id));
+    if (!isChip && !isSub && !folderless(meta) && this.opts.taskTools !== false) tools.push(...createTaskTools(this, meta.id));
+    // Background subagents (CHIP-217): where chips are; a subagent's own result comes back to this session.
+    if (!isChip && !isSub && !folderless(meta) && (this.opts.subagentTools ?? this.opts.taskTools) !== false) tools.push(...createSubagentTools(this, meta.id));
     // A root session asks the user (CHAT-097); a chip asks its parent (TALK-121), and the user can answer that too.
-    if (this.opts.questionTool !== false) tools.push(isChip ? createAskParentTool(this, meta.id) : createAskTool(this, meta.id));
+    if (this.opts.questionTool !== false && !isSub) tools.push(isChip ? createAskParentTool(this, meta.id) : createAskTool(this, meta.id));
     // A chip leaves its parent progress notes (TALK-122); they wait for the parent's next turn.
     if (isChip) tools.push(createNotifyParentTool(this, meta.id));
     // Chapters are for the user's «Среда» of a root session; a chip's panel is its «Чип» tab (PANEL-092).
-    if (!isChip && this.opts.chapterTool !== false) tools.push(createChapterTool(this, meta.id));
+    if (!isChip && !isSub && this.opts.chapterTool !== false) tools.push(createChapterTool(this, meta.id));
     // Chips keep a plan too: it shows in their own transcript (CHAT-098).
-    if (this.opts.planTool !== false) tools.push(createPlanTool(this, meta.id));
+    if (this.opts.planTool !== false && !isSub) tools.push(createPlanTool(this, meta.id));
     // A proposal becomes a chip: none in a chip (one level of nesting) or a session without a folder (CHAT-099).
-    if (!isChip && !folderless(meta) && this.opts.chipProposalTool !== false) tools.push(createProposeChipTool(this, meta.id));
-    // Every session ends its turns with a summary, chips too: it shows in their own transcript (CHAT-100).
-    if (this.opts.turnSummaryTool !== false) tools.push(createTurnSummaryTool());
+    if (!isChip && !isSub && !folderless(meta) && this.opts.chipProposalTool !== false) tools.push(createProposeChipTool(this, meta.id));
+    // Every session ends its turns with a summary, chips too: it shows in their own transcript (CHAT-100). A subagent's
+    // reply is its report.
+    if (this.opts.turnSummaryTool !== false && !isSub) tools.push(createTurnSummaryTool());
     // Memory (MEM-128): in every session, chips and chats included.
     // A session in a project may replace its own line of `projects.md` (MEM-129); chips share their parent's project.
     if (this.opts.memory) tools.push(...createMemoryTools(this.opts.memory, meta.chat || meta.scratch ? undefined : meta.repoRoot || undefined));
@@ -4747,11 +5184,11 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       tools.push(createDesignShowTool(this, meta.id));
     }
     // The canvas (CNV-171): in every session, its canvas files in the same root as its drawings.
-    if (this.opts.canvasTools === true) tools.push(...createCanvasTools(this, meta.id));
+    if (this.opts.canvasTools === true && !isSub) tools.push(...createCanvasTools(this, meta.id));
     // The project's dev server in the background (BRW-155): a chat has no folder to run it in.
-    if (!meta.chat && this.opts.devServerTool !== false) tools.push(createDevServerTool(this.devServers, meta.id, meta.cwd, { browser: this.opts.browserTools === true }));
+    if (!meta.chat && !isSub && this.opts.devServerTool !== false) tools.push(createDevServerTool(this.devServers, meta.id, meta.cwd, { browser: this.opts.browserTools === true }));
     // The window's built-in browser (BRW-157): in every session, chats and chips included.
-    if (this.opts.browserTools === true) tools.push(...createBrowserTools(this, meta.id));
+    if (this.opts.browserTools === true && !isSub) tools.push(...createBrowserTools(this, meta.id));
     // Pictures on the user's local image servers (IMG-202): in every session, chats and chips included.
     if (this.opts.imageTools === true) tools.push(...createImageGenTools(this, meta.id, this.opts.imageGen));
     // Past chats (MEM-129): only a chat searches them, never the current one.
@@ -4771,7 +5208,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       initialState: {
         systemPrompt:
           typeof prompt === "function"
-            ? prompt({ cwd: meta.cwd, isChip, editMode: "edit", ...placeOf(meta), ...roleOfPrompt(meta), ...(memory !== undefined ? { memory } : {}), ...(meta.chat && chatIndex ? { search: true } : {}), ...(webOn ? { web: true } : {}), ...(this.opts.browserTools === true ? { browser: true } : {}), ...(this.opts.canvasTools === true ? { canvas: true } : {}), ...(this.opts.imageTools === true ? { imageGen: true } : {}) })
+            ? prompt({ cwd: meta.cwd, isChip, ...(isSub ? { subagent: true } : {}), editMode: "edit", ...placeOf(meta), ...roleOfPrompt(meta), ...(memory !== undefined ? { memory } : {}), ...(meta.chat && chatIndex ? { search: true } : {}), ...(webOn ? { web: true } : {}), ...(this.opts.browserTools === true && !isSub ? { browser: true } : {}), ...(this.opts.canvasTools === true && !isSub ? { canvas: true } : {}), ...(this.opts.imageTools === true ? { imageGen: true } : {}) })
             : (prompt ?? ""),
         model,
         tools: webOn ? [...tools, ...webTools] : tools,
@@ -4863,6 +5300,9 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     const s: LiveSession = {
       meta,
       agent,
+      ...(sub ? { subagent: sub } : {}),
+      subagentNames: new Set(),
+      subagentAsks: [],
       tools,
       webTools,
       webOn,
@@ -4917,7 +5357,15 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     return s;
   }
 
+  /** A session the clients may name: a subagent (CHIP-217) is not one, its id is unknown to them. */
   private require(id: string): LiveSession {
+    const s = this.live(id);
+    if (s.subagent) throw new DaemonError("unknown_session", { id: String(id) });
+    return s;
+  }
+
+  /** Any live session, a subagent included: for the calls of a session's own tools. */
+  private live(id: string): LiveSession {
     const s = this.sessions.get(id);
     if (!s) throw new DaemonError("unknown_session", { id: String(id) });
     return s;
@@ -4941,9 +5389,11 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     const result = await this.checkPermission(s, ctx, signal, parentToolCallId);
     const tool = ctx.toolCall.name;
     // The point edits of a drawing (CNV-170) and the canvas changes (CNV-171) change a file too.
-    if (result?.block || (tool !== "write" && tool !== "edit" && !DESIGN_EDIT_TOOLS.has(tool) && !CANVAS_WRITE_TOOLS.has(tool)) || !needsBranch(s.meta)) return result;
+    // A subagent's edit makes its parent's branch (CHIP-217): they share the folder.
+    const owner = this.branchOwner(s);
+    if (result?.block || (tool !== "write" && tool !== "edit" && !DESIGN_EDIT_TOOLS.has(tool) && !CANVAS_WRITE_TOOLS.has(tool)) || !owner || !needsBranch(owner.meta)) return result;
     try {
-      await this.ensureBranch(s);
+      await this.ensureBranch(owner);
     } catch (err) {
       const detail = err instanceof DaemonError ? (err.detail ?? err.code) : err instanceof Error ? err.message : String(err);
       return { block: true, reason: `The session's git branch could not be created, so the file was not changed: ${detail}` };
@@ -4998,6 +5448,12 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
    * the next turn's end, a `write` or a commit tries again.
    */
   private async branchIfChanged(s: LiveSession): Promise<void> {
+    // A subagent's changes are its parent's (CHIP-217): they make the parent's branch.
+    if (s.subagent) {
+      const owner = this.branchOwner(s);
+      if (owner) await this.branchIfChanged(owner);
+      return;
+    }
     if (!needsBranch(s.meta) || s.deleting || s.deleted) return;
     const top = s.meta.worktree ?? s.meta.cwd;
     try {
@@ -5052,6 +5508,21 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
   }
 
   private emit(msg: ServerMessage): void {
+    // Nothing about a subagent (CHIP-217) reaches the clients: what they see of it is in its parent's `subagents`.
+    if (this.hidden.size > 0) {
+      const m = msg as { id?: unknown; session?: { id?: unknown } };
+      const id = typeof m.id === "string" ? m.id : m.session?.id;
+      if (typeof id === "string" && this.hidden.has(id)) return;
+    }
+    // A session's meta as the clients see it: with the card of a subagent that waits for the user (CHIP-217).
+    if (msg.t === "session") {
+      const s = this.sessions.get(msg.session.id);
+      const ask = s ? this.shownSubagentAsk(s) : undefined;
+      if (ask) {
+        const { queueReason: _gone, ...rest } = msg.session;
+        msg = { ...msg, session: { ...rest, status: "waiting", permissionRequest: ask } };
+      }
+    }
     for (const l of this.listeners) {
       try {
         l(msg);
@@ -5070,6 +5541,9 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     if (status === "stopped" && stop) s.meta.stop = stop;
     else delete s.meta.stop;
     this.touch(s);
+    // A subagent's run took its slot, or waits for one (CHIP-217): its parent's list says so. Its end comes from
+    // `subagentEnded`.
+    if (s.subagent && !s.subagent.ended && (status === "queued" || status === "running")) this.setSubagentStatus(s, status);
   }
 
   /** Stops the session's current run; `stop` says who asked (kept on the stopped reply and the session). */
@@ -5228,6 +5702,11 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
         i++;
         continue;
       }
+      // A session's own subagents run at most `maxRunningSubagents` at once (CHIP-217): the rest wait their turn.
+      if (s.subagent && (this.runningSubagents(s.subagent.parentId) >= this.maxRunningSubagents() || this.sessions.get(s.subagent.parentId)?.gitBusy)) {
+        i++;
+        continue;
+      }
       this.queue.splice(i, 1);
       const run = this.run(s);
       this.runs.add(run);
@@ -5344,7 +5823,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       // Again after the MCP servers started (they may take a while): the agent's tools work there from now on.
       if (prepared && s.meta.scratch) prepared = this.scratchReady(s, batch);
       // The work tree as the turn finds it (CHAT-101), unless the turn goes on after an outage with its own.
-      if (prepared && !s.turnTree && this.opts.turnChanges === true && !folderless(s.meta)) {
+      if (prepared && !s.turnTree && this.opts.turnChanges === true && !folderless(s.meta) && !s.subagent) {
         s.preparing = batch;
         s.turnTree = await this.snapshotTurn(s);
         s.preparing = undefined;
@@ -5502,6 +5981,11 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     }
     // After the chip's own status, so clients see it done before the parent hears of it.
     if (report) this.notifyParent(s, report);
+    // A subagent's run is all it does (CHIP-217): it reports to its parent and goes away.
+    if (s.subagent) {
+      this.subagentEnded(s, report);
+      return;
+    }
     // A chat turn done without a `chapter` call: the daemon asks whether a new chapter starts (POLISH-124). Not
     // when a newer prompt took the session over, or the turn's save failed.
     const newer = s.runSeq !== seq || this.running.has(id) || this.queue.includes(id);
@@ -5836,6 +6320,13 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       this.applyRunSettings(s, run);
       // The model as the server has it now may be too small for the role (ROLE-186): the turn starts in the base role.
       this.fitRoleToModel(s, { save: false });
+      // A subagent keeps its role (CHIP-217) and never gets a wider one (REL-220): one the model is too small for now
+      // (its window shrank while it waited for a slot) fails, and its parent hears why.
+      const refusal = s.subagent ? this.roleRefusalOf(s, this.roleOf(s)) : null;
+      if (refusal?.reason === "small_model") {
+        const role = this.roleOf(s);
+        throw new DaemonError("role_unavailable", { role, reason: "small_model", window: refusal.window, minWindow: refusal.minWindow }, roleRefusalText(role, refusal));
+      }
       return true;
     } catch (err) {
       s.preparing = undefined;
@@ -5936,6 +6427,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     return {
       cwd: s.meta.cwd,
       isChip: s.meta.parentId !== null,
+      ...(s.subagent ? { subagent: true } : {}),
       editMode: s.editMode,
       codeMode: !!s.mcp?.code,
       ...placeOf(s.meta),
@@ -5943,8 +6435,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
       ...(s.memory !== undefined ? { memory: s.memory } : {}),
       ...(s.meta.chat && this.opts.chatIndex ? { search: true } : {}),
       ...(s.webOn ? { web: true } : {}),
-      ...(this.opts.browserTools === true ? { browser: true } : {}),
-      ...(this.opts.canvasTools === true ? { canvas: true } : {}),
+      ...(this.opts.browserTools === true && !s.subagent ? { browser: true } : {}),
+      ...(this.opts.canvasTools === true && !s.subagent ? { canvas: true } : {}),
       ...(this.opts.imageTools === true ? { imageGen: true } : {}),
     };
   }
@@ -6002,7 +6494,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
 
   /** The roles session `s` can switch among (ROLE-197) on `switchWindow`: none for a chip, which keeps its parent's choice. */
   private switchableRoles(s: LiveSession): RoleId[] {
-    if (s.meta.parentId !== null || this.opts.roleSwitchTool === false) return [];
+    if (s.meta.parentId !== null || s.subagent || this.opts.roleSwitchTool === false) return [];
     const roles = availableRoles(sessionKindOf(s.meta), roleWindow(this.switchWindow(s)));
     return roles.length >= 2 ? roles : [];
   }
@@ -6028,7 +6520,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
    * their yes. Throws an error the model reads for an unknown or unfit role, an empty reason, a no, a stopped turn.
    */
   async switchRole(sessionId: string, toolCallId: string, role: string, rawReason: unknown, signal?: AbortSignal): Promise<RoleSwitchDetails> {
-    const s = this.require(sessionId);
+    const s = this.live(sessionId);
     if (signal?.aborted || s.abortRequested || s.deleted || this.closed) throw new Error(ABORTED_TEXT);
     if (s.meta.parentId !== null) throw new Error("A task keeps the role its parent gave it.");
     const roles = this.switchableRoles(s);
@@ -6233,7 +6725,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
 
   /** `skill_read` (ROLE-186): see `SkillReadHost`. */
   readRoleSkill(sessionId: string, name: string): { role: RoleId; skill: string; doc: string } {
-    const s = this.require(sessionId);
+    const s = this.live(sessionId);
     const role = s.meta.role ?? baseRole(sessionKindOf(s.meta));
     const skills = roleDef(role).skills;
     const skill = skills.find((k) => k.name === name);
@@ -6262,7 +6754,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
 
   /** `tools_enable` (TOOL-173): see `ToolsEnableHost`. */
   enableToolGroup(sessionId: string, name: string): { group: ToolGroupName; doc: string; already: boolean } {
-    const s = this.require(sessionId);
+    const s = this.live(sessionId);
     const available = this.availableGroups(s);
     if (!isToolGroupName(name)) throw new Error(`Unknown tool group "${name}". Groups: ${available.join(", ")}.`);
     if (!available.includes(name)) {
@@ -6606,7 +7098,8 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
    */
   private async persist(s: LiveSession, outcome?: RunOutcome): Promise<string | null> {
     const store = this.opts.store;
-    if (!store || s.deleting) return null;
+    // A subagent (CHIP-217) is never saved: what stays of it is its parent's `subagents` and its report there.
+    if (!store || s.deleting || s.subagent) return null;
     // Taken now, so a later run's save (chained after this one) always wins. Prompts still
     // waiting for a slot go in as user messages: after a restart they are part of the history.
     // The daemon's own "continue" after an outage is not history until it runs: after a restart the
@@ -6624,6 +7117,7 @@ export class SessionManager implements TaskHost, QuestionHost, RoleSwitchHost, P
     if (s.userChoseRole) record.userChoseRole = true;
     if (s.taskNotes.length > 0) record.taskNotes = s.taskNotes.map((n) => ({ ...n }));
     if (s.recapWeb?.length) record.recapWeb = s.recapWeb.map((x) => ({ ...x }));
+    if (s.subagentNames.size > 0) record.subagentNames = [...s.subagentNames];
     if (s.parentOwes?.length) record.parentOwes = s.parentOwes.map(({ requestId, question, why }) => ({ requestId, question, ...(why ? { why } : {}) }));
     delete record.compacting;
     delete record.context;
@@ -6902,7 +7396,7 @@ function isActive(status: SessionStatus): boolean {
  * as JSON, so a quote or a bracket in it cannot end the mark early. Model-facing, so English.
  */
 export function sourceMarker(src: MessageSource): string {
-  const who = src.kind === "parent" ? "parent" : "task";
+  const who = src.kind === "parent" ? "parent" : src.subagent ? "subagent" : "task";
   return `[from ${who} ${JSON.stringify(src.title.replace(/\s+/g, " ").trim())} (id ${src.sessionId})]`;
 }
 
@@ -7767,4 +8261,43 @@ const ROLE_TOOLS: Record<RoleToolName, () => AgentTool<any>> = { color_contrast:
 
 function roleToolNamesOf(meta: SessionMeta): readonly string[] {
   return meta.role ? roleDef(meta.role).tools : [];
+}
+
+/** Most characters of a subagent's report (CHIP-217): its last reply, cut beyond this. */
+const MAX_SUBAGENT_REPORT = 20_000;
+
+/** The report of subagent `s` (CHIP-217): the text of its last reply that has text, whole up to `MAX_SUBAGENT_REPORT`. */
+function subagentReportOf(s: LiveSession): string {
+  const messages = s.agent.state.messages;
+  // The last reply only: text before a later tool call is not the result.
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role !== "assistant") continue;
+    const text = assistantText(m).trim();
+    return text.length > MAX_SUBAGENT_REPORT ? `${text.slice(0, MAX_SUBAGENT_REPORT)}\n[... the report was cut at ${MAX_SUBAGENT_REPORT} characters]` : text;
+  }
+  return "";
+}
+
+/** What the parent's agent reads after the source mark for a subagent's report (CHIP-217). Model-facing, so English. */
+export function subagentReportText(o: TaskReportOrigin): string {
+  const lines = [o.status === "error" ? "The subagent failed." : "The subagent finished."];
+  if (o.error) lines.push(`Error: ${o.error.code}${o.error.detail ? ` (${o.error.detail})` : ""}`);
+  lines.push(o.recap ? `Report:\n${o.recap}` : "No report text.");
+  return lines.join("\n");
+}
+
+/** Saved subagents of a session (CHIP-217): well-formed ones only; a queued or running one is `interrupted` now. */
+function restoredSubagents(raw: unknown): SubagentInfo[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SubagentInfo[] = [];
+  const at = Date.now();
+  for (const x of raw as Partial<SubagentInfo>[]) {
+    if (!x || typeof x !== "object" || typeof x.id !== "string" || typeof x.name !== "string" || !isDateValue(x.startedAt)) continue;
+    const ended = x.status === "done" || x.status === "error" || x.status === "interrupted";
+    const status: SubagentStatus = ended ? x.status! : "interrupted";
+    const endedAt = ended && isDateValue(x.endedAt) ? x.endedAt : at;
+    out.push({ id: x.id, name: x.name, status, startedAt: x.startedAt as number, endedAt: endedAt as number });
+  }
+  return out.slice(-MAX_LISTED_SUBAGENTS);
 }

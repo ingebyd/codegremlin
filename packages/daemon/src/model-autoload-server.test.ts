@@ -66,11 +66,16 @@ async function start(opts: { profiles?: Record<string, unknown>[]; routerLoad?: 
   const { registry: profiles } = await ProfileRegistry.load({ path, connections: registry });
   const hooks = sessionModelHooks(registry, { probe: (c, apiKey) => scanModels(c, apiKey, { timeoutMs: 500, installed: () => false }), fallbackUrl: app.url, profiles });
   const llm = createFakeLlm();
+  /** The LLM of background subagents (CHIP-217, REL-220): told apart by their brief. */
+  const subLlm = createFakeLlm();
   /** Loaded LM Studio instances of the session's model when each LLM call started. */
   const loadedAtCall: number[] = [];
   const streamFn: StreamFn = (model, context, options) => {
     loadedAtCall.push(lm.lmModels.find((m) => m.key === model.id)?.loaded_instances.length ?? -1);
-    return llm.streamFn(model, context, options);
+    // The first message of a subagent is its brief from the parent.
+    const first = context.messages[0];
+    const text = first?.role === "user" ? (typeof first.content === "string" ? first.content : first.content.map((x) => (x.type === "text" ? x.text : "")).join("")) : "";
+    return (text.startsWith("[from parent") ? subLlm : llm).streamFn(model, context, options);
   };
   manager = new SessionManager({ streamFn, connections: registry.all(), modelFactory: hooks.modelFactory, prepareRun: hooks.prepareRun, maxConcurrent: 10 });
   await manager.restore();
@@ -90,7 +95,7 @@ async function start(opts: { profiles?: Record<string, unknown>[]; routerLoad?: 
   clients.push(c);
   c.send({ t: "hello", token: TEST_TOKEN });
   const init = await c.waitFor("init");
-  return { app, lm, llm, client: c, init, loadedAtCall };
+  return { app, lm, llm, subLlm, client: c, init, loadedAtCall };
 }
 
 let req = 0;
@@ -110,6 +115,14 @@ async function setModel(c: TestClient, id: string, connectionId: string, modelId
 const loadEvent = (c: TestClient, modelId: string, status: string) => c.waitFor("modelLoad", (m) => m.modelId === modelId && m.status === status, 5000);
 const lmLoads = (lm: FakeServer, model?: string) => lm.log.filter((r) => r.method === "POST" && r.path === "/api/v1/models/load" && (!model || (r.body as { model?: string }).model === model));
 const lmUnloads = (lm: FakeServer) => lm.log.filter((r) => r.method === "POST" && r.path === "/api/v1/models/unload").map((r) => (r.body as { instance_id?: string }).instance_id);
+
+/** The subagent of session `id` ended and the parent's turn on its report is over: an unload it caused has started. */
+async function subagentEnded(id: string): Promise<void> {
+  for (let i = 0; i < 400 && manager!.get(id)?.subagents?.[0]?.status !== "done"; i++) await Bun.sleep(5);
+  expect(manager!.get(id)?.subagents?.[0]?.status).toBe("done");
+  await settled(id);
+  await Bun.sleep(50);
+}
 
 async function settled(id: string): Promise<void> {
   for (let i = 0; i < 400; i++) {
@@ -252,6 +265,75 @@ describe("unload of the model a session left", () => {
     await settled(id);
     for (let i = 0; i < 100 && lmUnloads(lm).length === 0; i++) await Bun.sleep(10);
     expect(lmUnloads(lm)).toEqual(["qwen"]);
+  });
+});
+
+describe("unload after a subagent (REL-220)", () => {
+  test("a model the parent left while its subagent ran on it is unloaded once the subagent ends", async () => {
+    const { lm, llm, subLlm, client } = await start();
+    const gate = Promise.withResolvers<void>();
+    subLlm.reply({ gate: gate.promise, text: ["checked"] });
+    llm.reply({ toolCalls: [{ name: "start_subagent", args: { brief: "check it" } }] }, { text: ["Started."] }, { text: ["Seen."] });
+    const reqId = `c${++req}`;
+    client.send({ t: "create", reqId, cwd: dir, inPlace: true, connectionId: "lm", model: "qwen", prompt: "work" });
+    const id = (await client.waitFor("created", (m) => m.reqId === reqId, 5000)).id;
+    await loadEvent(client, "qwen", "done");
+    await subLlm.waitForCall(1);
+    await settled(id);
+    // The parent leaves qwen while its subagent still runs on it: qwen stays.
+    expect(await setModel(client, id, "lm", "gemma")).toMatchObject({ t: "modelSet", pending: false });
+    await loadEvent(client, "gemma", "done");
+    await Bun.sleep(50);
+    expect(lmUnloads(lm)).toEqual([]);
+    // The subagent ends: nobody uses qwen now, the app loaded it.
+    gate.resolve();
+    for (let i = 0; i < 200 && lmUnloads(lm).length === 0; i++) await Bun.sleep(10);
+    expect(lmUnloads(lm)).toEqual(["qwen"]);
+  });
+
+  test("picked again and then left for another server, the model stays loaded after the subagent ends", async () => {
+    const { lm, llm, subLlm, client } = await start();
+    const gate = Promise.withResolvers<void>();
+    subLlm.reply({ gate: gate.promise, text: ["checked"] });
+    llm.reply({ toolCalls: [{ name: "start_subagent", args: { brief: "check it" } }] }, { text: ["Started."] }, { text: ["Seen."] });
+    const reqId = `c${++req}`;
+    client.send({ t: "create", reqId, cwd: dir, inPlace: true, connectionId: "lm", model: "qwen", prompt: "work" });
+    const id = (await client.waitFor("created", (m) => m.reqId === reqId, 5000)).id;
+    await loadEvent(client, "qwen", "done");
+    await subLlm.waitForCall(1);
+    await settled(id);
+    expect(await setModel(client, id, "lm", "gemma")).toMatchObject({ t: "modelSet", pending: false });
+    await loadEvent(client, "gemma", "done");
+    expect(await setModel(client, id, "lm", "qwen")).toMatchObject({ t: "modelSet", pending: false });
+    // To another server: the model it leaves stays loaded (CONN-120).
+    expect(await setModel(client, id, "app", "flint")).toMatchObject({ t: "modelSet", pending: false });
+    gate.resolve();
+    await subagentEnded(id);
+    expect(lmUnloads(lm).filter((x) => x === "qwen")).toEqual([]);
+  });
+
+  test("a subagent's end never unloads another model, one whose last user was deleted", async () => {
+    const { lm, llm, subLlm, client } = await start();
+    const b = await create(client, "lm", "gemma");
+    await loadEvent(client, "gemma", "done");
+    const d = await create(client, "lm", "gemma");
+    for (const id of [b, d]) await settled(id);
+    // B leaves gemma while D uses it: gemma stays; then D goes without leaving it.
+    expect(await setModel(client, b, "lm", "mistral")).toMatchObject({ t: "modelSet", pending: false });
+    await loadEvent(client, "mistral", "done");
+    client.send({ t: "delete", reqId: "del", id: d });
+    await client.waitFor("sessionDeleted", (m) => m.id === d, 5000);
+    // A subagent on qwen ends: gemma is none of its business.
+    const gate = Promise.withResolvers<void>();
+    subLlm.reply({ gate: gate.promise, text: ["checked"] });
+    llm.reply({ toolCalls: [{ name: "start_subagent", args: { brief: "check it" } }] }, { text: ["Started."] }, { text: ["Seen."] });
+    const reqId = `c${++req}`;
+    client.send({ t: "create", reqId, cwd: dir, inPlace: true, connectionId: "lm", model: "qwen", prompt: "work" });
+    const id = (await client.waitFor("created", (m) => m.reqId === reqId, 5000)).id;
+    await subLlm.waitForCall(1);
+    gate.resolve();
+    await subagentEnded(id);
+    expect(lmUnloads(lm)).toEqual([]);
   });
 });
 

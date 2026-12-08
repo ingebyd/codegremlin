@@ -39,6 +39,15 @@
   border-radius: 50%;
   background: var(--st-waiting);
 }
+/* Whose call a subagent's card is (REL-220): before the tool, in the row's secondary text. */
+.subagent {
+  flex: none;
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: normal;
+  white-space: nowrap;
+}
 .tool {
   flex: none;
   color: var(--text-3);

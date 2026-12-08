@@ -1,10 +1,9 @@
 # Tasks
 
-- `start_task`, `message_task`, `list_tasks`: background tasks.
-- `start_task` starts a task: another agent in its own git worktree and branch, from your HEAD. Use it for a sizable, independent piece of work that can run while you do something else, for example two unrelated fixes or a separate module. Do small or tightly coupled work yourself.
-- Start a task only when the user asked; otherwise offer it with `propose_chip`.
-- The task does not see this conversation. Its `brief` must stand alone: goal, files, constraints, how to check, what to report. `groups` turns on the tool groups the task needs from its start.
-- `start_task` returns at once. Do not wait or poll: when its turn ends, a message arrives that starts with `[from task "Title" (id ...)]` and gives its result and branch.
-- Read its work with `git log` or `git diff` on its branch. Never merge it yourself unless the user asks.
-- At most 4 tasks at a time. `message_task` adds instructions to a task, `list_tasks` shows their status.
+- `start_subagent` starts a subagent: a helper in your folder and branch for a short job (a check, research, a review lens, a small separate edit). Start one yourself when it helps.
+- `start_task` starts a task (a chip): another agent in its own git worktree and branch, from your HEAD, for sizable independent work that ends in a branch. Start one only when the user asked; otherwise offer it with `propose_chip`. Do small or tightly coupled work yourself.
+- Neither sees this conversation: the `brief` must stand alone (goal, files, limits, checks, what to report). `groups`: tool groups it needs; `role`: e.g. `reviewer`.
+- Never give two subagents the same files to edit.
+- Both return at once. Do not wait or poll: a message `[from subagent "Name" (id ...)]` brings a report, `[from task "Title" (id ...)]` a result and branch. Check a report before you rely on it. Never merge a task's branch unless the user asks.
+- At most 4 tasks and 8 subagents (4 run at once). `list_tasks`, `list_subagents`: status. `message_task` adds instructions to a task.
 - A task's question waits for you: answer it with `message_task`.

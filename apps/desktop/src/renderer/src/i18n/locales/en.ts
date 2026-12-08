@@ -36,6 +36,8 @@ import { brw158En } from "./brw158";
 import { des144En } from "./des144";
 import { cnv169En } from "./cnv169";
 import { tool173En } from "./tool173";
+import { chip218En } from "./chip218";
+import { rel220En } from "./rel220";
 import { img203En } from "./img203";
 import { img209En } from "./img209";
 import { polish212En } from "./polish212";
@@ -119,6 +121,8 @@ export const en: PluralFree<Dictionary> = {
   ...des144En,
   ...cnv169En,
   ...tool173En,
+  ...chip218En,
+  ...rel220En,
   ...img203En,
   ...img209En,
   ...polish212En,

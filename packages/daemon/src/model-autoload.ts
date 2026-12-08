@@ -86,6 +86,8 @@ export class ModelAutoloader {
   private readonly unloading = new Map<string, Promise<void>>();
   /** Models a session left while their load still ran: released again when it ends. */
   private readonly releaseAfterLoad = new Set<string>();
+  /** Models a session left while another one still used them (REL-220): released again by `retryReleases`. */
+  private readonly releaseWhenFree = new Map<string, SessionModelRef>();
   /** Servers (by type and URL) without a load route (llama.app, an older oMLX): they load on the first request. */
   private readonly noLoadRoute = new Set<string>();
   private readonly replyWaits = new Map<string, ReplyWait>();
@@ -266,6 +268,9 @@ export class ModelAutoloader {
   request(ref: SessionModelRef, shown = false): void {
     if (this.stopped) return;
     const k = keyOf(ref);
+    // Picked again by the user (REL-220): an older wish to unload it is gone; leaving it again asks anew. Not a load a
+    // turn's start asks for (`wake`, `shown`): the session that left it still wants it gone once nobody uses it.
+    if (!shown) this.releaseWhenFree.delete(k);
     const cur = this.loads.get(k);
     if (cur && cur.status !== "failed") return;
     const c = this.deps.connections.get(ref.connectionId);
@@ -316,8 +321,15 @@ export class ModelAutoloader {
       return;
     }
     const own = this.owned.get(k);
-    if (!own) return;
-    if (this.deps.inUse(ref)) return;
+    if (!own) {
+      this.releaseWhenFree.delete(k);
+      return;
+    }
+    if (this.deps.inUse(ref)) {
+      this.releaseWhenFree.set(k, ref);
+      return;
+    }
+    this.releaseWhenFree.delete(k);
     this.owned.delete(k);
     const c = this.deps.connections.get(ref.connectionId);
     // Moved to another server meanwhile: the old one is none of the app's business now.
@@ -334,6 +346,24 @@ export class ModelAutoloader {
         if (this.unloading.get(k) === job) this.unloading.delete(k);
       });
     this.unloading.set(k, job);
+  }
+
+  /**
+   * A subagent on model `ref` ended (REL-220): `ref` is unloaded now if a session left it while the subagent still used
+   * it and nobody uses it any more. A subagent's end never touches another model.
+   */
+  retryRelease(ref: SessionModelRef): void {
+    if (this.stopped) return;
+    const wanted = this.releaseWhenFree.get(keyOf(ref));
+    if (wanted && !this.deps.inUse(wanted)) this.release(wanted);
+  }
+
+  /**
+   * A session left `ref` for another server (REL-220): the model stays loaded (CONN-120), so an older wish to unload it
+   * once nobody uses it is gone.
+   */
+  keep(ref: SessionModelRef): void {
+    this.releaseWhenFree.delete(keyOf(ref));
   }
 
   /**

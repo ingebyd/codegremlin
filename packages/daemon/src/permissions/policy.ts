@@ -35,6 +35,7 @@ import { access, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { canvasArg, CANVAS_WRITE_TOOLS } from "../canvas/tools.ts";
 import { resolvePath } from "../tools/common.ts";
+import { isRoleId, roleDef } from "../roles.ts";
 import type { McpScope, PermissionMode, PermissionReason, PermissionRule, RoleId, RoleWrites } from "../protocol.ts";
 import { isIP } from "node:net";
 import { addressKind, isLoopbackName } from "../web/address.ts";
@@ -94,7 +95,8 @@ export type Decision =
     };
 
 /**
- * Tools that only read, or only manage the session's own chips: never asked about. `ask_user` (CHAT-097) asks
+ * Tools that only read, or only manage the session's own chips and subagents (CHIP-217: a subagent's own calls are
+ * checked under the session's mode): never asked about. `ask_user` (CHAT-097) asks
  * the user anyway; `chapter` (PANEL-092) only marks a stage of the work; `update_plan` (CHAT-098) only shows a
  * list; `propose_chip` (CHAT-099) only shows a card, the user starts the chip;
  * `turn_summary` (CHAT-100) only shows the turn's summary. Code Mode (MCP-050):
@@ -111,7 +113,7 @@ export type Decision =
  * itself, in every mode (`RoleSwitchRequest`). The image tools (IMG-202) only ask the user's local image servers (a
  * generation does not ask, a decision of the user) or stop one the daemon started; `image_server_start` is asked below.
  */
-const ALWAYS_ALLOWED = new Set(["browser_read", "browser_find", "browser_scroll", "browser_screenshot", "browser_console", "browser_network", "browser_tabs", "start_task", "message_task", "list_tasks", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read", "web_search", "design_list", "design_read", "design_write", "design_show", "tools_enable", "canvas_read", "canvas_show", "skill_read", "color_contrast", "role_switch", "image_servers", "image_server_stop", "image_models", "image_generate", "image_free"]);
+const ALWAYS_ALLOWED = new Set(["browser_read", "browser_find", "browser_scroll", "browser_screenshot", "browser_console", "browser_network", "browser_tabs", "start_task", "message_task", "list_tasks", "start_subagent", "list_subagents", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read", "web_search", "design_list", "design_read", "design_write", "design_show", "tools_enable", "canvas_read", "canvas_show", "skill_read", "color_contrast", "role_switch", "image_servers", "image_server_stop", "image_models", "image_generate", "image_free"]);
 const FILE_EDIT_TOOLS = new Set(["write", "edit"]);
 /** Point edits of a drawing (CNV-170): their file is `args.file`, trimmed as the tool trims it. */
 const DESIGN_EDIT_TOOLS = new Set(["design_edit", "design_insert", "design_remove"]);
@@ -122,7 +124,7 @@ export function taintedCall(call: Pick<CallContext, "tool" | "mcp"> & { args?: u
   if (call.tool === "dev_server") return devServerStart(call.args) !== null;
   if (call.tool === "image_server_start") return true;
   if (CANVAS_WRITE_TOOLS.has(call.tool)) return true;
-  return ["bash", "write", "edit", "design_write", "design_edit", "design_insert", "design_remove", "start_task", "message_task", "memory_write"].includes(call.tool);
+  return ["bash", "write", "edit", "design_write", "design_edit", "design_insert", "design_remove", "start_task", "message_task", "start_subagent", "memory_write"].includes(call.tool);
 }
 
 export async function decide(call: CallContext, rules: PermissionRules, home: string = homedir()): Promise<Decision> {
@@ -172,6 +174,12 @@ async function changesFiles(call: CallContext, rules: PermissionRules, home: str
   // An MCP tool its server does not mark read-only may write; a task (a chip) or a message to one may work as another role.
   if (call.mcp) return !call.mcp.readOnly;
   if (call.tool === "start_task" || call.tool === "message_task") return true;
+  // A subagent (CHIP-217) works as its own role: one that writes nothing changes no files (the default role, `coder`, writes).
+  if (call.tool === "start_subagent") {
+    const role = (call.args as { role?: unknown } | null | undefined)?.role;
+    const id = typeof role === "string" && role.trim() ? role.trim() : "coder";
+    return !isRoleId(id) || roleDef(id).writes !== "none";
+  }
   if (FILE_EDIT_TOOLS.has(call.tool)) {
     if (call.roleLimit?.writes !== "plan") return true;
     // PM writes its plan documents: a Markdown file, as the filesystem has it (a link named `.md` to code is code, and

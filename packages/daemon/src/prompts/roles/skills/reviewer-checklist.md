@@ -8,6 +8,8 @@ local models; style rules dropped; a UI contrast check added. This comment is no
 
 Go through the changed files one by one; mark each reviewed or skipped with a reason.
 
+A large change, when you have `start_subagent`: split the review among subagents, not chips, one lens (correctness, security, tests) or one group of files each, `role` `reviewer`, the base and the files in the brief. Their findings are candidates: verify each yourself before it goes in the report.
+
 ## Any language
 
 - Correctness: the logic does what the change says; boundaries (empty, null, zero, one, the last item, overflow); errors caught and not silently dropped; resources (files, timers, listeners, processes) released on every path; concurrent calls do not race.

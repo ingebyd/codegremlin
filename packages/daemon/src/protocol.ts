@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 51;
+export const PROTOCOL_VERSION = 52;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -71,7 +71,9 @@ export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, Ca
 // image saved in the session's images folder, read with `image.read` when the result carries no `data`); 50 IMG-203 (the
 // image servers in the settings: `imageGen.settings`, the `imageGenSettings` answer, `init.imageGenSettings`,
 // `imageServers.list`, `imageServers.start`, `imageServers.stop`, the `imageServers` answer and event, errors
-// `image_gen_settings_invalid`, `image_server_failed`).
+// `image_gen_settings_invalid`, `image_server_failed`); 51 IMG-209 (`ImageServerInfo.models` of a ComfyUI); 52 CHIP-217
+// (background subagents: `SessionMeta.subagents`, `PermissionRequest.subagent`, `MessageSource.subagent`, `subagent` of a
+// `taskReport` origin).
 
 /** A tool call the model is still writing (POLISH-175): what a client shows in place of its card until it is whole. */
 export interface ToolCallProgress {
@@ -1070,6 +1072,35 @@ export interface PermissionRequest {
    * card was made (the agent's call may name no tab, and the user may have switched tabs since).
    */
   browserPage?: string;
+  /**
+   * The call of one of the session's subagents (protocol 52, CHIP-217), not of the session itself: the card shows in the
+   * session (it is `waiting` while the card is there) and names the subagent; `permissionReply` with the session's id
+   * answers it. `toolCallId` is the subagent's call, not in the session's transcript.
+   */
+  subagent?: { id: string; name: string };
+}
+
+/**
+ * How a subagent stands (protocol 52, CHIP-217): `queued` waits for a run slot, `running` works (a permission card
+ * included), `done` finished and reported, `error` failed and reported, `interrupted` stopped with its parent or by a
+ * daemon restart (no report). A client treats an unknown status like `interrupted`.
+ */
+export type SubagentStatus = "queued" | "running" | "done" | "error" | "interrupted";
+
+/**
+ * A background subagent of a session (protocol 52, CHIP-217): a helper the session's agent started with
+ * `start_subagent`. It works in the session's folder, with no worktree, branch or session of its own, and its result
+ * comes back to the session as a message.
+ */
+export interface SubagentInfo {
+  id: string;
+  /** Short name, unique in the session (for example «Пыхтелка»). */
+  name: string;
+  status: SubagentStatus;
+  /** When it was started (ms since epoch). */
+  startedAt: number;
+  /** When it ended (`done`, `error`, `interrupted`). */
+  endedAt?: number;
 }
 
 /** The server and tool behind an MCP tool name `mcp__<server>__<tool>` (MCP-048). */
@@ -1253,6 +1284,12 @@ export interface SessionMeta {
    * Absent until the first proposal.
    */
   chipProposals?: ChipProposal[];
+  /**
+   * The session's background subagents (protocol 52, CHIP-217), oldest first: the active ones and the latest finished
+   * ones (`MAX_LISTED_SUBAGENTS` in all). Every change comes in a `session` event; saved with the session, and after a
+   * restart a `queued` or `running` one is `interrupted`. Absent until the first one.
+   */
+  subagents?: SubagentInfo[];
   /**
    * First lines of the last assistant reply, shown under the title in the sidebar. From protocol 13 (CHAT-100), once
    * a turn has a `turn_summary`, the first lines of its `changed` instead (later replies of that run keep it).
@@ -1980,6 +2017,11 @@ export type MessageOrigin =
       recap: string;
       /** Set when `status` is `error`. */
       error?: UserError;
+      /**
+       * The report of a subagent (protocol 52, CHIP-217), not of a chip: `title` is its name, `taskId` its id (no session
+       * of that id is listed), `branch` null, `recap` its whole final reply. Status `done` or `error` only.
+       */
+      subagent?: true;
     }
   /**
    * In a parent (protocol 23, TALK-121): one of its chips asks it a question (`ask_parent`) and waits. The parent
@@ -2110,6 +2152,11 @@ export interface MessageSource {
   kind: "parent" | "chip";
   sessionId: string;
   title: string;
+  /**
+   * A subagent's report (protocol 52, CHIP-217): `kind` is `chip`, `title` is the subagent's name and `sessionId` its
+   * id (no session of that id is listed). The model reads `[from subagent "Name" (id X)]`.
+   */
+  subagent?: true;
 }
 
 /**
@@ -2121,6 +2168,9 @@ export type WebTaintSource = ({ kind: "fetch"; domain: string } | { kind: "searc
 
 /** Most entries of `SessionMeta.webTaint` and `ChatMessage.web`. */
 export const MAX_WEB_TAINT = 20;
+
+/** Most entries of `SessionMeta.subagents` (CHIP-217): active ones always stay, the oldest finished ones go first. */
+export const MAX_LISTED_SUBAGENTS = 20;
 
 /** A transcript entry as the GUI sees it (simplified pi message). */
 export type ChatMessage =
