@@ -220,8 +220,9 @@ export type TranscriptItem =
    * and the decision's buttons. `answer`: the text of the user's message that started the next turn (the buttons are
    * inactive then, the one it matches marked); `open`: the decision can still be answered (the last turn, no
    * message after it).
+   * `call`: the key of the `turn_summary` call it shows (a turn may call it again: another question, POLISH-221).
    */
-  | { kind: "turnSummary"; key: string; summary: TurnSummary; answer?: string; open: boolean }
+  | { kind: "turnSummary"; key: string; call: string; summary: TurnSummary; answer?: string; open: boolean }
   /**
    * The plan of a turn (CHAT-098, DESIGN-SPEC 5.5 element 01), under its last reply. `live`: the turn is under way,
    * the whole card; else the collapsed line «План: N из M» that opens the card.
@@ -312,6 +313,11 @@ export interface ItemOptions {
    * daemon runs them only after the answer (`withRoleSwitch` puts the card in place of the call itself).
    */
   roleSwitchCall?: string;
+  /**
+   * The transcript is a chat's (POLISH-222): its `write` / `edit` of a `.html` file anywhere on the disk is a tool row,
+   * not an HTML card (the preview opens only the chat's own drawings).
+   */
+  chat?: boolean;
 }
 
 /** Items of a transcript, in order. Tool results are folded into their calls. */
@@ -628,7 +634,9 @@ export const DESIGN_EDIT_TOOLS: ReadonlySet<string> = new Set(["design_edit", "d
  * The card of a `write` / `edit` of a `.html` file, of a `design_write`, or of a point edit of a drawing (CNV-170, an
  * «Изменён» card like `edit`), that did not fail (DES-144); null: a tool row.
  */
-function htmlFileItem(key: string, state: ToolCallState): TranscriptItem | null {
+function htmlFileItem(key: string, state: ToolCallState, chat = false): TranscriptItem | null {
+  // A chat's `write` / `edit` (POLISH-222) reach files outside its drawings, which the preview does not open.
+  if (chat && (state.name === "write" || state.name === "edit")) return null;
   const known = state.name === "write" || state.name === "edit" || state.name === DESIGN_WRITE || DESIGN_EDIT_TOOLS.has(state.name);
   if (!known || state.status !== "done" || state.truncated) return null;
   const args = isRecord(state.args) ? state.args : {};
@@ -670,7 +678,7 @@ function htmlFileItem(key: string, state: ToolCallState): TranscriptItem | null 
 }
 
 /** The item of a tool call: a script's block, a question card, a plan update, a chip proposal, a summary, or a tool row. */
-function callItem(key: string, state: ToolCallState): TranscriptItem {
+function callItem(key: string, state: ToolCallState, chat = false): TranscriptItem {
   if (state.name === SCRIPT) return scriptItem(key, state);
   const memory = memoryItem(key, state);
   if (memory) return memory;
@@ -678,7 +686,7 @@ function callItem(key: string, state: ToolCallState): TranscriptItem {
   if (web) return web;
   const browser = browserItem(key, state);
   if (browser) return browser;
-  const html = htmlFileItem(key, state);
+  const html = htmlFileItem(key, state, chat);
   if (html) return html;
   // A failed `turn_summary` (bad arguments, a stop) stays a row: it says why no summary is shown.
   if (state.name === TURN_SUMMARY && state.status !== "error") return { kind: "summaryCall", key, callId: state.id, ...(state.summary ? { summary: state.summary } : {}) };
@@ -872,7 +880,12 @@ export function withSummaries(items: TranscriptItem[]): TranscriptItem[] {
     const end = starts[n + 1] ?? items.length;
     const turn = items.slice(start, end);
     let summary: TurnSummary | undefined;
-    for (const it of turn) if (it.kind === "summaryCall" && it.summary) summary = it.summary;
+    let call = "";
+    for (const it of turn)
+      if (it.kind === "summaryCall" && it.summary) {
+        summary = it.summary;
+        call = it.key;
+      }
     const rest = turn.filter((it) => it.kind !== "summaryCall");
     if (!summary) {
       out.push(...rest);
@@ -885,6 +898,7 @@ export function withSummaries(items: TranscriptItem[]): TranscriptItem[] {
     const card: TranscriptItem = {
       kind: "turnSummary",
       key: `summary-${turn[0]?.key ?? n}`,
+      call,
       summary,
       ...(next?.kind === "user" ? { answer: next.text } : {}),
       open: next === undefined,
@@ -989,7 +1003,7 @@ function pushAssistant(
     // A later call of a reply that waits for the role switch answer: not run yet, it waits with the card (ROLE-199).
     if (asking !== -1 && at > asking && toolCalls[key]?.status === "running") continue;
     const state: ToolCallState = toolCalls[key] ?? { key, id: c.id, messageIndex: i, name: c.name, args: c.args, status: "error" };
-    items.push(callItem(key, state));
+    items.push(callItem(key, state, options.chat === true));
   }
   // The turn's changed files (CHAT-101): after its summary, before how it ended.
   if (m.turnChanges && m.turnChanges.files.length > 0) items.push({ kind: "turnChanges", key: `m${i}-changes`, changes: m.turnChanges });

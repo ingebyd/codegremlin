@@ -1,4 +1,5 @@
-// A chat session (POLISH-113): no folder at all, no file and chip tools, a prompt of its own, back after a restart,
+// A chat session (POLISH-113): no folder at all, no chip tools (file tools with full paths since POLISH-222,
+// `chat-files.test.ts`), a prompt of its own, back after a restart,
 // its «Всегда» rules removed with it.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
@@ -37,8 +38,10 @@ afterEach(async () => {
 async function startDaemon(llm: FakeLlm, opts: { permissions?: PermissionRules; maxConcurrent?: number } = {}) {
   const manager = new SessionManager({
     streamFn: llm.streamFn,
-    modelFactory: (id) => localModel(id, 4096, "http://llm.test/v1"),
+    // A chat's start is over 4K with its file tools (POLISH-222): a small window would compact the first turns.
+    modelFactory: (id) => localModel(id, 16384, "http://llm.test/v1"),
     toolsFactory: createTools,
+    home: join(root, "user"),
     store,
     systemPrompt: systemPromptBuilder(),
     scratchDir,
@@ -70,7 +73,7 @@ async function stopDaemon(d: Awaited<ReturnType<typeof startDaemon>>): Promise<v
 }
 
 describe("chat session", () => {
-  test("create makes no folder; no file or chip tools; a prompt without files or a repository", async () => {
+  test("create makes no folder; file tools but no chip tools; a prompt without a working folder or a branch", async () => {
     const llm = createFakeLlm();
     llm.reply({ text: ["Hi."] });
     const d = await startDaemon(llm);
@@ -85,8 +88,8 @@ describe("chat session", () => {
     expect(existsSync(join(scratchDir, id))).toBe(false);
     expect(existsSync(scratchDir)).toBe(false);
     const call = llm.calls[0]!;
-    expect(call.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_edit", "design_insert", "design_remove", "design_show", "role_switch"]);
-    for (const word of ["Working folder", "`read`", "`write`", "`bash`", "start_task", "worktree", "branch", "repository", "{{"]) {
+    expect(call.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_edit", "design_insert", "design_remove", "design_show", "role_switch"]);
+    for (const word of ["Working folder", "start_task", "worktree", "branch", "{{"]) {
       expect(call.systemPrompt).not.toContain(word);
     }
     expect(call.systemPrompt).toContain("This is a chat");
@@ -113,7 +116,7 @@ describe("chat session", () => {
     expect(d2.manager.get(meta.id)!.worktree).toBeUndefined();
     d2.manager.prompt(meta.id, "again");
     await d2.client.waitFor("session", (m) => m.session.id === meta.id && m.session.status === "done");
-    expect(llm.calls[1]!.tools?.map((t) => t.name)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_edit", "design_insert", "design_remove", "design_show", "role_switch"]);
+    expect(llm.calls[1]!.tools?.map((t) => t.name)).toEqual(["read", "write", "edit", "bash", "ask_user", "chapter", "update_plan", "turn_summary", "design_list", "design_read", "design_write", "design_edit", "design_insert", "design_remove", "design_show", "role_switch"]);
     await stopDaemon(d2);
   });
 
@@ -225,11 +228,11 @@ describe("chat session", () => {
     await stopDaemon(d);
   });
 
-  test("Code Mode in a chat: the script section without the file tools; other sessions keep them", () => {
+  test("Code Mode in a chat: the script section with full paths (POLISH-222); other sessions keep theirs", () => {
     const build = systemPromptBuilder();
     const chat = build({ cwd: "", chat: true, codeMode: true });
     expect(chat).toContain("mcp_search");
-    expect(chat).not.toContain("`bash`");
+    expect(chat).toContain("inside a script they are functions too, with full paths");
     expect(chat).not.toContain("{{");
     const project = build({ cwd: "/p", codeMode: true });
     expect(project).toContain("`read`, `write`, `edit` and `bash` stay direct tools");

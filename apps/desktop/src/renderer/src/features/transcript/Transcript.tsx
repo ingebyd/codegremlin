@@ -11,6 +11,7 @@ import { openSession } from "@/app/openSession";
 import { ChipDataContext, type ChipData } from "@/features/chips/context";
 import { startChipFromSelection } from "@/features/chips/startChip";
 import { retryImages, sendPrompt } from "@/features/composer/send";
+import { useQueue, useQueueStore } from "@/features/composer/queue";
 import { shownFailure, useCompactErrors } from "@/features/compaction/actions";
 import {
   historyItems,
@@ -48,6 +49,7 @@ import { useQuestionActions } from "@/features/questions/connected";
 import { ChipProposalContext } from "@/features/chip-proposal/ChipProposalCard";
 import { useChipProposalActions } from "@/features/chip-proposal/connected";
 import { TurnSummaryContext, type TurnSummaryActions } from "@/features/turn-summary/TurnSummaryBlock";
+import { useOpenSummaries, useSummaryAnswers } from "@/features/turn-summary/answers";
 import { TurnChangesContext, type TurnChangesActions } from "@/features/turn-changes/TurnChangesBlock";
 import { useChangesOpenable } from "@/features/changes/Changes";
 import { changesActions } from "@/features/changes/store";
@@ -73,6 +75,8 @@ export function Transcript({ sessionId }: TranscriptProps) {
   const current = transcript?.sessionId === sessionId ? transcript : null;
   const sessions = useSessions();
   const chip = !!session?.parentId;
+  // A chat (POLISH-222): its HTML file writes are tool rows, the preview opens only its drawings.
+  const chat = session?.chat === true;
 
   // The session's last failed compaction (COMPACT-059): the daemon's or a refused `compact`.
   // Own keys only: a session id may be an Object.prototype name.
@@ -88,8 +92,8 @@ export function Transcript({ sessionId }: TranscriptProps) {
   const roleSwitchCall = roleSwitchSupported && session?.status === "waiting" && session.roleSwitchRequest?.source !== "words" ? session.roleSwitchRequest?.toolCallId : undefined;
   // The history is rebuilt only when a message or a call changes; a delta touches the tail alone.
   const history = useMemo(
-    () => (current ? historyItems(current, { chip, ...(compactionFailure ? { compactionFailure } : {}), ...(roleSwitchCall !== undefined ? { roleSwitchCall } : {}) }) : []),
-    [current?.messages, current?.toolCalls, chip, compactionFailure, roleSwitchCall],
+    () => (current ? historyItems(current, { chip, ...(chat ? { chat } : {}), ...(compactionFailure ? { compactionFailure } : {}), ...(roleSwitchCall !== undefined ? { roleSwitchCall } : {}) }) : []),
+    [current?.messages, current?.toolCalls, chip, chat, compactionFailure, roleSwitchCall],
   );
   // The load of the session's model (CONN-140): in place of the reply's caret while the turn waits.
   const busyTurn = session ? BUSY.includes(session.status) : false;
@@ -299,11 +303,48 @@ export function Transcript({ sessionId }: TranscriptProps) {
   // The agent's chip proposals: their cards' answers (CHAT-099).
   const proposals = useChipProposalActions(sessionId);
   // The turn summary's decision buttons (CHAT-100): the option goes as the user's next message, when no turn is
-  // under way; a refusal of the daemon is heard like a reply's (POLISH-084), so the buttons come back.
+  // under way; a refusal of the daemon is heard like a reply's (POLISH-084), so the buttons come back. While the turn
+  // still runs (the agent called `turn_summary` beside a long tool) the option joins the composer's queue and goes
+  // when the turn ends (POLISH-221): the buttons are never held by a busy session, only by a lost connection.
+  // By its `turn_summary` call: a second call in the same turn is another question.
+  const openSummary = useMemo(() => items.findLast((it): it is Extract<TranscriptItem, { kind: "turnSummary" }> => it.kind === "turnSummary" && it.open)?.call ?? null, [items]);
+  // The question a queued answer may go to (REL-224): told to the queue while this transcript shows the session.
+  // Only a fresh snapshot counts (codex round 2): after a reconnect the old messages show while the new ones load, and
+  // the turn may have asked another question meanwhile.
+  const fresh = current?.status === "ready";
+  useEffect(() => {
+    if (fresh) useOpenSummaries.getState().set(sessionId, openSummary);
+    else useOpenSummaries.getState().drop(sessionId);
+  }, [fresh, sessionId, openSummary]);
+  useEffect(() => () => useOpenSummaries.getState().drop(sessionId), [sessionId]);
+  const queue = useQueue(sessionId);
+  // Own keys only: a session id may be an Object.prototype name.
+  const sentAnswer = useSummaryAnswers((x) => (Object.hasOwn(x.sent, sessionId) ? x.sent[sessionId] : undefined));
+  // Waiting in the queue, or sent from it and not in the transcript yet. Taken out of the queue by the user: neither.
+  const queuedAnswer = openSummary === null ? null : (queue.find((m) => m.answers === openSummary)?.text ?? (sentAnswer?.summary === openSummary ? sentAnswer.option : null));
+  // The mark of a sent answer is over once its summary is answered (the next turn is in the loaded transcript), the daemon
+  // refused the message (it is back in the draft) or the link dropped (the session's state says again what happened).
+  useEffect(() => {
+    if (!sentAnswer) return;
+    const refused = sentAnswer.reqId !== null && promptErrors.some((e) => e.reqId === sentAnswer.reqId);
+    if (!connected || refused || (current?.status === "ready" && openSummary !== sentAnswer.summary)) useSummaryAnswers.getState().clear(sessionId);
+  }, [sentAnswer, connected, promptErrors, current?.status, openSummary, sessionId]);
+  const free = !busy && !current?.streaming;
   const summaryActions = useMemo<TurnSummaryActions>(
     () => ({
-      canSend: connected && !busy && !current?.streaming,
+      // A reply still streaming on a session that is not busy is neither: no turn end would send a queued option.
+      canSend: connected && !!session && (busy || free),
+      queued: queuedAnswer,
       send: (option, onRejected) => {
+        if (!free) {
+          if (!connected || !busy || openSummary === null) return false;
+          const summary = openSummary;
+          useQueueStore.getState().add(sessionId, option, undefined, {
+            answers: summary,
+            onSent: (reqId) => useSummaryAnswers.getState().mark(sessionId, { summary, option, reqId }),
+          });
+          return "queued";
+        }
         const reqId = client.prompt(sessionId, option);
         if (reqId === null) return false;
         const watches = replyWatches.current;
@@ -312,7 +353,7 @@ export function Transcript({ sessionId }: TranscriptProps) {
         return true;
       },
     }),
-    [connected, busy, current?.streaming, client, sessionId],
+    [connected, session, busy, free, queuedAnswer, openSummary, client, sessionId],
   );
 
   // A turn's changed files (CHAT-101): a click opens the «Изменения» tab on the file. Only where the session can have

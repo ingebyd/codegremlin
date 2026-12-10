@@ -84,3 +84,24 @@ export async function outsidePath(path: string, cwd: string, root: string): Prom
   if (SAFE_DEVICES.test(real)) return null;
   return isInside(real, root) ? null : real;
 }
+
+/**
+ * The path of `path` when it is one of `roots` (physical paths) or inside one, else null: a chat's protected places
+ * (POLISH-222). Relative paths are joined to `cwd`. The physical path counts (symlinks followed), and so does the path
+ * as written (normalized) when its links cannot be followed. Case is ignored: macOS volumes ignore it by default.
+ * `ancestors`: a folder that holds a protected place counts too (a command may walk into it: `tar ~`, `rm -r /`).
+ */
+export async function protectedPath(path: string, cwd: string, roots: readonly string[], ancestors = false): Promise<string | null> {
+  if (roots.length === 0) return null;
+  const abs = isAbsolute(path) ? path : `${cwd.replace(/\/+$/, "")}/${path}`;
+  if (SAFE_DEVICES.test(abs)) return null;
+  const real = await physicalPath(abs).catch(() => null);
+  // The Data volume's firmlinks (macOS): `/System/Volumes/Data/Users/x` is `/Users/x` under another name, on both sides.
+  const plain = (p: string) => p.toLowerCase().replace(/^\/system\/volumes\/data(?=\/|$)/, "") || "/";
+  const lowered = roots.map(plain);
+  for (const candidate of real === null ? [normalize(abs)] : [real, normalize(abs)]) {
+    const p = plain(candidate);
+    if (lowered.some((r) => r !== "/" && r !== "" && (isInside(p, r) || (ancestors && isInside(r, p))))) return candidate;
+  }
+  return null;
+}

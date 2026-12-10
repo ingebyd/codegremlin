@@ -14,6 +14,8 @@ const REJECT_WATCH_MS = 10 * 60_000;
 export interface SendOptions {
   /** Bring the message back into the draft when the daemon refuses it (default true). */
   restore?: boolean;
+  /** Runs once the message left for the daemon, with its request id (POLISH-221). */
+  onSent?: ((reqId: string | null) => void) | undefined;
 }
 
 /** Sends `text` (and its pictures, POLISH-176) to the session; false when the client had no connection to send it on. */
@@ -28,6 +30,7 @@ export function sendPrompt(client: DaemonClient, sessionId: string, text: string
     if (unsent) return false;
   }
   if (reqId && opts.restore !== false) restoreRejected(client, sessionId, reqId, text, images ?? []);
+  opts.onSent?.(reqId);
   return true;
 }
 

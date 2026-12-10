@@ -168,7 +168,7 @@ const mcpCall = (tool: string, args: Record<string, unknown> = {}) => ({ name: `
 const toolNames = (ctx: Context | undefined) => (ctx?.tools ?? []).map((t) => t.name);
 
 describe("tools for the model", () => {
-  test("a chat session (POLISH-113) sees the global MCP tools, no file tools; its servers are those of no folder", async () => {
+  test("a chat session (POLISH-113) sees the global MCP tools and no chip tools; its servers are those of no folder", async () => {
     const { manager, llm } = await setup();
     llm("chat echo").reply({ toolCalls: [mcpCall("echo", { text: "hi chat" }), mcpCall("cwd")] }, { text: ["done"] });
     const s = await manager.create({ cwd: "", chat: true, prompt: "chat echo", model: "m", permissionMode: "bypass" });
@@ -176,7 +176,9 @@ describe("tools for the model", () => {
     expect((await settled(manager, s.id)).status).toBe("done");
     const names = toolNames(llm("chat echo").calls[0]);
     expect(names).toEqual(expect.arrayContaining(["mcp__fake__echo", "ask_user", "update_plan", "turn_summary"]));
-    for (const n of ["read", "write", "edit", "bash", "start_task", "message_task", "list_tasks", "propose_chip"]) expect(names).not.toContain(n);
+    // File tools with full paths since POLISH-222 (`chat-files.test.ts`).
+    expect(names).toEqual(expect.arrayContaining(["read", "write", "edit", "bash"]));
+    for (const n of ["start_task", "message_task", "list_tasks", "propose_chip"]) expect(names).not.toContain(n);
     expect(toolResults(manager, s.id).map((r) => [r.toolName, r.isError, r.text])).toEqual([
       ["mcp__fake__echo", false, "hi chat"],
       // The instance the settings start without a folder (in the fallback folder), the one they show.
@@ -186,7 +188,7 @@ describe("tools for the model", () => {
     expect(manager.mcpFolderBusy(null)).toBe(false);
   });
 
-  test("a chat in Code Mode: the `script` tool says nothing about files", async () => {
+  test("a chat in Code Mode: the `script` file functions take full paths and `bash` runs in the home folder (POLISH-222)", async () => {
     const { manager, llm, registry } = await setup();
     await registry.setSettings({ mode: "code" });
     llm("chat code").reply({ text: ["ok"] });
@@ -194,7 +196,10 @@ describe("tools for the model", () => {
     await settled(manager, s.id);
     const script = llm("chat code").calls[0]!.tools!.find((t) => t.name === "script")!;
     expect(script.description).toContain("mcp.");
-    for (const word of ['read("a.ts")', "files", "edits"]) expect(script.description).not.toContain(word);
+    expect(script.description).not.toContain('read("a.ts")');
+    expect(script.description).not.toContain("in the project folder");
+    expect(script.description).toContain("Paths are full: absolute or starting with ~");
+    expect(script.description).toContain("Runs a shell command in the home folder");
   });
 
   test("the model sees the tools with description and schema; a call reaches the server in the session's folder", async () => {

@@ -20,8 +20,12 @@ import { createTools } from "./tools/index.ts";
 let root: string;
 let repo: string;
 const managers: SessionManager[] = [];
+// The machine's git settings stay out: a global filter (for example git-lfs) makes `git diff` ask, as it should.
+const savedGitEnv = { global: process.env.GIT_CONFIG_GLOBAL, nosystem: process.env.GIT_CONFIG_NOSYSTEM };
 
 beforeEach(async () => {
+  process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
   root = await realpath(await mkdtemp(join(tmpdir(), "gremlin-role-texts-")));
   repo = join(root, "repo");
   await mkdir(repo);
@@ -34,6 +38,10 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const m of managers.splice(0)) await m.shutdown();
   await rm(root, { recursive: true, force: true });
+  for (const [key, value] of [["GIT_CONFIG_GLOBAL", savedGitEnv.global], ["GIT_CONFIG_NOSYSTEM", savedGitEnv.nosystem]] as const) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
 });
 
 function manager(streamFn: StreamFn): SessionManager {

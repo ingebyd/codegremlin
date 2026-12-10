@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 52;
+export const PROTOCOL_VERSION = 53;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -73,7 +73,8 @@ export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, Ca
 // `imageServers.list`, `imageServers.start`, `imageServers.stop`, the `imageServers` answer and event, errors
 // `image_gen_settings_invalid`, `image_server_failed`); 51 IMG-209 (`ImageServerInfo.models` of a ComfyUI); 52 CHIP-217
 // (background subagents: `SessionMeta.subagents`, `PermissionRequest.subagent`, `MessageSource.subagent`, `subagent` of a
-// `taskReport` origin).
+// `taskReport` origin); 53 POLISH-222 (a chat's file tools: permission reasons `chat_change`,
+// `sensitive_path` and `hard_link`).
 
 /** A tool call the model is still writing (POLISH-175): what a client shows in place of its card until it is whole. */
 export interface ToolCallProgress {
@@ -850,7 +851,23 @@ export type PermissionReasonCode =
    * not marked read-only, `start_task` or `message_task` is asked about in Запрос and Авто, never with «Всегда».
    * params: { role, tool }
    */
-  | "role_limit";
+  | "role_limit"
+  /**
+   * Protocol 53 (POLISH-222): in a chat, `write`, `edit` and every `bash` call ask in Авто too (only Bypass runs them
+   * without asking); «Всегда» is a rule of that chat. params: { tool }
+   */
+  | "chat_change"
+  /**
+   * Dangerous (protocol 53, POLISH-222): in a chat, a read, write or command reaches a protected place: the daemon's data
+   * folder (`GREMLIN_HOME`: keys, sessions, memory) or a store of the user's credentials (`~/.ssh`, `~/.aws` and the
+   * like), symlinks followed. Asked in Запрос and Авто, `read` too, never with «Всегда». params: { path } (physical path)
+   */
+  | "sensitive_path"
+  /**
+   * Dangerous (protocol 53, POLISH-222): in a chat, a read or change of a file that has another hard link: its other
+   * name may be in a protected place. Asked in Запрос and Авто, `read` too, never with «Всегда». params: { path }
+   */
+  | "hard_link";
 
 export interface PermissionReason {
   code: PermissionReasonCode;

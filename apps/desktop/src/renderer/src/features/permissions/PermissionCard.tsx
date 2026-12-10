@@ -15,7 +15,7 @@ import { alwaysText, consequenceText, reasonMcp, reasonsText, requestSubject, we
 import s from "./PermissionCard.module.css";
 
 export interface PermissionCardProps {
-  request: Pick<PermissionRequest, "tool" | "args" | "dangerous" | "reasons" | "alwaysRules" | "mcp" | "subagent">;
+  request: Pick<PermissionRequest, "tool" | "args" | "dangerous" | "reasons" | "alwaysRules" | "mcp" | "subagent"> & { project?: string };
   onReply?(decision: PermissionDecision): void;
   /** An answer is on its way: the buttons wait for the daemon. */
   busy?: boolean;
@@ -114,7 +114,7 @@ function RequestRow({ request, onReply, busy }: PermissionCardProps) {
           variant="ghost"
           size="compact"
           className={s.always}
-          title={alwaysText(t, request.alwaysRules)}
+          title={alwaysText(t, request.alwaysRules, request.project)}
           disabled={busy}
           onClick={() => onReply?.("always")}
         >

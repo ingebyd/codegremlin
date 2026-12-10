@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { lstat, mkdir, realpath, rm } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
   Agent,
@@ -81,7 +82,7 @@ import {
 import type { McpToolSet } from "./mcp/tools.ts";
 import { callLines, createMcpDescribeTool, findTool, MAX_DESCRIBED_DIRECT, MCP_DESCRIBE_TOOL, promoteDescribed, type DescribePlan, type McpCodeTool } from "./mcp/codemode.ts";
 import { DEFAULT_CONTEXT_WINDOW, LOCAL_CONNECTION_ID, localModel } from "./models.ts";
-import { browserNavigateTarget, decide, type CallContext, type Decision } from "./permissions/policy.ts";
+import { browserNavigateTarget, chatProtectedPaths, decide, type CallContext, type Decision } from "./permissions/policy.ts";
 import { isPermissionMode, PermissionRules } from "./permissions/store.ts";
 import { REASONING_LEVEL, type RunSettings } from "./profiles.ts";
 import { MAX_PROMPT_IMAGE_BASE64, MAX_RESULT_IMAGE_BASE64, MAX_RESULT_IMAGES, MAX_RESULT_IMAGES_BASE64, MAX_SNAPSHOT_IMAGES_BASE64, type PromptImage } from "./protocol.ts";
@@ -236,7 +237,7 @@ import {
 import { CHIP_TITLE_MAX_TOKENS, CHIP_TITLE_TIMEOUT_MS, chipBrief, chipTitleContext, cleanChipTitle, fallbackChipTitle } from "./chip-start.ts";
 
 /** Tool factory contract shared with CORE-002 (`src/tools/index.ts`). */
-export type ToolsFactory = (opts: { cwd: string; canEdit?: () => boolean }) => AgentTool<any>[];
+export type ToolsFactory = (opts: { cwd: string; canEdit?: () => boolean; fullPaths?: boolean }) => AgentTool<any>[];
 
 /** What a turn's start got from its model wait (CONN-140): `settle` ends a «model loading» status at the first output. */
 export interface ModelWake {
@@ -368,6 +369,8 @@ export interface SessionManagerOptions {
         codeMode?: boolean;
         scratch?: boolean;
         chat?: boolean;
+        /** A chat's home folder (POLISH-222): where its `bash` runs and `~` leads. */
+        home?: string;
         memory?: string;
         search?: boolean;
         web?: boolean;
@@ -497,6 +500,15 @@ export interface SessionManagerOptions {
   worktreesDir?: string;
   /** Folder for the own folders of sessions without a folder (POLISH-078). Default: `<GREMLIN_HOME>/scratch`. */
   scratchDir?: string;
+  /**
+   * The user's home folder (POLISH-222): a chat's `bash` runs there and its `~` paths lead there. Default: `os.homedir()`.
+   */
+  home?: string;
+  /**
+   * A chat's protected places (POLISH-222): its file tools and commands reach them only through a dangerous card, `read`
+   * too. Default: `GREMLIN_HOME`, the daemon's folders above and the credential stores of `home` (`chatProtectedPaths`).
+   */
+  chatProtected?: readonly string[];
   /** Permission rules (SPEC 7, CONN-037). Default: the built-in lists, kept in memory only. */
   permissions?: PermissionRules;
   /**
@@ -542,7 +554,7 @@ export interface CreateSessionInput {
    */
   scratch?: boolean;
   /**
-   * A chat session (POLISH-113): no folder at all, made or picked; no file and chip tools. `cwd`, `inPlace`, `scratch`
+   * A chat session (POLISH-113): no folder at all, made or picked; no chip tools; file tools with full paths only (POLISH-222). `cwd`, `inPlace`, `scratch`
    * and `chipModel` are ignored. Root sessions only.
    */
   chat?: boolean;
@@ -1044,6 +1056,10 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
   private gitTail: Promise<unknown> = Promise.resolve();
   private readonly worktreesDir: string;
   private readonly scratchDir: string;
+  /** The user's home folder: a chat's `bash` and `~` (POLISH-222). */
+  private readonly home: string;
+  /** A chat's protected places (POLISH-222). */
+  private readonly chatProtected: readonly string[];
   /** Folder of the chat sessions' drawings (DES-142, DES-144). */
   private readonly designsDir: string;
   /** Folder of the user messages' images of sessions other than chats (POLISH-176). */
@@ -1090,6 +1106,10 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     this.scratchDir = resolve(opts.scratchDir ?? join(gremlinHome(), "scratch"));
     this.designsDir = resolve(opts.designsDir ?? designsDir(gremlinHome()));
     this.imagesDir = resolve(opts.imagesDir ?? join(gremlinHome(), IMAGES_DIR));
+    this.home = resolve(opts.home ?? homedir());
+    this.chatProtected = opts.chatProtected ?? [
+      ...new Set([resolve(gremlinHome()), this.worktreesDir, this.scratchDir, this.designsDir, this.imagesDir, ...chatProtectedPaths(this.home)]),
+    ];
     this.canvases = new CanvasService({
       rootOf: (id) => this.designRootRef(id),
       emit: (msg) => this.emit(msg),
@@ -4111,7 +4131,8 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
   private async callContext(s: LiveSession, tool: string, args: unknown, toolCallId?: string, signal?: AbortSignal): Promise<CallContext> {
     const { cwd, worktree, permissionMode } = s.meta;
     const call: CallContext = { mode: permissionMode, tool, args, cwd, scope: worktree ?? cwd, project: await this.projectOf(s) };
-    if (s.meta.chat) call.chat = true;
+    // A chat (POLISH-222): full paths from the home folder, no worktree, its protected places.
+    if (s.meta.chat) Object.assign(call, { chat: true, cwd: this.home, scope: "/", protect: this.chatProtected });
     const m = s.mcp?.calls.get(tool);
     if (m) call.mcp = { server: m.server, scope: m.scope, tool: m.tool, readOnly: m.readOnly };
     // Web data in the context (WEB-135 layer 3, WEB-137): its risky calls ask, naming the latest read.
@@ -5141,10 +5162,11 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     // Its compactions' summaries count too (M6).
     meta.usage = compactions.reduce((sum, r) => (r.usage ? addUsage(sum, usageOfCounts(r.usage)) : sum), sumUsage(messages));
     if (discardedUsage) meta.usage = addUsage(meta.usage, discardedUsage);
-    // A chat session has no folder for file tools (POLISH-113).
     // The file tools ask whether `edit` is there now (the edit mode changes per run): set once the session is made.
+    // A chat (POLISH-222) has them with full paths only, `bash` in the user's home folder.
     let live: LiveSession | undefined;
-    const tools = meta.chat ? [] : this.toolsFactory({ cwd: meta.cwd, canEdit: () => live?.editMode !== "write" });
+    const canEdit = () => live?.editMode !== "write";
+    const tools = this.toolsFactory(meta.chat ? { cwd: this.home, fullPaths: true, canEdit } : { cwd: meta.cwd, canEdit });
     // One level of nesting: chips never get the chip tools. A session without a folder has no repository for them.
     if (!isChip && !isSub && !folderless(meta) && this.opts.taskTools !== false) tools.push(...createTaskTools(this, meta.id));
     // Background subagents (CHIP-217): where chips are; a subagent's own result comes back to this session.
@@ -5208,7 +5230,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       initialState: {
         systemPrompt:
           typeof prompt === "function"
-            ? prompt({ cwd: meta.cwd, isChip, ...(isSub ? { subagent: true } : {}), editMode: "edit", ...placeOf(meta), ...roleOfPrompt(meta), ...(memory !== undefined ? { memory } : {}), ...(meta.chat && chatIndex ? { search: true } : {}), ...(webOn ? { web: true } : {}), ...(this.opts.browserTools === true && !isSub ? { browser: true } : {}), ...(this.opts.canvasTools === true && !isSub ? { canvas: true } : {}), ...(this.opts.imageTools === true ? { imageGen: true } : {}) })
+            ? prompt({ cwd: meta.cwd, isChip, ...(isSub ? { subagent: true } : {}), editMode: "edit", ...placeOf(meta), ...(meta.chat ? { home: this.home } : {}), ...roleOfPrompt(meta), ...(memory !== undefined ? { memory } : {}), ...(meta.chat && chatIndex ? { search: true } : {}), ...(webOn ? { web: true } : {}), ...(this.opts.browserTools === true && !isSub ? { browser: true } : {}), ...(this.opts.canvasTools === true && !isSub ? { canvas: true } : {}), ...(this.opts.imageTools === true ? { imageGen: true } : {}) })
             : (prompt ?? ""),
         model,
         tools: webOn ? [...tools, ...webTools] : tools,
@@ -6390,7 +6412,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     const code = s.mcp?.code;
     if (code) {
       const script = createScriptTool({
-        cwd: s.meta.cwd,
+        ...(s.meta.chat ? { cwd: this.home, fullPaths: true } : { cwd: s.meta.cwd }),
         tools: [...core, ...extra],
         mcp: code,
         gate: this.scriptGate(s),
@@ -6431,6 +6453,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       editMode: s.editMode,
       codeMode: !!s.mcp?.code,
       ...placeOf(s.meta),
+      ...(s.meta.chat ? { home: this.home } : {}),
       ...roleOfPrompt(s.meta, this.switchableRoles(s).length > 0),
       ...(s.memory !== undefined ? { memory: s.memory } : {}),
       ...(s.meta.chat && this.opts.chatIndex ? { search: true } : {}),

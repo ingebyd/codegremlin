@@ -8,6 +8,11 @@
 // Dangerous (red card, no «Всегда»): a denylist command, or anything outside the session's worktree.
 // Project rules from «Всегда» let through what they cover in ask and auto, never a dangerous call.
 //
+// A chat (POLISH-222) has no worktree: its file tools take full paths and `bash` runs in the home folder. `read` runs;
+// `write`, `edit` and every `bash` call ask in ask and auto (`chat_change` in auto, the allowlist does not count), a
+// rule of the chat from «Всегда» lets them through. A path in a protected place (`CallContext.protect`: the daemon's
+// data folder, credential stores) is dangerous, `read` too; `.git` internals and denylist commands as in a project.
+//
 // MCP tools (MCP-048): ask asks every call; auto lets through the tools their server marks read-only
 // (`readOnlyHint: true`) and asks the rest; «Всегда» is a project rule on that one tool (`mcpTool`).
 //
@@ -33,15 +38,16 @@ import { execFile, spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { canvasArg, CANVAS_WRITE_TOOLS } from "../canvas/tools.ts";
-import { resolvePath } from "../tools/common.ts";
+import { fullPath, resolvePath } from "../tools/common.ts";
 import { isRoleId, roleDef } from "../roles.ts";
 import type { McpScope, PermissionMode, PermissionReason, PermissionRule, RoleId, RoleWrites } from "../protocol.ts";
 import { isIP } from "node:net";
 import { addressKind, isLoopbackName } from "../web/address.ts";
 import { addressesOf, bareHost, inspectTarget, parseUrl, type Resolver, systemResolver } from "../web/net.ts";
 import { analyzeBash, type AnalyzeContext, type BashAnalysis } from "./analyze.ts";
-import { gitMetadataPath, outsidePath, physicalPath } from "./paths.ts";
+import { gitMetadataPath, outsidePath, physicalPath, protectedPath } from "./paths.ts";
 import { commandRule, hasUnsafeArgs, isValidPattern, patternWords, programName, sameRule, startsWith } from "./rules.ts";
 import type { PermissionRules } from "./store.ts";
 
@@ -73,8 +79,17 @@ export interface CallContext {
     resolve?: Resolver;
     signal?: AbortSignal;
   };
-  /** The session is a chat (POLISH-113): no folder; the point edits of a drawing reach only its drawings folder. */
+  /**
+   * The session is a chat (POLISH-113): no folder; the point edits of a drawing reach only its drawings folder. Its file
+   * tools (POLISH-222) take full paths only, `cwd` is the user's home folder (where `bash` runs and `~` leads) and
+   * `scope` is `/`: `read` runs, `write`, `edit` and `bash` ask in every mode but Bypass.
+   */
   chat?: boolean;
+  /**
+   * A chat's protected places (POLISH-222): the daemon's data folder and the stores of the user's credentials, absolute.
+   * A file call or a command that reaches one is dangerous (`sensitive_path`), `read` included.
+   */
+  protect?: readonly string[];
   /** The turn read web content (WEB-135, layer 3): the `web_tainted` reason its risky calls are asked with. */
   taint?: PermissionReason;
   /**
@@ -115,6 +130,68 @@ export type Decision =
  */
 const ALWAYS_ALLOWED = new Set(["browser_read", "browser_find", "browser_scroll", "browser_screenshot", "browser_console", "browser_network", "browser_tabs", "start_task", "message_task", "list_tasks", "start_subagent", "list_subagents", "ask_user", "ask_parent", "notify_parent", "chapter", "update_plan", "propose_chip", "turn_summary", "script", "mcp_search", "mcp_describe", "memory_read", "memory_write", "chats_search", "chat_read", "web_search", "design_list", "design_read", "design_write", "design_show", "tools_enable", "canvas_read", "canvas_show", "skill_read", "color_contrast", "role_switch", "image_servers", "image_server_stop", "image_models", "image_generate", "image_free"]);
 const FILE_EDIT_TOOLS = new Set(["write", "edit"]);
+/**
+ * Stores of the user's credentials in the home folder (POLISH-222): a chat's protected places next to the daemon's own
+ * folders. Relative to the home folder. The app's default and former data folders and its window's data (the built-in
+ * browser's sign-ins) count whatever `GREMLIN_HOME` says.
+ */
+export const CHAT_PROTECTED: readonly string[] = [
+  ".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", ".docker/config.json", ".netrc",
+  ".git-credentials", ".npmrc", ".pypirc", ".omlx/settings.json", ".password-store", ".local/share/keyrings", ".config/op",
+  ".cargo/credentials", ".cargo/credentials.toml", ".terraform.d/credentials.tfrc.json", ".zsh_history", ".bash_history",
+  ".code-gremlin", ".coding-agent", "Library/Application Support/Code Gremlin", "Library/Application Support/desktop",
+  "Library/Keychains", "Library/Cookies", "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox",
+  // git-credential-store's second file (REL-224); `chatProtectedPaths` adds the one `XDG_CONFIG_HOME` names.
+  ".config/git/credentials",
+];
+
+/**
+ * A chat's protected places in `home` (POLISH-222): `CHAT_PROTECTED`, and git's credential store under
+ * `XDG_CONFIG_HOME`: an absolute folder as it is, a relative one from the home folder, where a chat's commands start
+ * (git takes it from its own folder).
+ */
+export function chatProtectedPaths(home: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const out = CHAT_PROTECTED.map((p) => join(home, p));
+  // Joined as text, not normalized (codex round 2): `link/..` leads where the filesystem says, `physicalPath` follows it.
+  const xdg = env.XDG_CONFIG_HOME;
+  if (xdg) out.push(`${isAbsolute(xdg) ? xdg : `${home}/${xdg}`}/git/credentials`);
+  return [...new Set(out)];
+}
+
+/**
+ * Programs a chat's «Всегда» rule may cover (REL-224): each touches only the files its words name, and runs no other
+ * program. An interpreter (`node`, `python`), a build tool or `git` (its credential helpers, its configuration) may read
+ * a protected file no word names; a program that walks a folder (`rg`, `find`, `du`, `grep -r`) or works out file names itself (`cp a dir/` writes
+ * `dir/a`, `diff dir1 dir2` reads their files, `mv` to another volume copies a folder) touches files the check never named, a hard link among them: such a call
+ * is allowed once.
+ */
+const CHAT_RULE_PROGRAMS = new Set([
+  "ls", "cat", "head", "tail", "wc", "pwd", "echo", "true", "false", "cd", "pushd", "popd", "grep", "egrep", "fgrep",
+  "stat", "which", "mkdir", "rmdir", "touch", "rm", "basename", "dirname", "realpath", "readlink",
+]);
+/** Short flags that make a program of `CHAT_RULE_PROGRAMS` walk folders (`grep -d recurse` too). */
+const CHAT_WALK_LETTERS: Record<string, string> = { grep: "rRd", egrep: "rRd", fgrep: "rRd", ls: "R", rm: "rR" };
+/** Long options that walk folders or read a list of more files; GNU takes any unambiguous prefix (`--rec`, `--files0`). */
+const CHAT_WALK_LONGS = ["--recursive", "--dereference-recursive", "--directories", "--archive", "--files0-from", "--files-from"];
+
+/** Whether a chat's rule may cover `argv` (REL-224): a program of `CHAT_RULE_PROGRAMS` that walks no folder and reads no list of files. */
+function chatRuleCommand(argv: readonly string[]): boolean {
+  const name = programName(argv[0] ?? "");
+  if (!CHAT_RULE_PROGRAMS.has(name)) return false;
+  // grep adds the options of `GREP_OPTIONS` (macOS grep still reads it), which `bash` inherits: `-r` may hide there.
+  if (CHAT_WALK_LETTERS[name]?.includes("d") && process.env.GREP_OPTIONS) return false;
+  const letters = CHAT_WALK_LETTERS[name] ?? "";
+  // Every word, also after `--`: it may be an option's value (`grep -e -- -r`), and a doubt only costs the rule.
+  for (const a of argv.slice(1)) {
+    if (a === "--") continue;
+    if (a.startsWith("--")) {
+      const opt = a.split("=", 1)[0]!;
+      if (opt.length > 2 && CHAT_WALK_LONGS.some((full) => full.startsWith(opt))) return false;
+    } else if (a.startsWith("-") && [...a.slice(1)].some((c) => letters.includes(c))) return false;
+  }
+  return true;
+}
+
 /** Point edits of a drawing (CNV-170): their file is `args.file`, trimmed as the tool trims it. */
 const DESIGN_EDIT_TOOLS = new Set(["design_edit", "design_insert", "design_remove"]);
 
@@ -129,6 +206,12 @@ export function taintedCall(call: Pick<CallContext, "tool" | "mcp"> & { args?: u
 
 export async function decide(call: CallContext, rules: PermissionRules, home: string = homedir()): Promise<Decision> {
   if (call.mode === "bypass") return { allow: true };
+  // A chat's `~` is its `cwd` (POLISH-222): the home folder its tools and commands use.
+  if (call.chat) {
+    home = call.cwd;
+    // A path the tool refuses (relative, POLISH-222): no card, the model reads the error and fixes the call.
+    if ((call.tool === "read" || FILE_EDIT_TOOLS.has(call.tool)) && chatToolPath(call, (call.args as { path?: unknown } | null | undefined)?.path) === null) return { allow: true };
+  }
   const decision = await decideMode(call, rules, home);
   const extra: PermissionReason[] = [];
   if (call.taint && taintedCall(call)) extra.push(call.taint);
@@ -163,10 +246,31 @@ const analyses = new WeakMap<CallContext, Map<string, Promise<BashAnalysis>>>();
 function analyzeOnce(call: CallContext, command: string, ctx: AnalyzeContext): Promise<BashAnalysis> {
   let own = analyses.get(call);
   if (!own) analyses.set(call, (own = new Map()));
-  const key = JSON.stringify([command, ctx.cwd, ctx.root, ctx.home, ctx.deny]);
+  const key = JSON.stringify([command, ctx.cwd, ctx.root, ctx.home, ctx.deny, ctx.protect ?? []]);
   let made = own.get(key);
   if (!made) own.set(key, (made = analyzeBash(command, ctx)));
   return made;
+}
+
+/** A chat's protected places (POLISH-222) as the filesystem has them, made once per decision. */
+const protectedRoots = new WeakMap<CallContext, Promise<string[]>>();
+function protectOf(call: CallContext): Promise<string[]> {
+  let made = protectedRoots.get(call);
+  if (!made) {
+    made = Promise.all((call.protect ?? []).map((p) => physicalPath(p).catch(() => p)));
+    protectedRoots.set(call, made);
+  }
+  return made;
+}
+
+/** The full path a chat's file tool works on (POLISH-222), or null when the tool refuses it (relative, not a string). */
+function chatToolPath(call: CallContext, path: unknown): string | null {
+  if (typeof path !== "string") return null;
+  try {
+    return fullPath(call.cwd, path);
+  } catch {
+    return null;
+  }
 }
 
 /** Whether `call` may change files its role does not write (ROLE-186, `CallContext.roleLimit`). */
@@ -185,7 +289,7 @@ async function changesFiles(call: CallContext, rules: PermissionRules, home: str
     // PM writes its plan documents: a Markdown file, as the filesystem has it (a link named `.md` to code is code, and
     // a file with another hard link may be code under its other name).
     const path = typeof (call.args as { path?: unknown } | null | undefined)?.path === "string" ? (call.args as { path: string }).path : "";
-    const real = await physicalPath(resolvePath(call.cwd, path));
+    const real = await physicalPath(call.chat ? (chatToolPath(call, path) ?? "") : resolvePath(call.cwd, path));
     if (!/\.md$/i.test(real)) return true;
     const links = await stat(real).then((st) => st.nlink, () => 1);
     return links > 1;
@@ -196,7 +300,7 @@ async function changesFiles(call: CallContext, rules: PermissionRules, home: str
   if (call.tool === "image_server_start") return true;
   if (call.tool !== "bash") return false;
   const command = typeof (call.args as { command?: unknown } | null | undefined)?.command === "string" ? (call.args as { command: string }).command : "";
-  const analysis = await analyzeOnce(call, command, { cwd: call.cwd, root: await physicalPath(call.scope), home, deny: rules.denyList() });
+  const analysis = await analyzeOnce(call, command, { cwd: call.cwd, root: await physicalPath(call.scope), home, deny: rules.denyList(), protect: await protectOf(call) });
   if (analysis.writes.length > 0) return true;
   const readOnly = READ_ONLY_COMMANDS.map(patternWords);
   const unsafe = analysis.parts.some((p) => {
@@ -491,6 +595,28 @@ async function decideMode(call: CallContext, rules: PermissionRules, home: strin
     };
   }
 
+  // A chat's file tools (POLISH-222): full paths, no worktree; every change and command asks.
+  if (call.chat && (call.tool === "read" || FILE_EDIT_TOOLS.has(call.tool))) {
+    const path = chatToolPath(call, args.path);
+    // A relative path: the tool refuses it, nothing is read or written.
+    if (path === null) return { allow: true };
+    const hit = await protectedPath(path, "/", await protectOf(call));
+    if (hit) return { allow: false, dangerous: true, reasons: [{ code: "sensitive_path", params: { path: hit } }] };
+    // A file with another hard link: its other name may be in a protected place, which no path check sees.
+    const real = await physicalPath(path).catch(() => path);
+    if (await stat(real).then((st) => st.isFile() && st.nlink > 1, () => false)) return { allow: false, dangerous: true, reasons: [{ code: "hard_link", params: { path: real } }] };
+    if (call.tool === "read") return { allow: true };
+    const git = await gitMetadataPath(path, "/");
+    if (git) return { allow: false, dangerous: true, reasons: [{ code: "git_metadata", params: { path: git } }] };
+    if (projectRules.some((r) => r.kind === "edit")) return { allow: true };
+    return {
+      allow: false,
+      dangerous: false,
+      reasons: [{ code: call.mode === "ask" ? "ask_mode" : "chat_change", params: { tool: call.tool } }],
+      alwaysRules: [{ kind: "edit" }],
+    };
+  }
+
   if (call.tool === "read" || FILE_EDIT_TOOLS.has(call.tool) || DESIGN_EDIT_TOOLS.has(call.tool) || CANVAS_WRITE_TOOLS.has(call.tool)) {
     const path = DESIGN_EDIT_TOOLS.has(call.tool)
       ? typeof args.file === "string"
@@ -546,25 +672,32 @@ async function decideCommand(call: CallContext, rules: PermissionRules, home: st
     const git = outside ? null : await gitMetadataPath(cwd, "/");
     if (git) reasons.push({ code: "git_metadata", params: { path: git } });
   }
-  const analysis = await analyzeOnce(call, command, { cwd, root, home, deny: rules.denyList() });
+  const analysis = await analyzeOnce(call, command, { cwd, root, home, deny: rules.denyList(), protect: await protectOf(call) });
   for (const d of analysis.denied) reasons.push({ code: "denylist", params: { pattern: d.pattern, command: d.command } });
+  for (const path of analysis.protected) reasons.push({ code: "sensitive_path", params: { path } });
+  for (const path of analysis.hardLinks) reasons.push({ code: "hard_link", params: { path } });
   for (const path of analysis.outside) reasons.push({ code: "outside_worktree", params: { path } });
   for (const path of analysis.gitMetadata) reasons.push({ code: "git_metadata", params: { path } });
   const dangerous = reasons.length > 0;
   const allow = rules.allowList().map(patternWords);
+  // A chat (POLISH-222) asks about every command in auto too: the allowlist is for a session's own worktree.
+  // A chat's rule (REL-224) covers only a command whose files the check sees in its words: an interpreter (`node`,
+  // `python`) or `git` may read a protected file no word names.
+  const ruleFor = (argv: string[]) => !call.chat || chatRuleCommand(argv);
   const covered = (argv: string[] | null, noRule: boolean): boolean => {
     if (!argv || noRule || hasUnsafeArgs(argv)) return false;
-    if (call.mode === "auto" && allow.some((p) => startsWith(argv, p))) return true;
-    return projectRules.some((r) => r.kind === "command" && startsWith(argv, patternWords(r.prefix)));
+    if (call.mode === "auto" && !call.chat && allow.some((p) => startsWith(argv, p))) return true;
+    return ruleFor(argv) && projectRules.some((r) => r.kind === "command" && startsWith(argv, patternWords(r.prefix)));
   };
   const uncovered = analysis.parts.filter((p) => !covered(p.argv, p.noRule));
-  // Ask mode asks about every command; a project rule may cover all its parts.
-  const needAsk = dangerous || uncovered.length > 0 || (call.mode === "ask" && analysis.parts.length === 0);
+  // Ask mode (and a chat) asks about every command; a project rule may cover all its parts.
+  const needAsk = dangerous || uncovered.length > 0 || ((call.mode === "ask" || call.chat === true) && analysis.parts.length === 0);
   if (!needAsk) return { allow: true };
   if (call.mode === "ask") reasons.push({ code: "ask_mode", params: { tool: call.tool } });
+  else if (call.chat) reasons.push({ code: "chat_change", params: { tool: call.tool } });
   for (const p of uncovered) {
     if (p.argv === null) reasons.push({ code: "dynamic_command", params: { command: p.text } });
-    else if (call.mode === "auto") reasons.push({ code: "unknown_command", params: { command: p.text } });
+    else if (call.mode === "auto" && !call.chat) reasons.push({ code: "unknown_command", params: { command: p.text } });
   }
   const decision: Decision = { allow: false, dangerous, reasons };
   // «Всегда» only when every asked part can be a rule that would cover it next time.
@@ -573,7 +706,7 @@ async function decideCommand(call: CallContext, rules: PermissionRules, home: st
     const rule = commandRule(argv);
     return rule.kind === "command" && isValidPattern(rule.prefix) && startsWith(argv, patternWords(rule.prefix));
   };
-  if (!dangerous && uncovered.length > 0 && uncovered.every((p) => p.argv !== null && !p.noRule && !hasUnsafeArgs(p.argv) && ruleFits(p.argv))) {
+  if (!dangerous && uncovered.length > 0 && uncovered.every((p) => p.argv !== null && !p.noRule && !hasUnsafeArgs(p.argv) && ruleFor(p.argv) && ruleFits(p.argv))) {
     const always: PermissionRule[] = [];
     for (const p of uncovered) {
       const rule = commandRule(p.argv!);

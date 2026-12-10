@@ -378,6 +378,19 @@
   font-size: 13px;
   line-height: normal;
 }
+/* A note under the bar (REL-224): the bar grows to a second line. */
+.queueWithNote {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  height: auto;
+  min-height: 36px;
+  padding-block: 8px;
+}
+.queueNote {
+  flex-basis: 100%;
+  color: var(--text-3);
+  font-size: 12px;
+}
 .queueCount {
   flex: none;
   color: var(--text-1);

@@ -80,6 +80,8 @@ export type ScriptCallEvent =
 export interface ScriptToolOptions {
   /** Folder `read` resolves paths against (the session's). */
   cwd: string;
+  /** A chat (POLISH-222): `cwd` is the home folder and the file functions take full paths only, as the file tools do. */
+  fullPaths?: boolean;
   /** The tools the script may call. Only `read`, `write`, `edit` and `bash` are exposed. */
   tools: AgentTool<any>[];
   /** The session's MCP tools (Code Mode). */
@@ -173,8 +175,8 @@ function mcpSection(tools: ScriptMcpTool[]): string[] {
   ];
 }
 
-function describe(names: string[], mcp: ScriptMcpTool[]): string {
-  // Without file functions (a chat, POLISH-113) nothing about files: only the MCP tools are there to call.
+function describe(names: string[], mcp: ScriptMcpTool[], fullPaths = false): string {
+  // Without file functions (a chat before POLISH-222) nothing about files: only the MCP tools are there to call.
   const files = names.length > 0;
   return [
     "Run JavaScript in a sandbox to do several tool calls in one step. The code is an async function body",
@@ -184,9 +186,11 @@ function describe(names: string[], mcp: ScriptMcpTool[]): string {
       ? "Use it to read or search many files, apply several edits, call tools in a loop and filter their results."
       : "Use it to call tools in a loop and filter their results.",
     files
-      ? "No Node.js APIs: no require, fs, process, fetch or timers; use the functions below. Positional calls work too: read(\"a.ts\")."
+      ? fullPaths
+        ? "No Node.js APIs: no require, fs, process, fetch or timers; use the functions below. Positional calls work too: read(\"~/notes.txt\").\nPaths are full: absolute or starting with ~ (the home folder); bash runs in the home folder."
+        : "No Node.js APIs: no require, fs, process, fetch or timers; use the functions below. Positional calls work too: read(\"a.ts\")."
       : "No Node.js APIs: no require, fs, process, fetch or timers; use the functions below.",
-    ...(files ? ["", "```ts", ...names.map((n) => DECLARATIONS[n]!), "```"] : []),
+    ...(files ? ["", "```ts", ...names.map((n) => (fullPaths ? DECLARATIONS[n]!.replace("in the project folder", "in the home folder") : DECLARATIONS[n]!)), "```"] : []),
     ...mcpSection(mcp),
   ].join("\n");
 }
@@ -275,7 +279,7 @@ export function createScriptTool(opts: ScriptToolOptions): AgentTool<typeof para
   return {
     name: "script",
     label: "Script",
-    description: describe(names, mcpTools),
+    description: describe(names, mcpTools, opts.fullPaths === true),
     parameters,
     // Its calls change files and run commands: never alongside other tools of the batch.
     executionMode: "sequential",
@@ -406,7 +410,7 @@ export function createScriptTool(opts: ScriptToolOptions): AgentTool<typeof para
               return callTool(name, toArgs(name, args), tool, async (valid, id) =>
                 // Raw text inside a script: line numbers would break parsing, and writing it back.
                 name === "read"
-                  ? readRawText(opts.cwd, String(valid.path), { offset: valid.offset as number | undefined, limit: valid.limit as number | undefined }, inner)
+                  ? readRawText({ cwd: opts.cwd, fullPaths: opts.fullPaths === true }, String(valid.path), { offset: valid.offset as number | undefined, limit: valid.limit as number | undefined }, inner)
                   : resultText(await tool.execute(id, valid, inner)),
               );
             }),

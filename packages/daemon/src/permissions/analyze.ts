@@ -1,10 +1,10 @@
 // What a bash command would do, as far as the permission check needs to know (SPEC 7): the simple
 // commands it runs (wrappers like `xargs` or `sh -c` unwrapped), the denylist patterns they match and
 // the paths outside the session's worktree they touch.
-import { lstat } from "node:fs/promises";
+import { lstat, stat } from "node:fs/promises";
 import { isAbsolute, normalize } from "node:path";
 import { denyMatches, isSystemProgram, patternWords, programName } from "./rules.ts";
-import { gitMetadataPath, outsidePath, physicalPath } from "./paths.ts";
+import { gitMetadataPath, outsidePath, physicalPath, protectedPath } from "./paths.ts";
 import { expandHome, parseShell, type SimpleCommand, type Word } from "./shell.ts";
 
 export interface CommandPart {
@@ -27,6 +27,13 @@ export interface BashAnalysis {
   outside: string[];
   /** Paths inside git metadata (`.git`) the command names. */
   gitMetadata: string[];
+  /** Paths in a protected place (`AnalyzeContext.protect`, a chat: POLISH-222) the command touches. */
+  protected: string[];
+  /**
+   * Files with another hard link a command of a chat names (POLISH-222, REL-224): the other name may be in a protected
+   * place, which no path check sees. Physical paths.
+   */
+  hardLinks: string[];
   /**
    * Files the command writes by a redirect (`> f`, `>> f`, `&> f`, `<> f`), as written; not `/dev/null` and the like
    * (ROLE-186: a read-only role asks about them). A file named by an expansion is a part without `argv` instead.
@@ -42,6 +49,8 @@ export interface AnalyzeContext {
   home: string;
   /** Denylist patterns. */
   deny: readonly string[];
+  /** Protected places (physical paths, a chat: POLISH-222): a path in one is reported in `protected`. */
+  protect?: readonly string[];
 }
 
 /** Reserved words that only open or close a block: the command after them is what runs. */
@@ -56,12 +65,14 @@ const GLOB_LIMIT = 2000;
 
 /** Analyzes one bash command line for the permission check. */
 export async function analyzeBash(command: string, ctx: AnalyzeContext): Promise<BashAnalysis> {
-  const out: BashAnalysis = { parts: [], denied: [], outside: [], gitMetadata: [], writes: [] };
+  const out: BashAnalysis = { parts: [], denied: [], outside: [], gitMetadata: [], protected: [], hardLinks: [], writes: [] };
   const state: State = { cwds: [ctx.cwd], fallback: [], ctx, out, depth: 0 };
   await analyzeText(command, state);
   // Unique, in order.
   out.outside = [...new Set(out.outside)];
   out.gitMetadata = [...new Set(out.gitMetadata)];
+  out.protected = [...new Set(out.protected)];
+  out.hardLinks = [...new Set(out.hardLinks)];
   return out;
 }
 
@@ -190,6 +201,8 @@ async function analyzeArgv(words: Word[], text: string, withEnv: boolean, st: St
 
   st.optionLikeGlob = false;
   await checkOperands(rest, text, st);
+  // A chat (POLISH-222): a command that walks its current folder when it names none walks the home folder.
+  if (st.ctx.protect && walksCurrentFolder(name, rest)) for (const cwd of st.cwds) if (cwd !== null) await reaches(".", cwd, st);
   const unknownCwd = st.cwds.includes(null);
   const unknownArgs = dynamicArgs || unknownCwd || st.optionLikeGlob;
   st.out.parts.push({ text, argv: unknownArgs ? null : argv, noRule: withEnv });
@@ -325,8 +338,7 @@ async function changeDir(name: string, args: Word[], st: State, nextOp: string):
         continue;
       }
       next.push(real);
-      const outside = await outsidePath(real, "/", st.ctx.root);
-      if (outside) st.out.outside.push(outside);
+      await reaches(real, "/", st);
     }
   }
   if (nextOp === "&&") {
@@ -412,13 +424,154 @@ async function checkPath(value: string, _text: string, st: State, _isRedirect: b
   const cwds = isAbsolute(value) ? ["/"] : st.cwds;
   for (const cwd of cwds) {
     if (cwd === null) continue;
-    const outside = await outsidePath(value, cwd, st.ctx.root);
-    if (outside) st.out.outside.push(outside);
-    else {
+    if (!(await reaches(value, cwd, st))) {
       const git = await gitMetadataPath(value, cwd);
       if (git) st.out.gitMetadata.push(git);
     }
   }
+}
+
+/**
+ * Records where `path` leads when the check cares: outside the worktree, or (a chat, POLISH-222) into a protected place.
+ * True when it was recorded.
+ */
+async function reaches(path: string, cwd: string, st: State): Promise<boolean> {
+  const outside = await outsidePath(path, cwd, st.ctx.root);
+  if (outside) {
+    st.out.outside.push(outside);
+    return true;
+  }
+  // Only a chat has protected places (a project's list is empty).
+  if (!st.ctx.protect || st.ctx.protect.length === 0) return false;
+  // A command may walk a folder (`tar ~`, `rm -r ~/..`): one that holds a protected place counts too.
+  const hit = await protectedPath(path, cwd, st.ctx.protect, true);
+  if (hit) st.out.protected.push(hit);
+  else {
+    // A file with another hard link (REL-224): as for `read`, its other name may be in a protected place.
+    const real = await physicalPath(isAbsolute(path) ? path : `${cwd.replace(/\/+$/, "")}/${path}`).catch(() => null);
+    if (real !== null && (await stat(real).then((x) => x.isFile() && x.nlink > 1, () => false))) {
+      st.out.hardLinks.push(real);
+      return true;
+    }
+  }
+  return hit !== null;
+}
+
+/** Commands that search or walk folders: with no folder named, they walk the current one. */
+const PATTERN_WALKERS = new Set(["rg", "ag", "ack", "fd", "fdfind", "ug", "ugrep"]);
+const GREPS = new Set(["grep", "egrep", "fgrep", "zgrep"]);
+/**
+ * Short options that take no value, by program: any other option is taken to take one, so the word after it is no
+ * operand (a doubt makes the command walk, never the other way round).
+ */
+const FLAG_LETTERS: Record<string, string> = {
+  grep: "rRnNiIlLcvwxsqHhoEFGPazUZ", rg: "nNiIsSlcvwxuFPLHoz.qa", ag: "nNiIsSlcvwxuFLHoaQUzt", ack: "nNiIlLcvwxHhoQs",
+  fd: "HIsiLlpa0", ug: "rRnNiIlLcvwxsqHhoEFGPazUZ.", du: "ahskmgcxHLPA", tree: "adfilpsugDFCnhqNQrtvUJS", ls: "aAlRrthSFdi1GopnsCHL",
+};
+const FLAG_LONGS = new Set(["--recursive", "--dereference-recursive", "--hidden", "--no-ignore", "--follow", "--ignore-case", "--line-number", "--files", "--files-with-matches", "--count", "--invert-match", "--word-regexp", "--fixed-strings", "--all", "--human-readable", "--summarize"]);
+/** grep's `-d ACTION`: anything but `read` or `skip` (or a prefix of one) is taken for `recurse`. */
+const recurses = (action: string | undefined) => !action || !("read".startsWith(action) || "skip".startsWith(action));
+/** Programs whose `-e` / `-f` (`--regexp`, `--file`) give the pattern (`fd -e` is an extension). */
+const PATTERN_OPTIONS = new Set(["grep", "rg", "ug", "ack"]);
+const FLAG_ALIASES: Record<string, string> = { egrep: "grep", fgrep: "grep", zgrep: "grep", fdfind: "fd", ugrep: "ug" };
+
+/**
+ * True when the command walks its current folder because it names no folder (POLISH-222): `rg token`, `find -name x`,
+ * `grep -r x`, `du`, `ls -R`, `git grep --no-index x`. Fails closed: an option it does not know takes the next word.
+ */
+function walksCurrentFolder(name: string, args: Word[]): boolean {
+  if (name === "git") {
+    // git's own options may take a value (`-C dir`, `-c k=v`) and `grep.fallbackToNoIndex` may make it walk any folder:
+    // any word `grep` is taken for the subcommand, and with no folder named it walks the current one.
+    const sub = args.findIndex((w) => w.value === "grep");
+    return sub !== -1 && walksCurrentFolder("rg", args.slice(sub + 1).filter((w) => !(w.value.length > 4 && "--no-index".startsWith(w.value))));
+  }
+  if (name === "find") return args.length === 0 || args[0]!.value.startsWith("-") || args[0]!.value === "(" || args[0]!.value === "!";
+  const base = FLAG_ALIASES[name] ?? name;
+  const table = FLAG_LETTERS[base];
+  if (table === undefined) return false;
+  let patternGiven = false;
+  let recursive = false;
+  // Letters that make the program walk folders (REL-224): `ls -r` only reverses the order, `ls -R` walks.
+  const walkLetters = base === "ls" ? "R" : "rR";
+  /**
+   * A word that turns recursion on when read as an option: `-r`, `-nr`, `--rec`, `--recursive`, and for grep
+   * `--directories=recurse`, `-drecurse` (a mode in the next word counts as one that walks).
+   */
+  const recursionFlag = (w: string | undefined): boolean => {
+    if (w === undefined || !w.startsWith("-") || w === "-" || w === "--") return false;
+    if (w.startsWith("--")) {
+      const opt = w.split("=", 1)[0]!;
+      if (opt.length <= 2) return false;
+      if ("--recursive".startsWith(opt) || "--dereference-recursive".startsWith(opt)) return true;
+      return GREPS.has(name) && "--directories".startsWith(opt) && recurses(w.includes("=") ? w.slice(w.indexOf("=") + 1) : undefined);
+    }
+    const letters = w.slice(1);
+    const d = GREPS.has(name) ? letters.indexOf("d") : -1;
+    if (d >= 0 && recurses(letters.slice(d + 1) || undefined)) return true;
+    return [...(d >= 0 ? letters.slice(0, d) : letters)].some((c) => walkLetters.includes(c));
+  };
+  /** Words a doubtful option takes after it (codex round 2): grep's `--directories recurse`, `-d recurse` take one more. */
+  const valueWords = (w: string | undefined): number => {
+    if (w === undefined || !GREPS.has(name) || !w.startsWith("-")) return 0;
+    if (w.startsWith("--")) return w.length > 2 && !w.includes("=") && "--directories".startsWith(w) ? 1 : 0;
+    return w.endsWith("d") && w.length > 1 ? 1 : 0;
+  };
+  const operands: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i]!.value;
+    if (v === "--") {
+      operands.push(...args.slice(i + 1).map((w) => w.value));
+      break;
+    }
+    if (!v.startsWith("-") || v === "-") {
+      operands.push(v);
+      continue;
+    }
+    if (v.startsWith("--")) {
+      const [opt, value] = v.split("=", 2) as [string, string | undefined];
+      // GNU options may be cut short (`--rec`, `--direct=rec`): a prefix counts.
+      const prefix = (full: string) => opt.length > 2 && full.startsWith(opt);
+      if (PATTERN_OPTIONS.has(base) && (prefix("--regexp") || prefix("--file"))) patternGiven = true;
+      if (prefix("--recursive") || prefix("--dereference-recursive") || (prefix("--directories") && recurses(value ?? args[i + 1]?.value))) recursive = true;
+      if (value === undefined && !FLAG_LONGS.has(opt)) {
+        // Taken to take the next word as its value, which may as well be an option of its own (REL-224:
+        // `--line-buffered -r`): a doubt counts as a walk. A pattern option's value is the pattern (`--regexp -r`).
+        const pattern = PATTERN_OPTIONS.has(base) && (prefix("--regexp") || prefix("--file"));
+        if (!pattern && recursionFlag(args[i + 1]?.value)) {
+          recursive = true;
+          // Its own value is no operand either: fewer operands only make the walk more likely.
+          i += valueWords(args[i + 1]?.value);
+        }
+        i++;
+      }
+      continue;
+    }
+    const letters = v.slice(1);
+    for (let k = 0; k < letters.length; k++) {
+      const c = letters[k]!;
+      if (walkLetters.includes(c)) recursive = true;
+      if (table.includes(c)) continue;
+      // A letter with a value: the rest of the word, or the next word.
+      if ((c === "e" || c === "f") && PATTERN_OPTIONS.has(base)) patternGiven = true;
+      if (c === "d" && GREPS.has(name) && recurses(letters.slice(k + 1) || args[i + 1]?.value)) recursive = true;
+      if (k === letters.length - 1) {
+        // The next word as a value: the same doubt as for a long option, but `grep -e -r` searches for "-r".
+        const pattern = (c === "e" || c === "f") && PATTERN_OPTIONS.has(base);
+        if (!pattern && recursionFlag(args[i + 1]?.value)) {
+          recursive = true;
+          // Its own value is no operand either: fewer operands only make the walk more likely.
+          i += valueWords(args[i + 1]?.value);
+        }
+        i++;
+      }
+      break;
+    }
+  }
+  const paths = PATTERN_WALKERS.has(FLAG_ALIASES[name] ?? name) || GREPS.has(name) ? operands.slice(patternGiven ? 0 : 1) : operands;
+  if (GREPS.has(name)) return recursive && paths.length === 0;
+  if (name === "ls") return recursive && paths.length === 0;
+  return paths.length === 0;
 }
 
 /** A glob: the folder it starts in, and every file it matches (a symlink among them may lead out). */
@@ -445,8 +598,7 @@ async function checkGlob(value: string, text: string, st: State): Promise<void> 
           st.out.parts.push({ text, argv: null, noRule: true });
           return;
         }
-        const outside = await outsidePath(`${dir}/${match}`, "/", st.ctx.root);
-        if (outside) st.out.outside.push(outside);
+        await reaches(`${dir}/${match}`, "/", st);
         // `*` expanding to a file named `-R` or `--pre=x` hands the command an option.
         if (firstGlob === 0 && !isAbsolute(value) && match.startsWith("-")) st.optionLikeGlob = true;
       }

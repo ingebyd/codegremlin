@@ -3,7 +3,7 @@ import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { Type } from "typebox";
 import { lintAfterWrite } from "../html-lint.ts";
 import type { HtmlLintSummary } from "../html-lint.ts";
-import { resolvePath, textResult, throwIfAborted, withFileLock, type ToolOptions } from "./common.ts";
+import { fullPathsNote, textResult, toolPath, throwIfAborted, withFileLock, type ToolOptions } from "./common.ts";
 
 const parameters = Type.Object({
   path: Type.String({ description: "File path" }),
@@ -197,13 +197,13 @@ export function createEditTool(opts: ToolOptions): AgentTool<typeof parameters, 
   return {
     name: "edit",
     label: "Edit",
-    description: "Replace one unique occurrence of old with new in a file. Include enough lines in old to make it unique.",
+    description: `Replace one unique occurrence of old with new in a file. Include enough lines in old to make it unique.${fullPathsNote(opts)}`,
     parameters,
     // A batch may hold several edits of one file: run them one at a time so none is lost.
     executionMode: "sequential",
     async execute(_id, params, signal) {
       throwIfAborted(signal);
-      const abs = resolvePath(opts.cwd, params.path);
+      const abs = toolPath(opts, params.path);
       const info = await stat(abs).catch(() => null);
       if (!info) throw new Error(`File not found: ${params.path}`);
       if (info.isDirectory()) throw new Error(`${params.path} is a directory, not a file`);

@@ -187,10 +187,12 @@ export interface QueueBarProps {
   onSendNow?(): void;
   onEdit?(): void;
   onRemove?(): void;
+  /** A line under the bar (REL-224): why the first message does not go by itself. */
+  note?: string | undefined;
 }
 
 /** «N сообщений в очереди» over the composer (7.3). */
-export function QueueBar({ count, first, onSendNow, onEdit, onRemove }: QueueBarProps) {
+export function QueueBar({ count, first, onSendNow, onEdit, onRemove, note }: QueueBarProps) {
   const { t } = useTranslation();
   const buttons = [
     { icon: CornerDownLeft, label: t("composer.queue.sendNow"), on: onSendNow },
@@ -198,7 +200,7 @@ export function QueueBar({ count, first, onSendNow, onEdit, onRemove }: QueueBar
     { icon: X, label: t("composer.queue.remove"), on: onRemove },
   ];
   return (
-    <div className={cx(s.queue, s.column)} data-stroke="line" role="status">
+    <div className={cx(s.queue, s.column, note && s.queueWithNote)} data-stroke="line" role="status">
       <span className={s.queueCount}>{t("composer.queue.count", { count })}</span>
       <span className={s.queueText}>{first}</span>
       {buttons.map((b) => (
@@ -206,6 +208,7 @@ export function QueueBar({ count, first, onSendNow, onEdit, onRemove }: QueueBar
           <Icon icon={b.icon} size={15} />
         </button>
       ))}
+      {note && <span className={s.queueNote}>{note}</span>}
     </div>
   );
 }

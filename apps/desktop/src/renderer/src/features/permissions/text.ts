@@ -77,6 +77,11 @@ export function consequenceText(t: TFunction, request: Pick<PermissionRequest, "
     if (r.code === "outside_worktree")
       return t(request.tool === "read" ? "permission.consequence.outside_worktree_read" : "permission.consequence.outside_worktree", { path: param(r, "path") });
     if (r.code === "git_metadata") return t("permission.consequence.git_metadata", { path: param(r, "path") || ".git" });
+    // A chat's protected place (POLISH-222): keys, passwords, the daemon's data.
+    if (r.code === "sensitive_path")
+      return t(request.tool === "read" ? "permission.consequence.sensitive_path_read" : "permission.consequence.sensitive_path", { path: param(r, "path") });
+    if (r.code === "hard_link")
+      return t(request.tool === "read" ? "permission.consequence.hard_link_read" : "permission.consequence.hard_link", { path: param(r, "path") });
     if (r.code === "web_local_address") {
       const host = param(r, "host");
       const address = param(r, "address");
@@ -112,18 +117,22 @@ export function webReasonLines(t: TFunction, request: Pick<PermissionRequest, "t
   return lines;
 }
 
-/** What «Всегда» lets through in the project from now on (the button's hint): «pnpm add …», all edits. */
-export function alwaysText(t: TFunction, rules: readonly PermissionRule[]): string {
+/**
+ * What «Всегда» lets through in the project from now on (the button's hint): «pnpm add …», all edits. A chat's rule
+ * (POLISH-222, `project` `chat:<id>`) holds in that chat only.
+ */
+export function alwaysText(t: TFunction, rules: readonly PermissionRule[], project = ""): string {
+  const chat = project.startsWith("chat:");
   const parts = rules.map((r) =>
     r.kind === "command"
       ? t("permission.alwaysRule.command", { prefix: r.prefix })
       : r.kind === "edit"
-        ? t("permission.alwaysRule.edit")
+        ? t(chat ? "permission.alwaysRule.editChat" : "permission.alwaysRule.edit")
         : r.kind === "mcpTool"
           ? t("permissionMcp.alwaysRule", { tool: r.tool, server: r.server })
           : t("permission.alwaysRule.tool", { tool: r.tool }),
   );
-  return t("permission.alwaysHint", { rules: parts.join(", ") });
+  return t(chat ? "permission.alwaysHintChat" : "permission.alwaysHint", { rules: parts.join(", ") });
 }
 
 /** The sidebar recap of a session waiting for an answer (screen 1: «Ждёт разрешения: pnpm add»). */

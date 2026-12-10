@@ -116,7 +116,9 @@ export function createBashTool(opts: ToolOptions): AgentTool<typeof parameters, 
   return {
     name: "bash",
     label: "Bash",
-    description: "Run a shell command in the project folder. Output is cut to the last 30 KB. Default timeout 120 s.",
+    description: opts.fullPaths
+      ? "Run a shell command in the user's home folder; name files by full paths. Output is cut to the last 30 KB. Default timeout 120 s."
+      : "Run a shell command in the project folder. Output is cut to the last 30 KB. Default timeout 120 s.",
     parameters,
     // One command at a time: pi saves a parallel batch only when all of it ends, so a command that
     // changed files could be missing from the saved transcript while another one still runs.
@@ -134,6 +136,8 @@ export function createBashTool(opts: ToolOptions): AgentTool<typeof parameters, 
 
         const child = spawn("/bin/bash", ["-c", command], {
           cwd: opts.cwd,
+          // A chat (POLISH-222): `~` is the home folder the permission check expanded it to.
+          ...(opts.fullPaths ? { env: { ...process.env, HOME: opts.cwd } } : {}),
           // Own process group, so the group can be killed as a unit.
           detached: true,
           stdio: ["ignore", "pipe", "pipe"],

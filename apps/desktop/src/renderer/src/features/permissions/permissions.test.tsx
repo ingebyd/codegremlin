@@ -157,6 +157,21 @@ describe("PermissionCard", () => {
     expect(screen.getByText("read")).toBeTruthy();
     expect(screen.getByText("Агент прочитает /etc/hosts вне worktree сессии")).toBeTruthy();
   });
+
+  test("a chat (POLISH-222): a protected place is said as such; «Всегда» holds in this chat only", () => {
+    card({ ...DANGER, tool: "read", args: { path: "~/.ssh/id_ed25519" }, reasons: [{ code: "sensitive_path", params: { path: "/Users/me/.ssh/id_ed25519" } }], project: "chat:c1" });
+    expect(screen.getByText("защищённое место")).toBeTruthy();
+    expect(screen.getByText("Агент прочитает /Users/me/.ssh/id_ed25519: здесь ключи, пароли или данные Code Gremlin")).toBeTruthy();
+    cleanup();
+    card({ ...NORMAL, tool: "write", args: { path: "~/a.txt", content: "x" }, reasons: [{ code: "chat_change", params: { tool: "write" } }], alwaysRules: [{ kind: "edit" }], project: "chat:c1" });
+    expect(screen.getByRole("button", { name: "Всегда" }).getAttribute("title")).toBe("Без вопросов в этом чате: все правки файлов");
+  });
+
+  test("a chat (POLISH-222): a file with another hard link says its other name may be protected", () => {
+    card({ ...DANGER, tool: "read", args: { path: "~/copy" }, reasons: [{ code: "hard_link", params: { path: "/Users/me/copy" } }], project: "chat:c1" });
+    expect(screen.getByText("жёсткая ссылка")).toBeTruthy();
+    expect(screen.getByText("Агент прочитает /Users/me/copy: у файла есть другое имя, оно может быть в защищённом месте")).toBeTruthy();
+  });
 });
 
 describe("connected card", () => {

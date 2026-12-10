@@ -27,6 +27,7 @@ import { sendPrompt } from "./send";
 import { addAttachments, attachmentsOf, preparingOf, promptImages, setAttachments, useAttachmentsStore } from "./attachments";
 import { AttachmentStrip, useImageAttach, useImagesSupported, useModelSeesImages } from "./ImageAttach";
 import { hasActiveSubagents } from "@/features/right-panel/SubagentsBlock";
+import { useOpenSummaries } from "@/features/turn-summary/answers";
 
 /** Statuses in which the agent works on the session: the send button is «stop». */
 const BUSY: readonly SessionStatus[] = ["queued", "running", "waiting"];
@@ -104,9 +105,12 @@ export function SessionComposer({ sessionId }: SessionComposerProps) {
   };
 
   const first = queue[0];
+  // A queued turn summary answer whose question is no longer the open one (REL-224): it waits, and says why.
+  const openSummary = useOpenSummaries((x) => (Object.hasOwn(x.open, sessionId) ? x.open[sessionId] : undefined));
+  const staleAnswer = first?.answers !== undefined && openSummary !== undefined && openSummary !== first.answers;
   const sendNow = () => {
     const msg = useQueueStore.getState().queues[sessionId]?.[0];
-    if (connected && !changing && msg && sendPrompt(client, sessionId, msg.text, msg.images)) useQueueStore.getState().shift(sessionId);
+    if (connected && !changing && msg && sendPrompt(client, sessionId, msg.text, msg.images, { onSent: msg.onSent })) useQueueStore.getState().shift(sessionId);
   };
   const edit = () => {
     const queued = useQueueStore.getState().queues[sessionId]?.[0];
@@ -167,6 +171,7 @@ export function SessionComposer({ sessionId }: SessionComposerProps) {
           onSendNow={sendNow}
           onEdit={edit}
           onRemove={remove}
+          note={staleAnswer ? t("composer.queue.staleAnswer") : undefined}
         />
       )}
       {/* While a turn runs on the model its load shows in the chat instead (CONN-140). */}

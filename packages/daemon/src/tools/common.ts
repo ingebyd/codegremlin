@@ -10,6 +10,11 @@ export interface ToolOptions {
   cwd: string;
   /** Whether the model has `edit` now (false in the `write` edit mode); absent: it has. */
   canEdit?: () => boolean;
+  /**
+   * A chat session (POLISH-222): paths are full only, absolute or starting with `~` (`cwd`, the user's home folder);
+   * a relative path is an error the model reads. `bash` runs in `cwd`.
+   */
+  fullPaths?: boolean;
 }
 
 /**
@@ -18,6 +23,27 @@ export interface ToolOptions {
  */
 export function resolvePath(cwd: string, path: string): string {
   return isAbsolute(path) ? path : `${cwd.replace(/\/+$/, "")}/${path}`;
+}
+
+/**
+ * A full path of a chat (POLISH-222): absolute as is, `~` and `~/...` in `home`. Anything else throws, with a text the
+ * model reads: a chat has no folder a relative path could mean.
+ */
+export function fullPath(home: string, path: string): string {
+  if (path === "~") return home;
+  if (path.startsWith("~/")) return `${home.replace(/\/+$/, "")}/${path.slice(2)}`;
+  if (isAbsolute(path)) return path;
+  throw new Error(`Use a full path: "${path}" is relative, and a chat has no working folder. Give an absolute path (/Users/...) or one that starts with ~ (the home folder).`);
+}
+
+/** The end of a file tool's description in a chat (POLISH-222): its paths are full ones. */
+export function fullPathsNote(opts: Pick<ToolOptions, "fullPaths">): string {
+  return opts.fullPaths ? " The path is full: absolute or starting with ~ (the home folder)." : "";
+}
+
+/** The path a file tool works on: a full one in a chat (`fullPaths`), else relative to the session's folder. */
+export function toolPath(opts: Pick<ToolOptions, "cwd" | "fullPaths">, path: string): string {
+  return opts.fullPaths ? fullPath(opts.cwd, path) : resolvePath(opts.cwd, path);
 }
 
 /** Throws when the run was stopped: pi still calls the remaining tools of a batch after an abort. */

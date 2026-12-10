@@ -9,9 +9,12 @@ export const permissionsRu = {
     always: "Всегда",
     /** Hint of «Всегда»: the rules it adds to the project (all its sessions and chips). */
     alwaysHint: "Без вопросов во всех сессиях проекта: {{rules}}",
+    /** A chat's «Всегда» (POLISH-222): a rule of that chat only. */
+    alwaysHintChat: "Без вопросов в этом чате: {{rules}}",
     alwaysRule: {
       command: "команды «{{prefix}} …»",
       edit: "все правки в worktree",
+      editChat: "все правки файлов",
       tool: "инструмент {{tool}}",
     },
     allow: "Разрешить",
@@ -47,6 +50,9 @@ export const permissionsRu = {
       browser_input: "ввод на странице",
       web_unresolved: "адрес не проверен",
       role_limit: "ограничение роли",
+      chat_change: "изменение из чата",
+      sensitive_path: "защищённое место",
+      hard_link: "жёсткая ссылка",
     },
     /** What happens if it is allowed, under the command of the dangerous card. */
     consequence: {
@@ -54,6 +60,10 @@ export const permissionsRu = {
       outside_worktree: "Затронет {{path}} вне worktree сессии, а не её ветку",
       outside_worktree_read: "Агент прочитает {{path}} вне worktree сессии",
       git_metadata: "Меняет {{path}}: от этих файлов зависит, что выполнят следующие команды git",
+      sensitive_path: "Затронет {{path}}: здесь ключи, пароли или данные Code Gremlin",
+      sensitive_path_read: "Агент прочитает {{path}}: здесь ключи, пароли или данные Code Gremlin",
+      hard_link: "Затронет {{path}}: у файла есть другое имя, оно может быть в защищённом месте",
+      hard_link_read: "Агент прочитает {{path}}: у файла есть другое имя, оно может быть в защищённом месте",
     },
     /** Recap of a waiting session in the sidebar (screen 1). */
     recap: "Ждёт разрешения: {{subject}}",
@@ -83,9 +93,11 @@ export const permissionsEn = {
     deny: "Deny",
     always: "Always",
     alwaysHint: "Without asking in every session of the project: {{rules}}",
+    alwaysHintChat: "Without asking in this chat: {{rules}}",
     alwaysRule: {
       command: "commands «{{prefix}} …»",
       edit: "all edits in the worktree",
+      editChat: "all file edits",
       tool: "the {{tool}} tool",
     },
     allow: "Allow",
@@ -115,12 +127,19 @@ export const permissionsEn = {
       browser_input: "input on a page",
       web_unresolved: "address not checked",
       role_limit: "role limit",
+      chat_change: "a change from a chat",
+      sensitive_path: "protected place",
+      hard_link: "hard link",
     },
     consequence: {
       denylist: "A command from the dangerous list: its effect may not be undoable",
       outside_worktree: "Touches {{path}} outside the session's worktree, not its branch",
       outside_worktree_read: "The agent will read {{path}} outside the session's worktree",
       git_metadata: "Changes {{path}}: these files decide what later git commands run",
+      sensitive_path: "Touches {{path}}: keys, passwords or Code Gremlin's data are here",
+      sensitive_path_read: "The agent will read {{path}}: keys, passwords or Code Gremlin's data are here",
+      hard_link: "Touches {{path}}: the file has another name, which may be in a protected place",
+      hard_link_read: "The agent will read {{path}}: the file has another name, which may be in a protected place",
     },
     recap: "Waiting for permission: {{subject}}",
     errors: {

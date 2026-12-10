@@ -132,7 +132,7 @@ describe("the start prompt", () => {
     expect(names(chip)).toEqual(["read", "write", "edit", "bash", "ask_parent", "notify_parent", "update_plan", "turn_summary", "tools_enable"]);
     expect(tokens(chip)).toBeLessThan(3000);
     expect(chip.systemPrompt).not.toContain("- `tasks`");
-    expect(names(chatCall)).toEqual(["ask_user", "chapter", "update_plan", "turn_summary", "role_switch", "tools_enable"]);
+    expect(names(chatCall)).toEqual(["read", "write", "edit", "bash", "ask_user", "chapter", "update_plan", "turn_summary", "role_switch", "tools_enable"]);
     expect(tokens(chatCall)).toBeLessThan(3000);
     expect(chatCall.systemPrompt).not.toContain("- `dev_server`");
     expect(chatCall.systemPrompt).toContain("- `drawing`");

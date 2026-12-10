@@ -7,3 +7,11 @@
 {{#files}}
 - `read`, `write`, `edit` and `bash` stay direct tools; inside a script they are functions too, and `read` there gives the file's text without line numbers.
 {{/files}}
+{{#chat}}
+{{#edit}}
+- `read`, `write`, `edit` and `bash` stay direct tools; inside a script they are functions too, with full paths (absolute or starting with `~`), and `read` there gives the file's text without line numbers.
+{{/edit}}
+{{#write}}
+- `read`, `write` and `bash` stay direct tools; inside a script they are functions too, with full paths (absolute or starting with `~`), and `read` there gives the file's text without line numbers.
+{{/write}}
+{{/chat}}

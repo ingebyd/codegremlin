@@ -223,11 +223,13 @@ function ProjectRules({ projects, busy, tilde, onRemoveProjectRule }: AutoRulesV
   const { t } = useTranslation();
   const f = useFormat();
   const withRules = projects.filter((x) => x.rules.length > 0);
-  const ruleText = (r: ProjectRule) =>
+  // A chat's rule (POLISH-222) covers files anywhere on the disk: the chat has no worktree.
+  const editText = (project: string) => t(project.startsWith("chat:") ? "settingsAutoRules.projects.editChat" : "settingsAutoRules.projects.edit");
+  const ruleText = (r: ProjectRule, project: string) =>
     r.kind === "command" ? (
       <span className={s.pattern}>{r.prefix}</span>
     ) : r.kind === "edit" ? (
-      <span className={s.text}>{t("settingsAutoRules.projects.edit")}</span>
+      <span className={s.text}>{editText(project)}</span>
     ) : r.kind === "mcpTool" ? (
       <span className={s.text}>{t(r.scope === "project" ? "settingsMcp.ruleProject" : "settingsMcp.rule", { server: r.server, tool: r.tool })}</span>
     ) : (
@@ -247,7 +249,7 @@ function ProjectRules({ projects, busy, tilde, onRemoveProjectRule }: AutoRulesV
           <div className={s.rows} role="list" aria-label={name(x.project)}>
             {x.rules.map((r) => (
               <div key={r.id} className={s.row} role="listitem" data-stroke="line" data-edge="bottom">
-                {ruleText(r)}
+                {ruleText(r, x.project)}
                 <span className={s.date}>{t("settingsAutoRules.projects.added", { date: f.date(new Date(r.createdAt)) })}</span>
                 <SettingsLink
                   quiet
@@ -260,7 +262,7 @@ function ProjectRules({ projects, busy, tilde, onRemoveProjectRule }: AutoRulesV
                           ? r.tool
                           : r.kind === "mcpTool"
                             ? t("settingsMcp.rule", { server: r.server, tool: r.tool })
-                            : t("settingsAutoRules.projects.edit"),
+                            : editText(x.project),
                   })}
                   onClick={() => onRemoveProjectRule(x.project, r.id)}
                 >

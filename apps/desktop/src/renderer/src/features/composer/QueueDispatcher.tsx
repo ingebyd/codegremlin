@@ -8,6 +8,7 @@ import { useConnection, useDaemonClient, useSessions } from "@code-gremlin/clien
 import { useModelChange } from "@/features/model-change/store";
 import { useRoleChange } from "@/features/roles/SessionRole";
 import { useCommentsStore } from "@/features/html-preview/comments/model";
+import { answerStillOpen, useOpenSummaries, useSummaryAnswers } from "@/features/turn-summary/answers";
 import { useQueueStore } from "./queue";
 import { sendPrompt } from "./send";
 
@@ -22,6 +23,17 @@ export function QueueDispatcher() {
   const last = useRef(new Map<string, SessionStatus>());
   /** Sessions whose finished turn owes a queued message that could not be sent yet (no connection). */
   const owed = useRef(new Set<string>());
+  // Turn summary answers sent from the queue (POLISH-221), of every session: the queue sends them in the background
+  // too, so the link dropping clears their marks here, not only in the open transcript (REL-224). An answer that never
+  // reached the daemon would hold its buttons otherwise.
+  // A queued turn summary answer goes only to its own question (REL-224): re-checked when the shown summaries change.
+  const openSummaries = useOpenSummaries((x) => x.open);
+  // And when the queue changes (codex round 2): a held answer taken out lets the message behind it go.
+  const queues = useQueueStore((x) => x.queues);
+  const anySent = useSummaryAnswers((x) => Object.keys(x.sent).length > 0);
+  useEffect(() => {
+    if (!connected && anySent) useSummaryAnswers.getState().clearAll();
+  }, [connected, anySent]);
 
   useEffect(() => {
     const seen = last.current;
@@ -38,7 +50,10 @@ export function QueueDispatcher() {
       const first = useQueueStore.getState().queues[s.id]?.[0];
       // Taken off the queue only once it left; a send without a connection is retried on reconnect.
       if (!first) owed.current.delete(s.id);
-      else if (sendPrompt(client, s.id, first.text, first.images)) {
+      // An answer to a summary that is not the open one of a shown transcript waits in the queue, visible (REL-224): the
+      // turn may have asked another question, and the model would take the option for an answer to that one.
+      else if (first.answers !== undefined && !answerStillOpen(s.id, first.answers)) continue;
+      else if (sendPrompt(client, s.id, first.text, first.images, { onSent: first.onSent })) {
         useQueueStore.getState().shift(s.id);
         owed.current.delete(s.id);
       }
@@ -54,7 +69,7 @@ export function QueueDispatcher() {
     // Its queued preview comments too (DES-149).
     if (connected) useCommentsStore.getState().prune((id) => next.has(id));
     last.current = next;
-  }, [sessions, connected, client, changing, roleChanging]);
+  }, [sessions, connected, client, changing, roleChanging, openSummaries, queues]);
 
   return null;
 }

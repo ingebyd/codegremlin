@@ -5,7 +5,8 @@ import { Type } from "typebox";
 import {
   MAX_OUTPUT_BYTES,
   formatBytes,
-  resolvePath,
+  fullPathsNote,
+  toolPath,
   textResult,
   throwIfAborted,
   truncateUtf8,
@@ -83,11 +84,11 @@ export function createReadTool(opts: ToolOptions): AgentTool<typeof parameters, 
   return {
     name: "read",
     label: "Read",
-    description: "Read a text file. Lines are prefixed with line numbers. Use offset/limit for large files.",
+    description: `Read a text file. Lines are prefixed with line numbers. Use offset/limit for large files.${fullPathsNote(opts)}`,
     parameters,
     async execute(_id, { path, offset, limit }, signal) {
       throwIfAborted(signal);
-      const abs = resolvePath(opts.cwd, path);
+      const abs = toolPath(opts, path);
       const info = await stat(abs).catch(() => null);
       if (!info) throw new Error(`File not found: ${path}`);
       if (info.isDirectory()) throw new Error(`${path} is a directory, not a file`);
@@ -167,14 +168,14 @@ const MAX_RAW_FILE_BYTES = 64 * 1024 * 1024;
  * writing it back would change the file outside the edit), as `edit` refuses it.
  */
 export async function readRawText(
-  cwd: string,
+  where: string | Pick<ToolOptions, "cwd" | "fullPaths">,
   path: string,
   range: { offset?: number; limit?: number } = {},
   signal?: AbortSignal,
   maxBytes = MAX_RAW_READ_BYTES,
 ): Promise<string> {
   throwIfAborted(signal);
-  const abs = resolvePath(cwd, path);
+  const abs = toolPath(typeof where === "string" ? { cwd: where } : where, path);
   const info = await stat(abs).catch(() => null);
   if (!info) throw new Error(`File not found: ${path}`);
   if (info.isDirectory()) throw new Error(`${path} is a directory, not a file`);

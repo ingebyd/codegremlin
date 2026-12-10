@@ -1,7 +1,8 @@
 // The end-of-turn summary (CHAT-100, DESIGN-SPEC 5.5 element 02): a block at the end of a turn whose agent called
 // `turn_summary`. What changed, what was not verified (only when the agent said), and, with a decision, its question
-// and 1-3 buttons (the first one primary). A click sends the option as the user's next message; once the next turn
-// started the buttons are inactive, the one the user's message matches marked. Presentational: the connected
+// and 1-3 buttons (the first one primary). A click sends the option as the user's next message, or, while the turn is
+// still under way, puts it into the composer's queue (POLISH-221); once the next turn started the buttons are inactive,
+// the one the user's message matches marked. Presentational: the connected
 // transcript gives the send (TurnSummaryContext), the tests render it with fixtures.
 import { createContext, useContext, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -9,15 +10,21 @@ import type { TurnSummary } from "@code-gremlin/client";
 import { Button } from "@/ui";
 import s from "./TurnSummaryBlock.module.css";
 
-/** What the connected transcript gives the block: whether an option can be sent now, and the send. */
+/** What the connected transcript gives the block: whether an option can be answered now, and the send. */
 export interface TurnSummaryActions {
-  /** False while a turn is under way or the daemon is not connected. */
+  /** False while the daemon is not connected. */
   canSend: boolean;
   /**
-   * Sends `option` as the user's message: false when it could not be sent. `onRejected` runs when the daemon refuses
-   * the message (no next turn comes): the buttons are active again.
+   * The option of the open summary that waits in the composer's queue or just left it for the daemon (POLISH-221):
+   * marked as chosen, the buttons inactive. Gone when the user takes it out of the queue.
    */
-  send(option: string, onRejected: () => void): boolean;
+  queued?: string | null;
+  /**
+   * Sends `option` as the user's message: false when it could not be sent. `onRejected` runs when the daemon refuses
+   * the message (no next turn comes): the buttons are active again. "queued": a turn is under way, the option went
+   * into the composer's queue instead (`queued` says so from then on).
+   */
+  send(option: string, onRejected: () => void): boolean | "queued";
 }
 
 export const TurnSummaryContext = createContext<TurnSummaryActions | null>(null);
@@ -47,11 +54,13 @@ export function TurnSummaryBlock({ summary, answer, open }: TurnSummaryBlockProp
     if (!open) setSent(null);
   }, [open]);
   const decision = summary.decision;
-  const chosen = chosenOption(decision?.options ?? [], answer ?? sent ?? undefined);
-  const active = open && sent === null && !!actions?.canSend;
+  // Queued while the turn runs (POLISH-221): the open summary's only.
+  const queued = open ? (actions?.queued ?? null) : null;
+  const chosen = chosenOption(decision?.options ?? [], answer ?? sent ?? queued ?? undefined);
+  const active = open && sent === null && queued === null && !!actions?.canSend;
   const choose = (option: string) => {
     if (!active || !actions) return;
-    if (actions.send(option, () => setSent(null))) setSent(option);
+    if (actions.send(option, () => setSent(null)) === true) setSent(option);
   };
   return (
     <section className={s.block} aria-label={t("turnSummary.label")}>

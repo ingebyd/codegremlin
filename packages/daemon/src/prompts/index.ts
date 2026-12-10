@@ -1,5 +1,6 @@
 /// <reference path="../embedded.d.ts" />
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 // Embedded at build time: the daemon compiled into one executable (`bun build --compile`) has no
 // files next to it, so the shipped templates come from the bundle, not from disk.
@@ -36,7 +37,7 @@ const LEGACY_DOC_ORDER: readonly ToolGroupName[] = ["tasks", "drawing", "canvas"
 
 /** The system prompt template shipped with the daemon (SPEC 6.2). */
 export const SYSTEM_PROMPT_PATH = join(import.meta.dir, "system.md");
-/** The system prompt of a chat session (POLISH-113): no folder, no file tools. */
+/** The system prompt of a chat session (POLISH-113): no folder; file tools with full paths only (POLISH-222). */
 export const CHAT_PROMPT_PATH = join(import.meta.dir, "chat.md");
 /** Added to the system prompt in Code Mode (MCP-050): how to find MCP tools and call them from `script`. */
 export const CODE_MODE_PROMPT_PATH = join(import.meta.dir, "script.md");
@@ -59,8 +60,13 @@ export interface PromptVars {
    * `{{#chip}}` ones (no chips, no branch). Default false.
    */
   scratch?: boolean;
-  /** A chat session (POLISH-113): drops `{{#files}}` sections (no file tools). Default false. */
+  /**
+   * A chat session (POLISH-113): drops `{{#files}}` sections (about a working folder) and keeps `{{#chat}}` ones.
+   * Default false.
+   */
   chat?: boolean;
+  /** The user's home folder, `{{home}}` (POLISH-222: a chat's `~`). Default: `os.homedir()`. */
+  home?: string;
   /**
    * The memory digest (MEM-128): keeps `{{#memory}}` sections and fills `{{memory}}` with it. Absent: a daemon
    * without memory, the sections go.
@@ -133,6 +139,7 @@ export function renderPrompt(template: string, vars: PromptVars): string {
   const values: Record<string, string> = {
     cwd: vars.cwd,
     platform: vars.platform ?? process.platform,
+    home: vars.home ?? homedir(),
     memory: vars.memory?.trim() ?? "",
     groups: vars.groups?.trim() ?? "",
     groupDocs: vars.groupDocs?.trim() ? `${vars.groupDocs.trim()}\n` : "",
@@ -152,6 +159,8 @@ export interface PromptContext {
   codeMode?: boolean;
   scratch?: boolean;
   chat?: boolean;
+  /** A chat's home folder (POLISH-222). Default: `os.homedir()`. */
+  home?: string;
   memory?: string;
   search?: boolean;
   web?: boolean;
@@ -220,7 +229,7 @@ export function systemPromptBuilder(
     const groups = ctx.groups?.map((g) => `- \`${g.name}\`: ${g.line}`).join("\n");
     const groupDocs = docsOf(ctx);
     const text = isChat
-      ? renderPrompt(codeMode ? chatWithCode : chat, { cwd: "", editMode, chat: true, memory, search: !!search, web: !!web, browser: !!browser, groups, groupDocs })
+      ? renderPrompt(codeMode ? chatWithCode : chat, { cwd: "", ...(ctx.home !== undefined ? { home: ctx.home } : {}), editMode, chat: true, memory, search: !!search, web: !!web, browser: !!browser, groups, groupDocs })
       : renderPrompt(codeMode ? withCode : template, { cwd, isChip, subagent, editMode, scratch, memory, web: !!web, browser: !!browser, groups, groupDocs });
     return ctx.role?.trim() ? insertSection(text, ctx.role).trimEnd() : text;
   };

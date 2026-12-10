@@ -1,15 +1,20 @@
 // CHAT-100: the end-of-turn summary (DESIGN-SPEC 5.5 element 02): the block at the turn's end, without «Не проверено»
 // when the agent said nothing, the decision's buttons that send the option, inactive after the answer, and no tool row
-// for `turn_summary`.
+// for `turn_summary`. POLISH-221: while the turn still runs a click queues the option in the composer's queue.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { ChatMessage, TurnSummary } from "@code-gremlin/client";
 import { DaemonProvider } from "@code-gremlin/client/react";
 import { createI18n } from "@/i18n";
 import { FakeDaemon, session, settle } from "@/features/composer/fakeDaemon.test-util";
+import { QueueDispatcher } from "@/features/composer/QueueDispatcher";
+import { useQueueStore } from "@/features/composer/queue";
+import { SessionComposer } from "@/features/composer/SessionComposer";
+import { useSessionDrafts } from "@/features/composer/draft";
 import { Transcript } from "@/features/transcript";
 import { withSummaries, type TranscriptItem } from "@/features/transcript/model";
+import { useOpenSummaries, useSummaryAnswers } from "./answers";
 import { chosenOption, TurnSummaryBlock, TurnSummaryContext } from "./TurnSummaryBlock";
 
 const ru = createI18n("ru");
@@ -61,6 +66,12 @@ async function mount(d: FakeDaemon) {
   return view;
 }
 
+beforeEach(() => {
+  useQueueStore.setState({ queues: {} });
+  useSummaryAnswers.setState({ sent: {} });
+  useOpenSummaries.setState({ open: {} });
+  useSessionDrafts.setState({ drafts: {} });
+});
 afterEach(() => cleanup());
 
 describe("TurnSummaryBlock", () => {
@@ -111,6 +122,29 @@ describe("TurnSummaryBlock", () => {
     expect(chosenOption(["a", "b"], "other")).toBe(-1);
   });
 
+  test("POLISH-221: an option queued while the turn runs is marked, the buttons inactive until it leaves the queue", () => {
+    const calls: string[] = [];
+    const ui = (queued: string | null) => (
+      <I18nextProvider i18n={ru}>
+        <TurnSummaryContext.Provider value={{ canSend: true, queued, send: (o) => (calls.push(o), "queued") }}>
+          <TurnSummaryBlock summary={FULL} open />
+        </TurnSummaryContext.Provider>
+      </I18nextProvider>
+    );
+    const view = render(ui(null));
+    fireEvent.click(option("Не сейчас"));
+    expect(calls).toEqual(["Не сейчас"]);
+    view.rerender(ui("Не сейчас"));
+    expect(option("Не сейчас").getAttribute("aria-pressed")).toBe("true");
+    expect((option("Коммит") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(option("Коммит"));
+    expect(calls).toHaveLength(1);
+    // Taken out of the queue: active again, nothing marked.
+    view.rerender(ui(null));
+    expect((option("Коммит") as HTMLButtonElement).disabled).toBe(false);
+    expect(option("Не сейчас").getAttribute("aria-pressed")).toBe("false");
+  });
+
   test("English texts", () => {
     render(
       <I18nextProvider i18n={en}>
@@ -135,7 +169,7 @@ describe("withSummaries", () => {
   test("the calls leave the items; the turn's last summary goes at its end, before its tail; the next message answers it", () => {
     const out = withSummaries(items());
     expect(out.map((x) => x.kind)).toEqual(["user", "text", "turnSummary", "turnStats", "user", "text"]);
-    expect(out[2]).toEqual({ kind: "turnSummary", key: "summary-m0", summary: FULL, answer: "Коммит", open: false });
+    expect(out[2]).toEqual({ kind: "turnSummary", key: "summary-m0", call: "1:t1", summary: FULL, answer: "Коммит", open: false });
   });
 
   test("TALK-122: chips' notes before the next message do not hide the answer", () => {
@@ -202,10 +236,264 @@ describe("connected", () => {
     expect(option("Коммит").getAttribute("aria-pressed")).toBe("false");
   });
 
-  test("while a turn runs the buttons are inactive", async () => {
-    const d = new FakeDaemon({ sessions: [session({ status: "running" })], messages: { s1: turn(FULL) } });
-    await mount(d);
-    expect((option("Коммит") as HTMLButtonElement).disabled).toBe(true);
+  describe("POLISH-221: while the turn still runs the option joins the composer's queue", () => {
+    /** The bug's turn: `turn_summary` called beside a long tool that is still running. */
+    const runningTurn: ChatMessage[] = [
+      { role: "user", text: "нарисуй", timestamp: 1 },
+      { role: "assistant", text: "Рисую.", thinking: "", toolCalls: [summaryCall("t1", FULL), { id: "g1", name: "image_generate", args: { prompt: "кот" } }], timestamp: 2 },
+      summaryResult("t1", FULL, 3),
+    ];
+    const disabled = (name: string) => (option(name) as HTMLButtonElement).disabled;
+    const queued = () => useQueueStore.getState().queues.s1 ?? [];
+    /** The long tool finishes and the agent says its last word: the turn is over. */
+    async function endTurn(d: FakeDaemon, status: "done" | "stopped" = "done") {
+      await d.push({ t: "message", id: "s1", message: { role: "toolResult", toolCallId: "g1", toolName: "image_generate", text: "ok", isError: false, timestamp: 4 } });
+      await d.push({ t: "message", id: "s1", message: { role: "assistant", text: "Готово.", thinking: "", toolCalls: [], timestamp: 5, turnStats: { durationMs: 1, outputTokens: 1 } as never } });
+      await d.push({ t: "session", session: session({ status }) });
+      await settle();
+    }
+
+    async function mountAll(d: FakeDaemon) {
+      const view = render(
+        <I18nextProvider i18n={ru}>
+          <DaemonProvider client={d.client}>
+            <QueueDispatcher />
+            <Transcript sessionId="s1" />
+            <SessionComposer sessionId="s1" />
+          </DaemonProvider>
+        </I18nextProvider>,
+      );
+      await settle();
+      await act(async () => {
+        await d.client.open("s1").catch(() => {});
+      });
+      await settle();
+      return view;
+    }
+
+    test("the buttons are active; a click queues the option, marks it, and it is sent when the turn ends", async () => {
+      const d = new FakeDaemon({ sessions: [session({ status: "running" })], messages: { s1: runningTurn } });
+      await mountAll(d);
+      expect(disabled("Коммит")).toBe(false);
+      expect(disabled("Не сейчас")).toBe(false);
+
+      fireEvent.click(option("Коммит"));
+      await settle();
+      // Not sent: it waits in the composer's queue, where the user sees it.
+      expect(d.of("prompt")).toHaveLength(0);
+      expect(queued().map((m) => m.text)).toEqual(["Коммит"]);
+      expect(screen.getByText("1 сообщение в очереди")).toBeTruthy();
+      expect(option("Коммит").getAttribute("aria-pressed")).toBe("true");
+      expect(option("Не сейчас").getAttribute("aria-pressed")).toBe("false");
+      // A second click on the same summary does nothing.
+      expect(disabled("Коммит")).toBe(true);
+      expect(disabled("Не сейчас")).toBe(true);
+      fireEvent.click(option("Не сейчас"));
+      fireEvent.click(option("Коммит"));
+      expect(queued()).toHaveLength(1);
+
+      // The turn ends: the queue sends it. Until the next turn shows the buttons stay as they were.
+      await endTurn(d);
+      expect(d.of("prompt").map((m) => m.text)).toEqual(["Коммит"]);
+      expect(queued()).toHaveLength(0);
+      expect(disabled("Коммит")).toBe(true);
+      expect(disabled("Не сейчас")).toBe(true);
+      expect(option("Коммит").getAttribute("aria-pressed")).toBe("true");
+
+      await d.push({ t: "message", id: "s1", message: { role: "user", text: "Коммит", timestamp: 7 } });
+      await d.push({ t: "session", session: session({ status: "running" }) });
+      await settle();
+      expect(disabled("Коммит")).toBe(true);
+      expect(option("Коммит").getAttribute("aria-pressed")).toBe("true");
+      expect(d.of("prompt")).toHaveLength(1);
+      expect(Object.keys(useSummaryAnswers.getState().sent)).toHaveLength(0);
+    });
+
+    test("taken out of the queue: the buttons are active again, another option can be queued", async () => {
+      const d = new FakeDaemon({ sessions: [session({ status: "running" })], messages: { s1: runningTurn } });
+      await mountAll(d);
+      fireEvent.click(option("Коммит"));
+      await settle();
+      expect(disabled("Не сейчас")).toBe(true);
+
+      fireEvent.click(screen.getByRole("button", { name: "Убрать из очереди" }));
+      await settle();
+      expect(queued()).toHaveLength(0);
+      expect(disabled("Коммит")).toBe(false);
+      expect(disabled("Не сейчас")).toBe(false);
+      expect(option("Коммит").getAttribute("aria-pressed")).toBe("false");
+
+      fireEvent.click(option("Не сейчас"));
+      await settle();
+      expect(queued().map((m) => m.text)).toEqual(["Не сейчас"]);
+      expect(option("Не сейчас").getAttribute("aria-pressed")).toBe("true");
+      // «Изменить» takes it into the draft: not queued any more either.
+      fireEvent.click(screen.getByRole("button", { name: "Изменить" }));
+      await settle();
+      expect(disabled("Не сейчас")).toBe(false);
+      expect(d.of("prompt")).toHaveLength(0);
+    });
+
+    test("a free session sends at once, nothing is queued", async () => {
+      const d = new FakeDaemon({ sessions: [session({ status: "done" })], messages: { s1: turn(FULL) } });
+      await mountAll(d);
+      expect(disabled("Коммит")).toBe(false);
+      fireEvent.click(option("Коммит"));
+      await settle();
+      expect(d.of("prompt").map((m) => m.text)).toEqual(["Коммит"]);
+      expect(queued()).toHaveLength(0);
+      expect(disabled("Не сейчас")).toBe(true);
+    });
+
+    test("no connection: the buttons are inactive, during a turn and after it", async () => {
+      for (const status of ["running", "done"] as const) {
+        const d = new FakeDaemon({ sessions: [session({ status })], messages: { s1: status === "running" ? runningTurn : turn(FULL) } });
+        await mountAll(d);
+        expect(disabled("Коммит")).toBe(false);
+        act(() => d.client.stop());
+        await settle();
+        expect(disabled("Коммит")).toBe(true);
+        expect(disabled("Не сейчас")).toBe(true);
+        fireEvent.click(option("Коммит"));
+        expect(queued()).toHaveLength(0);
+        expect(d.of("prompt")).toHaveLength(0);
+        cleanup();
+      }
+    });
+
+    test("the queued option the daemon refuses: the buttons are active again", async () => {
+      const d = new FakeDaemon({ sessions: [session({ status: "running" })], messages: { s1: runningTurn } });
+      await mountAll(d);
+      fireEvent.click(option("Коммит"));
+      await endTurn(d);
+      expect(disabled("Коммит")).toBe(true);
+      const reqId = (d.of("prompt")[0] as { reqId?: string }).reqId!;
+      // Another message's refusal is not this one's.
+      await d.push({ t: "error", reqId: "other", code: "worktree_missing", params: { id: "s1" } } as never);
+      await settle();
+      expect(disabled("Коммит")).toBe(true);
+      await d.push({ t: "error", reqId, code: "worktree_missing", params: { id: "s1" } } as never);
+      await settle();
+      expect(disabled("Коммит")).toBe(false);
+      expect(option("Коммит").getAttribute("aria-pressed")).toBe("false");
+    });
+
+    test("a second `turn_summary` in the same turn is another question: the first one's queued answer does not hold it", async () => {
+      const d = new FakeDaemon({ sessions: [session({ status: "running" })], messages: { s1: runningTurn } });
+      await mountAll(d);
+      fireEvent.click(option("Коммит"));
+      await settle();
+      expect(disabled("Коммит")).toBe(true);
+      const again: TurnSummary = { changed: "Ещё правка.", decision: { question: "Запушить?", options: ["Пуш", "Коммит"] } };
+      await d.push({ t: "message", id: "s1", message: { role: "assistant", text: "", thinking: "", toolCalls: [summaryCall("t2", again)], timestamp: 4 } });
+      await d.push({ t: "message", id: "s1", message: summaryResult("t2", again, 5) });
+      await settle();
+      expect(screen.getByText("Запушить?")).toBeTruthy();
+      expect(disabled("Пуш")).toBe(false);
+      expect(option("Коммит").getAttribute("aria-pressed")).toBe("false");
+    });
+
+    test("REL-224: a queued answer never goes as the answer to a newer question; it waits in the queue and says why", async () => {
+      const d = new FakeDaemon({ sessions: [session({ status: "running" })], messages: { s1: runningTurn } });
+      await mountAll(d);
+      fireEvent.click(option("Коммит"));
+      await settle();
+      // The turn asks another question with the same option before it ends.
+      const again: TurnSummary = { changed: "Ещё правка.", decision: { question: "Запушить?", options: ["Коммит", "Пуш"] } };
+      await d.push({ t: "message", id: "s1", message: { role: "assistant", text: "", thinking: "", toolCalls: [summaryCall("t2", again)], timestamp: 4 } });
+      await d.push({ t: "message", id: "s1", message: summaryResult("t2", again, 5) });
+      await settle();
+      expect(option("Коммит").getAttribute("aria-pressed")).toBe("false");
+      expect(screen.getByText("Ответ на прежний вопрос итога хода: сам не уйдёт")).toBeTruthy();
+      await endTurn(d);
+      // Not sent: the model would take «Коммит» for the answer to «Запушить?».
+      expect(d.of("prompt")).toHaveLength(0);
+      expect(queued().map((m) => m.text)).toEqual(["Коммит"]);
+      expect(disabled("Пуш")).toBe(false);
+      // A message the user queued behind it waits too, until the user decides.
+      act(() => useQueueStore.getState().add("s1", "и ещё"));
+      await settle();
+      expect(d.of("prompt")).toHaveLength(0);
+      // Taking the answer out clears the note, and the message behind it goes.
+      fireEvent.click(screen.getByRole("button", { name: "Убрать из очереди" }));
+      await settle();
+      expect(screen.queryByText("Ответ на прежний вопрос итога хода: сам не уйдёт")).toBeNull();
+      expect(d.of("prompt").map((m) => m.text)).toEqual(["и ещё"]);
+    });
+
+    test("REL-224: a background session's queued answer waits until its transcript shows its question is still open", async () => {
+      const d = new FakeDaemon({ sessions: [session({ status: "running" })], messages: { s1: runningTurn } });
+      const view = await mountAll(d);
+      fireEvent.click(option("Коммит"));
+      await settle();
+      // The user opens another session: only the dispatcher stays.
+      view.rerender(
+        <I18nextProvider i18n={ru}>
+          <DaemonProvider client={d.client}>
+            <QueueDispatcher />
+          </DaemonProvider>
+        </I18nextProvider>,
+      );
+      await settle();
+      await endTurn(d);
+      expect(d.of("prompt")).toHaveLength(0);
+      expect(queued()).toHaveLength(1);
+      // Back in the session: its question is still the open one, the answer goes.
+      view.rerender(
+        <I18nextProvider i18n={ru}>
+          <DaemonProvider client={d.client}>
+            <QueueDispatcher />
+            <Transcript sessionId="s1" />
+          </DaemonProvider>
+        </I18nextProvider>,
+      );
+      await settle();
+      expect(d.of("prompt").map((m) => m.text)).toEqual(["Коммит"]);
+      expect(queued()).toHaveLength(0);
+    });
+
+    test("REL-224: the link dropping clears the sent mark of a session that is no longer shown", async () => {
+      const d = new FakeDaemon({ sessions: [session({ status: "running" })], messages: { s1: runningTurn } });
+      const view = await mountAll(d);
+      fireEvent.click(option("Коммит"));
+      await endTurn(d);
+      expect(d.of("prompt").map((m) => m.text)).toEqual(["Коммит"]);
+      expect(Object.keys(useSummaryAnswers.getState().sent)).toEqual(["s1"]);
+      // Another session is opened before the daemon answers; then the link drops.
+      view.rerender(
+        <I18nextProvider i18n={ru}>
+          <DaemonProvider client={d.client}>
+            <QueueDispatcher />
+          </DaemonProvider>
+        </I18nextProvider>,
+      );
+      await settle();
+      act(() => d.client.stop());
+      await settle();
+      expect(Object.keys(useSummaryAnswers.getState().sent)).toHaveLength(0);
+    });
+
+    test("a session whose id is an Object.prototype name has an empty queue", () => {
+      expect(useQueueStore.getState().shift("constructor")).toBeUndefined();
+      useQueueStore.getState().add("constructor", "a");
+      expect(useQueueStore.getState().shift("constructor")?.text).toBe("a");
+    });
+
+    test("sent with «Отправить сейчас» after a stopped turn: the buttons wait for the next turn", async () => {
+      const d = new FakeDaemon({ sessions: [session({ status: "running" })], messages: { s1: runningTurn } });
+      await mountAll(d);
+      fireEvent.click(option("Не сейчас"));
+      // A stopped turn sends nothing: the option stays queued and chosen.
+      await endTurn(d, "stopped");
+      expect(d.of("prompt")).toHaveLength(0);
+      expect(option("Не сейчас").getAttribute("aria-pressed")).toBe("true");
+      expect(disabled("Коммит")).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Отправить сейчас" }));
+      await settle();
+      expect(d.of("prompt").map((m) => m.text)).toEqual(["Не сейчас"]);
+      expect(disabled("Коммит")).toBe(true);
+      expect(option("Не сейчас").getAttribute("aria-pressed")).toBe("true");
+    });
   });
 
   test("no call, no block; a failed call stays a tool row", async () => {

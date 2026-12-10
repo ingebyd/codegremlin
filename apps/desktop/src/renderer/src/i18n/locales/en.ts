@@ -219,6 +219,7 @@ export const en: PluralFree<Dictionary> = {
       sendNow: "Send now",
       edit: "Edit",
       remove: "Remove from queue",
+      staleAnswer: "An answer to an earlier turn summary question: it will not go by itself",
     },
   },
   modelMenu: {
