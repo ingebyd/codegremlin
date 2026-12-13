@@ -4,7 +4,11 @@ import { OpenRouter } from "./compaction/openrouter.ts";
 import { CompactionSettingsStore } from "./compaction/settings.ts";
 import { ConnectionRegistry } from "./connection-registry.ts";
 import { configPath, urlOf } from "./connections.ts";
-import { daemonInfoPath, daemonToken, removeDaemonInfo, writeDaemonInfo } from "./daemon-info.ts";
+import { isLive } from "./cli-daemon.ts";
+import { daemonInfoPath, daemonToken, readDaemonInfo, removeDaemonInfo, writeDaemonInfo } from "./daemon-info.ts";
+import { claimDaemonLock } from "./start-lock.ts";
+import { IDLE_EXIT_ENV, parseIdleExit, watchIdle, workUnderWay } from "./idle-exit.ts";
+import { appVersion } from "./version.ts";
 import { FileKeyStore, secretsPath } from "./keystore.ts";
 import { LLM_URL } from "./models.ts";
 import { ProfileRegistry } from "./profiles.ts";
@@ -57,6 +61,24 @@ if (!process.env.GREMLIN_HOME) {
   }
   console.log(line);
 }
+
+// One daemon per data folder (CLI-234): not while another runs (a live daemon.json of another process, an older
+// version's too), nor while another launcher starts one or another daemon still drains (the lock, start-lock.ts).
+// Checked before anything of the folder is read. The lock is the daemon's until the end of its shutdown.
+{
+  const info = await readDaemonInfo(daemonInfoPath()).catch(() => null);
+  if (info && info.pid !== process.pid && (await isLive(info))) {
+    console.error(`another daemon (pid ${info.pid}) already runs for ${gremlinHome()}: not starting a second one`);
+    process.exit(1);
+  }
+}
+const claim = await claimDaemonLock(gremlinHome());
+if (!claim.ok) {
+  console.error(`another daemon (pid ${claim.holder}) is starting or stopping for ${gremlinHome()}: not starting a second one`);
+  process.exit(1);
+}
+// Removed at the very end of `shutdown`.
+const releaseLock = claim.release;
 
 // Connections (SPEC 4.1): `config.json`, keys in `secrets.json` (0600; rights wider than that are
 // narrowed here, a broken file is left as it is and its keys are missing).
@@ -176,7 +198,7 @@ const server = startServer({
 
 // Clients find the port and the token here. Never printed: the file is owner-only.
 const infoPath = daemonInfoPath();
-const published = writeDaemonInfo(infoPath, { port: server.port, pid: process.pid, token, startedAt: Date.now() });
+const published = writeDaemonInfo(infoPath, { port: server.port, pid: process.pid, token, startedAt: Date.now(), version: appVersion() });
 
 let stopping = false;
 async function shutdown(signal: string, exitCode = 0): Promise<void> {
@@ -194,6 +216,8 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
   chatIndex.close();
   // MCP server processes end with the daemon (stdin closed, then SIGTERM, then SIGKILL).
   await mcp.close().catch((err) => console.error("cannot stop the MCP servers:", err));
+  // Last: everything is saved, a new daemon may start now.
+  await releaseLock().catch((err) => console.error("cannot remove the daemon lock:", err));
   process.exit(exitCode);
 }
 // Before the file is published, so a launcher that stops the daemon right away still gets it removed.
@@ -211,5 +235,21 @@ try {
 } catch (err) {
   console.error(`cannot write ${infoPath}:`, err);
   await shutdown("", 1);
+}
+
+// A daemon the CLI started headless (CLI-234) stops after a while with no client and no work.
+const idleMs = parseIdleExit(process.env[IDLE_EXIT_ENV]);
+if (idleMs !== null) {
+  // Requests still in work count too (REL-240): a create whose CLI left goes on until it ends.
+  watchIdle({
+    timeoutMs: idleMs,
+    clients: () => server.clients(),
+    lastClientAt: () => server.lastClientAt(),
+    busy: () => server.inFlight() > 0 || workUnderWay(manager.list()),
+    onIdle: () => {
+      console.log(`no clients and no work for ${Math.round(idleMs / 1000)} s: stopping daemon`);
+      void shutdown("");
+    },
+  });
 }
 console.log(`code-gremlin daemon listening on ${server.url} (connections: ${registry.all().map((c) => `${c.id} ${urlOf(c)}`).join(", ")})`);

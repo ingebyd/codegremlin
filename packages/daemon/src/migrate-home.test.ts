@@ -92,3 +92,24 @@ test("a reused pid of an unrelated process does not stop the move", async () => 
     child.kill("SIGKILL");
   }
 });
+
+test("CLI-234: a launcher moves the old folder before its lock makes the new one", async () => {
+  await mkdir(from);
+  await writeFile(join(from, "config.json"), "{}");
+  // In a process of its own: the default folders follow HOME, read once per process.
+  const script = `
+    import { migrateBeforeLock } from ${JSON.stringify(join(import.meta.dir, "migrate-home.ts"))};
+    import { takeStartLock } from ${JSON.stringify(join(import.meta.dir, "start-lock.ts"))};
+    const to = ${JSON.stringify(to)};
+    const first = await migrateBeforeLock(to);
+    const lock = await takeStartLock(to);
+    const second = await migrateBeforeLock(to);
+    await lock?.release();
+    console.log(JSON.stringify({ first, locked: lock !== null, second }));
+  `;
+  const run = Bun.spawnSync([process.execPath, "-e", script], { env: { PATH: process.env.PATH!, HOME: root } });
+  expect(run.stderr.toString()).toBe("");
+  expect(JSON.parse(run.stdout.toString())).toEqual({ first: null, locked: true, second: null });
+  expect(await readFile(join(to, "config.json"), "utf8")).toBe("{}");
+  expect(existsSync(from)).toBe(false);
+});

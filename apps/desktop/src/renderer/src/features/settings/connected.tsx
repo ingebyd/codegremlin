@@ -17,6 +17,7 @@ import { ConnectedCompaction } from "./compaction/connected";
 import { ConnectedMemory } from "./memory/connected";
 import { ConnectedWeb } from "./web/connected";
 import { ConnectedImages } from "./images/connected";
+import { ConnectedCli } from "./cli/connected";
 import { ConnectedConnectors } from "./connectors/connected";
 import { SettingsCard } from "./SettingsCard";
 import { SettingsSidebar } from "./SettingsSidebar";
@@ -83,6 +84,8 @@ export function ConnectedSettings() {
         <ConnectedWeb />
       ) : section === "images" ? (
         <ConnectedImages />
+      ) : section === "cli" ? (
+        <ConnectedCli />
       ) : (
         <NotificationsSection />
       )}

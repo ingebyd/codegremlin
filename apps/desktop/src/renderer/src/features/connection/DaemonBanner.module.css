@@ -77,3 +77,16 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+/* CLI-234: the calm status while main replaces an older daemon: a muted icon, and text that wraps in a narrow chat. */
+.infoIcon {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-3);
+}
+.statusText {
+  flex: 1 1 0;
+  min-width: 80px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}

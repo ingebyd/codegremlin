@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 54;
+export const PROTOCOL_VERSION = 56;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -75,7 +75,14 @@ export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, Ca
 // (background subagents: `SessionMeta.subagents`, `PermissionRequest.subagent`, `MessageSource.subagent`, `subagent` of a
 // `taskReport` origin); 53 POLISH-222 (a chat's file tools: permission reasons `chat_change`,
 // `sensitive_path` and `hard_link`); 54 REL-228 (a stop of a running turn keeps the user's prompts that waited for
-// the next turn in the transcript, without a reply: no prompt goes with no word of it).
+// the next turn in the transcript, without a reply: no prompt goes with no word of it); 55 CLI-234 (`SessionMeta.origin`
+// and `create.origin`: a session the command line made carries `cli`); 56 REL-240 (`create.startWithinMs`: a
+// session made later starts no turn, `start_deadline_passed`; `create.localOnly` and `SessionMeta.localOnly`: the
+// session runs only on a local connection, `cloud_needs_connection`; `drain` and its `drained` answer: an idle daemon stops
+// taking work until the asking socket closes, `daemon_draining`).
+
+/** Who made a root session (CLI-234): `cli`, the command line (`code-gremlin-daemon cli`). */
+export type SessionOrigin = "cli";
 
 /** A tool call the model is still writing (POLISH-175): what a client shows in place of its card until it is whole. */
 export interface ToolCallProgress {
@@ -380,6 +387,12 @@ export type ErrorCode =
   | "save_failed"
   /** The daemon is stopping and takes no new work. */
   | "shutting_down"
+  /** `create` with `startWithinMs` that took longer (REL-240): no session, no turn. params: { ms } */
+  | "start_deadline_passed"
+  /** A run of a `localOnly` session (REL-240) whose connection is not local: nothing was sent. params: { id } */
+  | "cloud_needs_connection"
+  /** The daemon confirmed `drain` (REL-240): it is about to be replaced and takes no request until the drain ends. */
+  | "daemon_draining"
   /** The LLM server did not answer. params: { url } */
   | "llm_unreachable"
   /** The LLM server answered with an error; `detail` has its text. */
@@ -1223,6 +1236,17 @@ export interface SessionMeta {
    * chip. Absent for every other session and from daemons before protocol 18.
    */
   chat?: true;
+  /**
+   * Who made the session (CLI-234): `cli` for a root session the command line created; the sidebar marks it «CLI».
+   * Saved with the session. Absent for sessions made in the app, for chips and from daemons before protocol 55.
+   */
+  origin?: SessionOrigin;
+  /**
+   * The session may only run on a local connection (REL-240: `gremlin review` without `--connection`): a run whose
+   * connection is not local at its start fails with `cloud_needs_connection` and sends nothing. Saved with the session; its
+   * chips and subagents carry it too. Absent: any connection.
+   */
+  localOnly?: true;
   /**
    * Where a worktree session forked from (PANEL-093): `branch` checked out in the picked folder (the parent's
    * branch for a chip; null on a detached HEAD) and the `commit` its worktree was made from. The changes view
@@ -2370,6 +2394,9 @@ export interface UserImage {
 
 /** Images of one user message (POLISH-176). */
 export const MAX_PROMPT_IMAGES = 4;
+
+/** How long a confirmed `drain` (REL-240) holds at most when its socket stays open: the app crashed between drain and stop. */
+export const DRAIN_LEASE_MS = 120_000;
 /** Base64 length of one image of a user message (about 2.25 MB of image; the app downscales to 1280 px first). */
 export const MAX_PROMPT_IMAGE_BASE64 = 3 * 1024 * 1024;
 /** Image types a user message takes (POLISH-176). */
@@ -2632,7 +2659,28 @@ export type ClientMessage =
       role?: RoleId;
       /** Images of the first message (protocol 42, POLISH-176); `prompt` may then be blank. See `PromptImage`. */
       images?: PromptImage[];
+      /** Who asks (protocol 55, CLI-234): `cli` marks the session as the command line's. Any other value is ignored. */
+      origin?: SessionOrigin;
+      /**
+       * Milliseconds from now within which the session must be made (protocol 56, REL-240): the CLI's `--timeout`. Made
+       * later, no turn starts: the request fails with `start_deadline_passed` and nothing is left behind. Absent: no limit.
+       */
+      startWithinMs?: number;
+      /**
+       * The same deadline as a time, `Date.now()` milliseconds (protocol 56, REL-240): the CLI and the daemon share the
+       * machine's clock, so a create that waited in the daemon's queue past it starts no turn. The earlier of the two counts.
+       */
+      startBy?: number;
+      /** Protocol 56 (REL-240): the session runs only on a local connection (`SessionMeta.localOnly`). */
+      localOnly?: boolean;
     }
+  /**
+   * The app is about to replace this daemon (protocol 56, REL-240): in one step the daemon checks that no turn, chip,
+   * subagent or compaction is under way and that no request is still being handled, and if so stops taking requests
+   * (`daemon_draining` to every one but `hello`) until this socket closes or `DRAIN_LEASE_MS` pass. Answered by
+   * `drained` with `ok`: false when it was busy (nothing changes).
+   */
+  | { t: "drain"; reqId: string }
   | { t: "open"; id: string }
   /**
    * A user message. `images` (protocol 42, POLISH-176): pictures with it, at most `MAX_PROMPT_IMAGES`; `text` may then
@@ -3181,6 +3229,8 @@ export type ServerMessage =
   | { t: "sessionDeleted"; id: string }
   /** Answer to `create`, and to `startChip` (POLISH-080) with the new chip's id. */
   | { t: "created"; reqId: string; id: string }
+  /** The answer to `drain` (protocol 56, REL-240): `ok` true, the daemon takes no more requests; false, it was busy. */
+  | { t: "drained"; reqId: string; ok: boolean }
   | { t: "branchStatus"; reqId: string; id: string; status: BranchStatus; /** Only for `withChips`. */ set?: BranchSetStatus }
   | {
       t: "merged";

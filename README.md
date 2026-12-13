@@ -76,6 +76,11 @@ pnpm daemon
 pnpm cli --help
 ```
 
+Without a running daemon the CLI starts one in the background; it stops by itself after 30 minutes with no client
+connected and no work under way. The app attaches to it; a daemon left by an older app version is replaced with the
+app's own once nothing runs in it. The installed app has the same
+CLI in its daemon binary: `"/Applications/Code Gremlin.app/Contents/Resources/daemon/code-gremlin-daemon" cli --help`.
+
 ## Layout
 
 | Path | What it is |

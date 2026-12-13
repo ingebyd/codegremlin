@@ -31,6 +31,12 @@ export type DaemonErrorCode =
   /** The app is quitting; no daemon was started. */
   | "stopped";
 
+/**
+ * An attached daemon of an older app version (CLI-234): `waiting` while it is busy (main restarts it once idle),
+ * `restarting` while it is replaced; null otherwise.
+ */
+export type DaemonUpgradePhase = "waiting" | "restarting" | null;
+
 export type DaemonStatus =
   | { state: "starting" }
   | { state: "ready"; connection: DaemonConnection }
@@ -125,6 +131,13 @@ export interface AgentApi {
   restartDaemon(): Promise<DaemonStatus>;
   /** «Повторить» (GUI-015): reads daemon.json again for a daemon the app attached to; starts nothing. */
   rediscoverDaemon(): Promise<DaemonStatus>;
+  /** CLI-234: the phase of replacing an attached daemon of an older app version, now. */
+  daemonUpgradePhase(): Promise<DaemonUpgradePhase>;
+  /**
+   * CLI-234: phase changes; status comes with the end of a restart (the daemon is then the app's own). Returns the
+   * unsubscribe.
+   */
+  onDaemonUpgrade(listener: (phase: DaemonUpgradePhase, status?: DaemonStatus) => void): () => void;
   /** The user's home folder, to show paths as «~/dev». */
   homeDir: string;
   /** The app's version (`app.getVersion()`); the daemon ships with the app, so it is the daemon's too (CONN-039). */
@@ -169,6 +182,8 @@ export interface AgentApi {
   terminal: TerminalApi;
   /** The app's own updates (REL-129): see `UpdatesApi`. */
   updates: UpdatesApi;
+  /** The `gremlin` command of «Командная строка» (CLI-237); absent in an older preload. */
+  cliCommand?: CliCommandApi;
   /** The HTML preview of the right panel (DES-144): see `HtmlPreviewApi`. */
   htmlPreview: HtmlPreviewApi;
   /** The built-in browser of the right panel (BRW-154): see `BrowserApi`. */
@@ -456,6 +471,38 @@ export type UpdateState =
 export type UpdateInstallResult = { ok: true } | { ok: false; code: UpdateErrorCode; detail?: string };
 
 /**
+ * The `gremlin` command of «Командная строка» (CLI-237): a shell wrapper in `~/.local/bin` that runs the packaged
+ * daemon's CLI. `disabled`: a dev run (`dev`), or the app runs from a disk image or a translocated copy
+ * (`transient`), whose path is gone later. `foreign`: a `gremlin` there is not ours, the app leaves it alone.
+ * `onPath`: whether `binDir` is on the PATH of the user's shell, null when the shell could not tell.
+ */
+export type CliCommandState =
+  | { state: "disabled"; reason: "dev" | "transient" }
+  | { state: "absent" | "foreign"; path: string; binDir: string; onPath: boolean | null; pathLine: string }
+  | {
+      state: "installed";
+      path: string;
+      binDir: string;
+      onPath: boolean | null;
+      pathLine: string;
+      /** The app version the wrapper was written by, and the bundle it runs. */
+      version: string;
+      appPath: string;
+      /** Written by this very app (bundle and version). */
+      current: boolean;
+    };
+
+export type CliCommandErrorCode = "dev" | "transient" | "foreign" | "write_failed" | "remove_failed";
+export type CliCommandResult = { ok: true } | { ok: false; code: CliCommandErrorCode; detail?: string };
+
+/** «Командная строка» (CLI-237): see `CliCommandState`. */
+export interface CliCommandApi {
+  state(): Promise<CliCommandState>;
+  install(): Promise<CliCommandResult>;
+  remove(): Promise<CliCommandResult>;
+}
+
+/**
  * The app's updates (REL-129): main checks the releases of the public repository, downloads and checks
  * the archive of a newer version in the background; `install` replaces the app and restarts it.
  */
@@ -518,6 +565,8 @@ export const IPC = {
   daemonStatus: "daemon:status",
   daemonRestart: "daemon:restart",
   daemonRediscover: "daemon:rediscover",
+  daemonUpgradePhase: "daemon:upgrade-phase",
+  daemonUpgradeChanged: "daemon:upgrade-changed",
   reveal: "shell:reveal",
   openFile: "shell:openFile",
   openUrl: "shell:openUrl",
@@ -543,6 +592,10 @@ export const IPC = {
   updateInstall: "update:install",
   /** Main to the windows: the new `UpdateState`. */
   updateChanged: "update:changed",
+  /** «Командная строка» (CLI-237): the `gremlin` command's state, install, remove. */
+  cliState: "cli:state",
+  cliInstall: "cli:install",
+  cliRemove: "cli:remove",
   /** The HTML preview (DES-144): `(sessionId, path)` each. */
   htmlStat: "html:stat",
   htmlRead: "html:read",

@@ -296,7 +296,7 @@ describe("runCli against the daemon", () => {
     await symlink(join(dir, "real", "inner"), join(dir, "link"));
     llm.reply({ text: ["ok"] });
     const { command } = parseCli(["--cwd", "link/..", "--in-place", "t"], dir);
-    expect(await runCli(command as Exclude<typeof command, { kind: "help" }>, { url: server.url, token: TEST_TOKEN, out })).toBe(0);
+    expect(await runCli(command as Exclude<typeof command, { kind: "help" | "version" }>, { url: server.url, token: TEST_TOKEN, out })).toBe(0);
     expect(manager.list()[0]!.cwd).toBe(join(dir, "real"));
   });
 
@@ -401,7 +401,7 @@ describe("TALK-123: --reply with digits to a question without options", () => {
   test("the digits go as typed text and the CLI ends once its answer is taken", async () => {
     const { command } = parseCli(["--reply", "s1", "--request", "r1", "0080"], "/");
     let output = "";
-    const run = runCli(command as Exclude<typeof command, { kind: "help" }>, { url: `ws://127.0.0.1:${fake.port}`, token: TEST_TOKEN, out: (x) => void (output += x), err: () => {} });
+    const run = runCli(command as Exclude<typeof command, { kind: "help" | "version" }>, { url: `ws://127.0.0.1:${fake.port}`, token: TEST_TOKEN, out: (x) => void (output += x), err: () => {} });
     const code = await Promise.race([run, Bun.sleep(2000).then(() => "hangs")]);
     expect(code).toBe(0);
     expect(replies).toEqual([{ answer: { text: "0080" } }]);

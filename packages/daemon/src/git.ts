@@ -11,39 +11,109 @@ export interface GitResult {
   stderr: string;
   /** Output went past `maxBytes`: git was stopped and `stdout` holds its head. */
   truncated?: boolean;
+  /** `timeoutMs` passed: git (and what it started) was stopped; `code` is 1. */
+  timedOut?: boolean;
+  /** `signal` aborted: git (and what it started) was stopped; `code` is 1. */
+  aborted?: boolean;
 }
+
+/** stderr kept at most: git's messages are short, a flood of warnings is cut. */
+const MAX_STDERR = 64 * 1024;
 
 /**
  * Runs `git -C <cwd> ...args`. Never throws for a non-zero exit; throws `git_failed` if git cannot start.
  * `maxBytes`: stdout read at most; past it git is stopped and the result is `truncated`. `env`: variables set on top
  * of `gitEnv()` (a temporary index of a turn's snapshot, CHAT-101). `timeoutMs`: past it git is stopped and the result
- * is a failure (exit 1).
+ * is a failure (exit 1, `timedOut`).
  */
-export function git(cwd: string, args: string[], maxBytes?: number, env?: Record<string, string>, timeoutMs?: number): Promise<GitResult> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("git", ["-C", cwd, ...args], { env: { ...gitEnv(), ...env }, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    let truncated = false;
-    child.stdout.setEncoding("utf8").on("data", (d: string) => {
-      if (truncated) return;
-      stdout += d;
-      if (maxBytes !== undefined && stdout.length > maxBytes) {
-        stdout = stdout.slice(0, maxBytes);
-        truncated = true;
-        child.kill("SIGTERM");
+export function git(cwd: string, args: string[], maxBytes?: number, env?: Record<string, string>, timeoutMs?: number, signal?: AbortSignal): Promise<GitResult> {
+  let stdout = "";
+  let truncated = false;
+  return runGit(cwd, args, { env, timeoutMs, signal }, (d, stop) => {
+    if (truncated) return;
+    stdout += d;
+    if (maxBytes !== undefined && stdout.length > maxBytes) {
+      stdout = stdout.slice(0, maxBytes);
+      truncated = true;
+      stop();
+    }
+  }).then((r) => ({ ...r, stdout, ...(truncated ? { truncated } : {}) }));
+}
+
+/**
+ * Like `git`, but stdout is not kept: every item of it (split at `separator`, the last one without it too) goes to
+ * `onItem` as it comes (REL-240: a file list of any length is read with bounded memory). `onItem` returning false stops
+ * git: the result is then `stopped`, with the exit code of the stopped process.
+ */
+export function gitEach(
+  cwd: string,
+  args: string[],
+  separator: string,
+  onItem: (item: string) => boolean | void,
+  opts: { env?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<Omit<GitResult, "stdout"> & { stopped?: boolean }> {
+  let rest = "";
+  let stopped = false;
+  return runGit(cwd, args, opts, (d, stop) => {
+    if (stopped) return;
+    const parts = (rest + d).split(separator);
+    rest = parts.pop()!;
+    for (const item of parts) {
+      if (onItem(item) === false) {
+        stopped = true;
+        stop();
+        return;
       }
+    }
+  }).then((r) => {
+    if (stopped) return { ...r, stopped };
+    if (rest) onItem(rest);
+    return r;
+  });
+}
+
+/**
+ * Spawns git with stdout going to `onStdout`. With `timeoutMs` git runs in its own process group, and the whole group
+ * is killed at the deadline: a program git started (a clean filter of the user's config) does not outlive it.
+ */
+function runGit(
+  cwd: string,
+  args: string[],
+  opts: { env?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal },
+  onStdout: (chunk: string, stop: () => void) => void,
+): Promise<Omit<GitResult, "stdout">> {
+  return new Promise((resolve, reject) => {
+    const group = opts.timeoutMs !== undefined || opts.signal !== undefined;
+    const child = spawn("git", ["-C", cwd, ...args], { env: { ...gitEnv(), ...opts.env }, stdio: ["ignore", "pipe", "pipe"], detached: group });
+    const kill = (signal: NodeJS.Signals) => {
+      try {
+        if (group && child.pid !== undefined) process.kill(-child.pid, signal);
+        else child.kill(signal);
+      } catch {
+        // Already gone.
+      }
+    };
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (d: string) => onStdout(d, () => kill("SIGTERM")));
+    child.stderr.setEncoding("utf8").on("data", (d: string) => {
+      if (stderr.length < MAX_STDERR) stderr = (stderr + d).slice(0, MAX_STDERR);
     });
-    child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
     let timedOut = false;
-    const timer = timeoutMs === undefined ? undefined : setTimeout(() => ((timedOut = true), child.kill("SIGKILL")), timeoutMs);
+    const timer = opts.timeoutMs === undefined ? undefined : setTimeout(() => ((timedOut = true), kill("SIGKILL")), Math.max(0, opts.timeoutMs));
+    // `signal` (codex round 2: Ctrl+C of the CLI): the group does not get the terminal's interrupt, so it is stopped here.
+    let aborted = false;
+    const onAbort = () => ((aborted = true), kill("SIGKILL"));
+    if (opts.signal?.aborted) onAbort();
+    else opts.signal?.addEventListener("abort", onAbort, { once: true });
     child.on("error", (err) => {
       clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", onAbort);
       reject(new DaemonError("git_failed", undefined, err.message));
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve({ code: timedOut ? 1 : (code ?? 1), stdout, stderr: timedOut ? `timed out after ${timeoutMs} ms` : stderr, ...(truncated ? { truncated } : {}) });
+      opts.signal?.removeEventListener("abort", onAbort);
+      resolve({ code: timedOut || aborted ? 1 : (code ?? 1), stderr: timedOut ? `timed out after ${opts.timeoutMs} ms` : aborted ? "aborted" : stderr, ...(timedOut ? { timedOut } : {}), ...(aborted ? { aborted } : {}) });
     });
   });
 }

@@ -354,7 +354,10 @@ function SessionRow({ session, chip, chipCount, strong, connectionName, active, 
   };
   const className = [s.row, chip && s.chip, active && s.active, renaming && s.renaming].filter(Boolean).join(" ");
   // The sign is hidden under «…» on hover and is aria-hidden: the row's name carries the status.
-  const named = chipCount > 0 ? t("chipTree.withChips", { title, count: chipCount }) : title;
+  const withChips = chipCount > 0 ? t("chipTree.withChips", { title, count: chipCount }) : title;
+  // Made by the command line (CLI-234): the «CLI» mark is aria-hidden, the row's name says it.
+  const fromCli = session.origin === "cli";
+  const named = fromCli ? t("cliMark.label", { label: withChips }) : withChips;
   const label = t("sidebarRow.label", { label: named, status: t(`sidebarRow.statuses.${status}`) });
   return (
     <div
@@ -376,6 +379,12 @@ function SessionRow({ session, chip, chipCount, strong, connectionName, active, 
             <span className={[s.title, quiet && !active && s.quiet, strong && s.strong].filter(Boolean).join(" ")} data-row-title="">
               {title}
             </span>
+            {fromCli && (
+              // Above the row's button so its tooltip shows; a click on it opens the session as the row's does.
+              <span className={s.cli} title={t("cliMark.title")} aria-hidden data-row-origin="cli" onClick={() => onSelect?.(id)}>
+                {t("cliMark.text")}
+              </span>
+            )}
             {chipCount > 0 && (
               <span className={s.count} aria-hidden data-row-count="">
                 {chipCount}

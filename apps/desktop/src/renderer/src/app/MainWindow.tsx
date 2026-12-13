@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next";
 import { useSessions } from "@code-gremlin/client/react";
 import { ChatCard, ChatTitle } from "@/features/chat/ChatCard";
 import { DaemonBanner } from "@/features/connection/DaemonBanner";
-import { ConnectedDaemonBanner, ConnectedProtocolBanner, LinkWatcher, useLinkLost } from "@/features/connection/connected";
+import { ConnectedDaemonBanner, ConnectedProtocolBanner, ConnectedUpgradeBanner, LinkWatcher, useLinkLost } from "@/features/connection/connected";
 import { ConnectedRightPanel, useRightPanelWidth } from "@/features/right-panel/connected";
 import { usePanelStore } from "@/features/right-panel/panelStore";
 import { NewSessionChat } from "@/features/composer/NewSessionChat";
@@ -99,7 +99,11 @@ export function ConnectedMainWindow() {
   useSettingsBehaviour();
   const header = <ConnectedChatHeader />;
   // The lost link first; while connected, a protocol version that differs from the app's (POLISH-065).
-  const banner = lost ? <ConnectedDaemonBanner /> : <ConnectedProtocolBanner />;
+  // Main replacing an older daemon (CLI-234) says so: during the planned restart instead of the lost link, while it
+  // waits only as long as the link holds (a lost link keeps its strip with «Повторить», GUI-015).
+  const upgrade = useDaemonStatusStore((x) => x.upgrade);
+  const banner =
+    upgrade === "restarting" ? <ConnectedUpgradeBanner /> : lost ? <ConnectedDaemonBanner /> : upgrade ? <ConnectedUpgradeBanner /> : <ConnectedProtocolBanner />;
   return (
     <WindowLayer>
       <LinkWatcher />

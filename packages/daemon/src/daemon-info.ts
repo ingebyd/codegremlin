@@ -10,6 +10,11 @@ export interface DaemonInfo {
   token: string;
   /** Epoch milliseconds. */
   startedAt: number;
+  /**
+   * The app version the daemon belongs to (CLI-234): the app restarts an older daemon once it is idle. Absent from
+   * daemons before CLI-234.
+   */
+  version?: string;
 }
 
 export const DAEMON_INFO_FILE = "daemon.json";
@@ -84,7 +89,7 @@ export async function readDaemonInfo(path: string): Promise<DaemonInfo | null> {
   ) {
     throw new InvalidDaemonInfo(path);
   }
-  return { port: d.port!, pid: d.pid!, token: d.token, startedAt: d.startedAt };
+  return { port: d.port!, pid: d.pid!, token: d.token, startedAt: d.startedAt, ...(typeof d.version === "string" && d.version ? { version: d.version } : {}) };
 }
 
 export class InvalidDaemonInfo extends Error {

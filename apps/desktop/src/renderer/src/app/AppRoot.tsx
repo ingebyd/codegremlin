@@ -11,7 +11,7 @@ import { useSidebarStore } from "@/features/sidebar/sidebarStore";
 import { updateActions } from "@/features/updates/updateStore";
 import { languageActions } from "@/i18n/languageStore";
 import type { UiPrefs } from "../../../shared/api";
-import { loadDaemonStatus, useDaemonStatus } from "./daemonStatus";
+import { followDaemonUpgrade, loadDaemonStatus, useDaemonStatus } from "./daemonStatus";
 import { ConnectedMainWindow, MainWindow } from "./MainWindow";
 import { useOpenSessionStore } from "./openSession";
 
@@ -36,6 +36,7 @@ export function AppRoot() {
     let live = true;
     let stopSaving: (() => void) | undefined;
     void loadDaemonStatus();
+    const stopUpgrade = followDaemonUpgrade();
     const stopUpdates = updateActions.follow();
     void (window.agent?.prefs.load() ?? Promise.resolve({}))
       .then((p) => {
@@ -48,6 +49,7 @@ export function AppRoot() {
       .catch(() => {})
       .finally(() => live && setPrefsLoaded(true));
     return () => {
+      stopUpgrade();
       live = false;
       stopSaving?.();
       stopUpdates();

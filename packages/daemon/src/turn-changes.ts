@@ -14,6 +14,14 @@ import type { TurnChanges } from "./protocol.ts";
 export const SNAPSHOT_TIMEOUT_MS = 20_000;
 
 /**
+ * In front of a snapshot's `add` and `write-tree`, in every session (REL-240): the snapshot is the daemon's own, never a
+ * command the user or the agent asked for, so nothing the repository configures runs for it. No hook (`post-index-change`
+ * would on `add`) and no fsmonitor (a program of `core.fsmonitor`, or git's own fsmonitor daemon). External clean and
+ * process filters are handled apart: such a repository gets no snapshot (`usesExternalFilter`).
+ */
+const SNAPSHOT_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+
+/**
  * The tree of everything in the work tree at `top` now: tracked files as they are on disk and untracked ones that are
  * not ignored. Null when git cannot make it (no repository, a broken index).
  */
@@ -29,11 +37,9 @@ export async function snapshotTree(top: string): Promise<string | null> {
     // store: no snapshot (and no summary of the turn's changes) in such a repository.
     if (await usesExternalFilter(top)) return null;
     const env = { GIT_INDEX_FILE: index };
-    // No hook of the repository runs for a snapshot (`post-index-change` would on `add`).
-    const quiet = ["-c", "core.hooksPath=/dev/null"];
-    const add = await git(top, [...quiet, "add", "-A", "--", "."], undefined, env, SNAPSHOT_TIMEOUT_MS);
+    const add = await git(top, [...SNAPSHOT_GIT, "add", "-A", "--", "."], undefined, env, SNAPSHOT_TIMEOUT_MS);
     if (add.code !== 0) return null;
-    const tree = await git(top, [...quiet, "write-tree"], undefined, env, SNAPSHOT_TIMEOUT_MS);
+    const tree = await git(top, [...SNAPSHOT_GIT, "write-tree"], undefined, env, SNAPSHOT_TIMEOUT_MS);
     return tree.code === 0 && tree.stdout.trim() ? tree.stdout.trim() : null;
   } catch {
     return null;

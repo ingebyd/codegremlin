@@ -6,6 +6,8 @@ import { polish065En } from "./polish065";
 import { chip027En } from "./chip027";
 import { chips025En } from "./chips025";
 import { chipsEn } from "./chips";
+import { cli234En } from "./cli234";
+import { cli237En } from "./cli237";
 import { gui033En } from "./gui033";
 import { permissionsEn } from "./permissions";
 import { mcp052En } from "./mcp052";
@@ -92,6 +94,8 @@ export const en: PluralFree<Dictionary> = {
   ...chips025En,
   ...chipsEn,
   ...gui033En,
+  ...cli234En,
+  ...cli237En,
   ...permissionsEn,
   ...mcp052En,
   ...conn040En,

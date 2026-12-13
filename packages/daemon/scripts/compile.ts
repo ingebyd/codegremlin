@@ -3,7 +3,10 @@
 // for Apple Silicon only, so arm64 is the default; x64 is built only when asked for, never packaged.
 // The `script` sandbox worker is a second entry point: the daemon starts it by its path in the bundle
 // (src/tools/sandbox-host.ts). Next to the binary, `bundled-inputs.json` lists the absolute paths of every
-// source file the bundler put into it: scripts/third-party-notices.ts reads it (REL-130). Usage: `bun scripts/compile.ts [arm64] [x64]` (arm64 by default).
+// source file the bundler put into it: scripts/third-party-notices.ts reads it (REL-130). The main entry is src/bin.ts:
+// the daemon with no arguments, the CLI with `cli <args>` (CLI-234); the binary for this Mac's architecture must answer
+// `cli --version` with the app's version, or the build fails. Usage: `bun scripts/compile.ts [arm64] [x64]` (arm64 by default).
+import { readFileSync } from "node:fs";
 import { rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { BunPlugin } from "bun";
@@ -28,6 +31,8 @@ const noTracing: BunPlugin = {
 };
 
 const root = join(import.meta.dir, "..");
+/** The app's version (apps/desktop/package.json), built into the binary for `cli --version`. */
+const version = (JSON.parse(readFileSync(join(root, "../../apps/desktop/package.json"), "utf8")) as { version: string }).version;
 const asked = process.argv.slice(2);
 for (const a of asked) {
   if (!(ARCHES as readonly string[]).includes(a)) {
@@ -42,7 +47,8 @@ for (const arch of arches) {
   rmSync(outDir, { recursive: true, force: true });
   const outfile = join(outDir, "code-gremlin-daemon");
   const result = await Bun.build({
-    entrypoints: [join(root, "src/index.ts"), join(root, "src/tools/sandbox-worker.ts")],
+    entrypoints: [join(root, "src/bin.ts"), join(root, "src/tools/sandbox-worker.ts")],
+    define: { __GREMLIN_VERSION__: JSON.stringify(version) },
     // No `.env` or `bunfig.toml` from the folder the app was started in: the daemon takes its
     // environment (GREMLIN_HOME among it) from the app only.
     compile: { target: `bun-darwin-${arch}`, outfile, autoloadDotenv: false, autoloadBunfig: false },
@@ -69,6 +75,16 @@ for (const arch of arches) {
       console.error(`codesign ${args[0]} of the ${arch} daemon failed`);
       process.exit(1);
     }
+  }
+  // The CLI entry answers without Bun or the repo (CLI-234). Only a binary this Mac can run is checked.
+  if (arch === process.arch) {
+    const run = Bun.spawnSync([outfile, "cli", "--version"], { cwd: "/", env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME ?? "/" } });
+    const answer = run.stdout.toString().trim();
+    if (run.exitCode !== 0 || !answer.startsWith(`code-gremlin ${version} `)) {
+      console.error(`the ${arch} daemon does not answer \`cli --version\` (exit ${run.exitCode}): ${answer}${run.stderr.toString()}`);
+      process.exit(1);
+    }
+    console.log(`cli --version: ${answer}`);
   }
   console.log(`daemon for ${arch}: ${outfile}`);
 }

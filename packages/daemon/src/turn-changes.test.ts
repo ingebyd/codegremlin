@@ -132,6 +132,27 @@ describe("snapshots", () => {
     expect(existsSync(ran)).toBe(false);
   });
 
+  test("a repository's fsmonitor program and hooks never run for a snapshot, in any session (REL-240)", async () => {
+    // A read-only review is an ordinary in-place session: its turn snapshots must run nothing the repository configures.
+    const ran = join(root, "fsmonitor-ran");
+    const hook = join(root, "fsmonitor.sh");
+    await writeFile(hook, `#!/bin/sh\ntouch "${ran}"\nexit 1\n`, { mode: 0o755 });
+    await gitOk(repo, ["config", "core.fsmonitor", hook]);
+    await writeFile(join(repo, ".git", "hooks", "post-index-change"), `#!/bin/sh\ntouch "${ran}"\n`, { mode: 0o755 });
+    // The test means something: git runs the program for a plain status in this repository.
+    await gitOk(repo, ["status", "--porcelain"]);
+    expect(existsSync(ran)).toBe(true);
+    await rm(ran);
+    await writeFile(join(repo, "a.txt"), "one\nTWO\n");
+    await writeFile(join(repo, "new.txt"), "n\n");
+    const before = await snapshotTree(repo);
+    expect(before).toBeTruthy();
+    await writeFile(join(repo, "new.txt"), "n\nm\n");
+    const after = await snapshotTree(repo);
+    expect(brief(await turnChanges(repo, before!, after!))).toEqual(["new.txt:modified:+1:-0"]);
+    expect(existsSync(ran)).toBe(false);
+  });
+
   test("a filter configured but named by no attributes file does not stop snapshots (review 2)", async () => {
     await gitOk(repo, ["config", "filter.lfs.clean", "cat"]);
     await writeFile(join(repo, "new.txt"), "n\n");

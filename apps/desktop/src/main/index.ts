@@ -10,6 +10,7 @@ import { resolveLanguage } from "../shared/language";
 import { webUrl } from "../shared/webUrl";
 import dockIcon from "./assets/code-gremlin-icon.png?asset";
 import { DaemonController, daemonLaunch, gremlinHome } from "./daemon";
+import { DaemonUpgrade } from "./daemonUpgrade";
 import { registerFolderHandlers } from "./folders";
 import { createElectronNotifier } from "./notifications";
 import { migratePrefsFile, PrefsFile } from "./prefs";
@@ -29,6 +30,7 @@ import { registerTerminalHandlers } from "./terminalIpc";
 import { TerminalManager, terminalEnv, userShell } from "./terminals";
 import { applyTheme } from "./theme";
 import { appMenuTemplate, createUpdateMenuAction } from "./updateMenu";
+import { bundleTeamId, CliCommand, loginShellPath } from "./cliCommand";
 import { bundleOf, cleanupLeftovers, GITHUB_API, UPDATE_API_ENV, Updater } from "./updater";
 import { createMainWindow, isAppUrl } from "./window";
 
@@ -45,6 +47,11 @@ const daemon = new DaemonController({
   ...daemonLaunch({ isPackaged: app.isPackaged, appPath: app.getAppPath(), resourcesPath: process.resourcesPath }),
   allowedOrigins: [rendererOrigin],
   log: (line) => console.log(`[daemon] ${line}`),
+  // A daemon of an older app version (one an older CLI started) is replaced once idle (CLI-234).
+  appVersion: app.getVersion(),
+  // Before that, a daemon without `drain` is replaced only when no other process is connected to it (REL-240): the windows'
+  // and main's own connections are this app's, from these processes.
+  ownPids: () => app.getAppMetrics().map((m) => m.pid),
 });
 
 // One app per user: a second launch focuses the first window instead of starting another daemon
@@ -87,6 +94,22 @@ ipcMain.handle(IPC.daemonRestart, (event) => {
 ipcMain.handle(IPC.daemonRediscover, (event) => {
   if (!fromAppPage(event)) throw new Error("daemon status is for the app window only");
   return tracked(daemon.rediscover());
+});
+
+// An attached daemon of an older app version is restarted with this app's once idle (CLI-234); the windows show a
+// short status meanwhile, and get the new daemon's status when it is up.
+const upgrade = new DaemonUpgrade({
+  outdated: () => daemon.outdated,
+  upgrade: (stillIdle) => tracked(daemon.upgrade(stillIdle)),
+  onPhase: (phase, status) => {
+    // The status carries the token: only to a window that shows the app page.
+    for (const win of appWindows()) if (isAppUrl(win.webContents.getURL(), rendererUrl)) win.webContents.send(IPC.daemonUpgradeChanged, phase, status ?? null);
+  },
+  log: (line) => console.log(`[daemon] ${line}`),
+});
+ipcMain.handle(IPC.daemonUpgradePhase, (event) => {
+  if (!fromAppPage(event)) throw new Error("daemon status is for the app window only");
+  return upgrade.current();
 });
 
 // «Показать в Finder» of a session (GUI-012): reveals its folder.
@@ -189,7 +212,10 @@ watcher = new SessionWatcher({
   // The UI language, as the renderer picks it (SPEC 8.1): the one set in settings or the system's.
   language: () => uiLanguage(),
   // A deleted session takes its shells with it (PANEL-094).
-  onSessions: (sessions) => terminals.retainSessions(new Set(sessions.map((s) => s.id))),
+  onSessions: (sessions) => {
+    terminals.retainSessions(new Set(sessions.map((s) => s.id)));
+    upgrade.sessions(sessions);
+  },
 });
 
 // The user's shells of the «Терминал» tab (PANEL-094): in the session's folder as main's daemon connection
@@ -336,6 +362,32 @@ const installUpdate = async (version: string | undefined): Promise<UpdateInstall
 ipcMain.handle(IPC.updateInstall, (event, version: unknown): Promise<UpdateInstallResult> => {
   if (!fromAppPage(event)) throw new Error("updates are for the app window only");
   return installUpdate(typeof version === "string" ? version : undefined);
+});
+
+// «Командная строка» (CLI-237): the `gremlin` command in ~/.local/bin, only for the packaged app (the dev run shows the
+// section off). On start an installed wrapper of this app follows an update or a move of the bundle.
+const cliCommand = new CliCommand({
+  home: app.getPath("home"),
+  bundle: updateBundle,
+  version: app.getVersion(),
+  shellPath: () => loginShellPath(userShell()),
+  teamId: () => (updateBundle ? bundleTeamId(updateBundle) : Promise.resolve(null)),
+});
+cliCommand
+  .refresh()
+  .then((rewrote) => rewrote && console.log(`[cli] updated ${cliCommand.target} for this app`))
+  .catch((err: unknown) => console.error("[cli] cannot update the gremlin command:", err));
+ipcMain.handle(IPC.cliState, (event) => {
+  if (!fromAppPage(event)) throw new Error("the command line settings are for the app window only");
+  return cliCommand.state();
+});
+ipcMain.handle(IPC.cliInstall, (event) => {
+  if (!fromAppPage(event)) throw new Error("the command line settings are for the app window only");
+  return cliCommand.install();
+});
+ipcMain.handle(IPC.cliRemove, (event) => {
+  if (!fromAppPage(event)) throw new Error("the command line settings are for the app window only");
+  return cliCommand.remove();
 });
 
 // «Check for Updates…» of the app menu (POLISH-139): the same check and install, answered in native dialogs.

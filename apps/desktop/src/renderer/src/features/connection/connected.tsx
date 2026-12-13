@@ -10,6 +10,7 @@ import type { ConnectionState } from "@code-gremlin/client";
 import { clearRestartFailure, rediscoverDaemon, restartDaemon, useDaemonStatusStore } from "@/app/daemonStatus";
 import { DaemonBanner } from "./DaemonBanner";
 import { ProtocolBanner } from "./ProtocolBanner";
+import { UpgradeBanner } from "./UpgradeBanner";
 
 const useLinkStore = create<{ lost: boolean }>(() => ({ lost: false }));
 
@@ -19,11 +20,13 @@ export const useLinkLost = () => useLinkStore((x) => x.lost);
 /** Follows the client's connection into `useLinkLost` (once per window, inside the provider). */
 export function LinkWatcher() {
   const status = useConnection().status;
+  // Main replacing an older daemon (CLI-234): the short break is expected, not a lost link.
+  const restarting = useDaemonStatusStore((x) => x.upgrade === "restarting");
   useEffect(() => {
     if (status === "connected") clearRestartFailure();
     if (status === "connected" || status === "idle") useLinkStore.setState({ lost: false });
-    else if (status === "reconnecting" || status === "offline") useLinkStore.setState({ lost: true });
-  }, [status]);
+    else if (!restarting && (status === "reconnecting" || status === "offline")) useLinkStore.setState({ lost: true });
+  }, [status, restarting]);
   // A new client (another daemon address) starts with a fresh link.
   useEffect(() => () => useLinkStore.setState({ lost: false }), []);
   return null;
@@ -126,4 +129,10 @@ export function ConnectedProtocolBanner() {
     if (next?.state === "ready" && next.connection.port === status.connection.port && next.connection.token === status.connection.token) client.reconnectNow();
   };
   return <ProtocolBanner protocol={protocol} busy={busy} failure={failure} activeSessions={active} onRestart={owned && protocol.match === "daemon_outdated" ? () => void restart() : undefined} />;
+}
+
+/** CLI-234: a short status while main replaces a daemon of an older app version; nothing otherwise. */
+export function ConnectedUpgradeBanner() {
+  const upgrade = useDaemonStatusStore((x) => x.upgrade);
+  return upgrade ? <UpgradeBanner phase={upgrade} /> : null;
 }

@@ -406,3 +406,22 @@ export const MCP_JSON_PROTOCOL = 45;
 export function supportsMcpJson(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= MCP_JSON_PROTOCOL;
 }
+
+/** First protocol whose `create` takes a deadline (`startWithinMs`, REL-240) and whose daemon answers `drain`. */
+export const DRAIN_PROTOCOL = 56;
+
+/**
+ * Whether a daemon of this protocol version starts no turn for a `create` that outlived `startWithinMs` (REL-240). An
+ * older one ignores the field: a create finished after the CLI gave up would still start its turn.
+ */
+export function supportsCreateDeadline(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= DRAIN_PROTOCOL;
+}
+
+/**
+ * Whether a daemon of this protocol version confirms in one step that it is idle and stops taking work (`drain`,
+ * REL-240). An older one answers `unknown_message_type`.
+ */
+export function supportsDrain(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= DRAIN_PROTOCOL;
+}

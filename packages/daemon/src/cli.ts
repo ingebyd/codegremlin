@@ -12,6 +12,15 @@
 //   bun src/cli.ts --compact <id>                                compact a session's context now (M6)
 //   bun src/cli.ts --mcp-login <server> [--project <folder>]    sign in to an HTTP MCP server (OAuth)
 //   bun src/cli.ts --mcp-logout <server> [--project <folder>]
+//   bun src/cli.ts review [<commit>|<a..b>] [--base <ref>] [--cwd <dir>]  a read-only code review as JSON (CLI-236, cli-review.ts)
+//   bun src/cli.ts --version | --help
+//
+// The packaged app runs the same CLI from its compiled daemon (CLI-234): `code-gremlin-daemon cli <args>` (src/bin.ts).
+// With no live daemon in `GREMLIN_HOME/daemon.json` it starts one headless (cli-daemon.ts), which the app attaches to
+// later. Sessions it creates carry the origin `cli`.
+//
+// Machine mode (CLI-235, cli-machine.ts): `--json` / `--json-stream` print JSON, deny every request nobody can answer and
+// exit with codes for scripts; `--timeout` stops the turn. The shapes are in USAGE and SPEC 10.1.
 //
 // `--wait-tasks` (with --cwd, --session or --resume) keeps watching until the session and all its chips
 // are idle, printing chip status changes and the session's later turns (its chips' reports).
@@ -22,8 +31,13 @@
 import { realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
+import { AGENTS_GUIDE } from "./cli-agents-guide.ts";
+import { BAD_ARGUMENT_CODES, EXIT, MachineReport, QUESTION_DENIED_TEXT, denialText, jsonLine, permissionDenial, questionDenial, roleSwitchDenial, type MachineFormat, type MachineResult } from "./cli-machine.ts";
+import { parseReviewArgs, runReview, type ReviewRun } from "./cli-review.ts";
+import { DaemonStartError, ensureDaemon, type EnsureOptions, type EnsuredDaemon, type StartFailure } from "./cli-daemon.ts";
 import { InvalidDaemonInfo, daemonInfoPath, processAlive, readDaemonInfo } from "./daemon-info.ts";
-import { compareProtocol, supportsRoleSwitch, unsupportedCreateFields, type CreateField, type DaemonFeatures } from "./protocol-compat.ts";
+import { appVersion } from "./version.ts";
+import { compareProtocol, supportsCreateDeadline, supportsRoles, supportsRoleSwitch, unsupportedCreateFields, type CreateField, type DaemonFeatures } from "./protocol-compat.ts";
 import type {
   ChatMessage,
   CompactionFallback,
@@ -34,6 +48,7 @@ import type {
   PermissionRequest,
   QuestionAnswer,
   QuestionRequest,
+  RoleId,
   RoleSwitchRequest,
   TaskPlan,
   PermissionRulesState,
@@ -43,13 +58,26 @@ import type {
   SubagentStatus,
   UserError,
 } from "./protocol.ts";
+import { PROTOCOL_VERSION, ROLE_IDS } from "./protocol.ts";
 
 const FINAL: SessionStatus[] = ["done", "error", "stopped"];
+/** After `--timeout` stops the turn, how long the CLI waits for the daemon's `stopped` before it exits anyway. */
+const TIMEOUT_GRACE_MS = 10_000;
+/** The longest delay `setTimeout` takes. */
+const MAX_TIMER_MS = 2_147_483_647;
 const RESULT_PREVIEW_LINES = 8;
 const RESULT_PREVIEW_CHARS = 600;
 
+/** Options of a run (CLI-235): machine output and a time limit. */
+export interface RunOptions {
+  /** `--json` or `--json-stream`: machine output, no prompts (requests are denied). */
+  machine?: MachineFormat;
+  /** `--timeout`: seconds until the CLI stops the turn (exit 4). */
+  timeoutSec?: number;
+}
+
 export type CliCommand =
-  | {
+  | ({
       kind: "create";
       cwd: string;
       task: string;
@@ -59,9 +87,16 @@ export type CliCommand =
       waitTasks?: boolean;
       permissionMode?: PermissionMode;
       answer?: PermissionDecision;
-    }
-  | { kind: "prompt"; session: string; text: string; waitTasks?: boolean; answer?: PermissionDecision }
-  | { kind: "resume"; session: string; waitTasks?: boolean; answer?: PermissionDecision }
+      /** `--role` (CLI-235): the session's role; absent: the daemon's default. */
+      role?: RoleId;
+      /**
+       * Internal, not a flag (REL-240, `review` without `--connection`): the session may only run on the daemon's default
+       * connection when that one is local; a cloud default is refused (`cloud_needs_connection`, exit 2) and nothing is sent.
+       */
+      localOnly?: boolean;
+    } & RunOptions)
+  | ({ kind: "prompt"; session: string; text: string; waitTasks?: boolean; answer?: PermissionDecision } & RunOptions)
+  | ({ kind: "resume"; session: string; waitTasks?: boolean; answer?: PermissionDecision } & RunOptions)
   | { kind: "list" }
   | { kind: "reply"; session: string; requestId: string; decision: PermissionDecision }
   /** `--reply` with an option number or other text: the answer to the agent's question (CHAT-097). */
@@ -73,7 +108,9 @@ export type CliCommand =
   /** OAuth login of an HTTP MCP server (MCP-049): prints the URL to open and waits for the browser. `project`: a folder of a project server. */
   | { kind: "mcpLogin"; name: string; project?: string }
   | { kind: "mcpLogout"; name: string; project?: string }
-  | { kind: "help" };
+  | { kind: "help" }
+  /** `--version` (CLI-234): the app's version and the protocol number. */
+  | { kind: "version" };
 
 const DECISIONS: readonly string[] = ["once", "always", "deny"];
 const MODES: readonly string[] = ["ask", "auto", "bypass"];
@@ -92,16 +129,59 @@ const USAGE = `Usage:
   cli --mcp-login <server> [--project <folder>]             sign in to an HTTP MCP server: prints the URL
                                                             to open in a browser and waits until it is done
   cli --mcp-logout <server> [--project <folder>]            sign out of an HTTP MCP server
+  cli --version                                             print the version
+  cli --help                                                print this help
+  cli help agents                                           print a compact guide for other agents and scripts
+  cli review [<commit>|<a>..<b>] [--base <ref>] [--cwd <dir>] [--model <id>] [--connection <id>] [--timeout <s>]
+                                                            review a commit, a range, or by default the branch
+                                                            over main (else master; --base <ref>: over <ref>)
+                                                            plus uncommitted work, read-only
 
 Options:
-  --connection <id>  connection of the model, from config.json (default: the daemon's default one)
+  --connection <id>  connection of the model, from config.json (default: the daemon's default one; for
+                     review only when it is local)
   --in-place         work right in <folder> on its current branch (default: a new git worktree)
   --wait-tasks       wait until the session's chips (start_task) and subagents end and their reports are handled
   --mode <mode>      permission mode of a new session: ask, auto or bypass (default: the daemon's)
   --answer <d>       answer every permission request of the session (and its chips) with once, always
                      or deny; without it the CLI prints the request and waits for --reply
   --project <dir>    with --mcp-login / --mcp-logout: a folder of the project whose .mcp.json has the server
-  --url <ws-url>     daemon address (default: the port in $GREMLIN_HOME/daemon.json)
+  --url <ws-url>     daemon address (default: the port in $GREMLIN_HOME/daemon.json; without --url and with no
+                     live daemon there, the CLI starts one in the background; it stops after 30 minutes
+                     with no client and no work)
+
+Scripts and agents (with --cwd, --session or --resume):
+  --json             print one JSON object at the end (below) and nothing else on stdout
+  --json-stream      print NDJSON events as they come, the same object last as {"type":"result",...}
+  --timeout <s>      stop the turn after s seconds (exit 4)
+  --role <id>        role of a new session: ${ROLE_IDS.join(", ")} (default: the daemon's)
+  In --json and --json-stream nobody answers: a permission request is denied (unless --answer says
+  otherwise), a question gets "no one can answer", a role switch gets no; each one is listed in
+  "denials" and told on stderr. --mode of a new session defaults to ask. Errors go to stderr.
+  Exit codes: 0 done, 1 agent error, 2 bad arguments, 3 a request was denied and the turn did not
+  end done, 4 timeout, 5 daemon not reachable, 130 interrupted.
+  Result: {"sessionId", "outcome": "done"|"error"|"bad_arguments"|"denied"|"timeout"|
+    "daemon_unreachable"|"interrupted", "exitCode", "status", "role", "model": {"connectionId",
+    "modelId"}, "text": last reply, "changedFiles": [{"path", "status", "added", "deleted"}],
+    "chips": [{"id", "title", "status", "branch", "recap"}], "usage": {"input", "output",
+    "cacheRead", "cacheWrite", "totalTokens"}, "denials": [{"kind": "permission"|"question"|
+    "roleSwitch", "sessionId", "requestId", "reason": "no_user"|"answer_deny", ...}],
+    "errors": [{"code", "params"?, "detail"?}]}
+  Events: session {sessionId}, status {status}, text {delta}, thinking {delta}, tool {name, args},
+    toolResult {name, ok, text}, report {title, status, recap, subagent}, chip {id, title, status,
+    branch, recap}, changes {files}, denied {...denial}, error {code, params?, detail?}, result.
+
+Review (cli review): an in-place session in the reviewer role, mode ask (--mode takes only ask): commands
+  and edits are denied, the CLI hands the model the diff. stdout always gets one JSON object:
+  {"target", "model", "findings": [{"severity": "high"|"medium"|"low", "file", "line", "summary",
+  "scenario", "fix"?}], "summary", "sessionId"}, or on failure {"target", "model", "sessionId",
+  "outcome", "exitCode", "errors": [{"code", "params"?, "detail"?, "raw"?}]}. An answer that is not
+  that JSON gets one repair turn, then exit 1 with the raw text in "raw". Code goes to a cloud provider
+  only with --connection: without it the review runs only when the default connection is local, else
+  exit 2 (cloud_needs_connection). --timeout covers git working out the diff too. Exit 0 for a finished
+  review whatever its findings; 2 for a bad ref, a folder outside git, nothing to review, history a
+  shallow clone lacks, no merge base, --base with a commit or range, a cloud default connection without
+  --connection; other codes as above.
 
 Environment:
   GREMLIN_TOKEN      daemon token (default: the token in $GREMLIN_HOME/daemon.json)
@@ -132,12 +212,18 @@ export function parseCli(argv: string[], baseDir: string): { command: CliCommand
       project: { type: "string" },
       url: { type: "string" },
       help: { type: "boolean", short: "h" },
+      version: { type: "boolean" },
+      json: { type: "boolean" },
+      "json-stream": { type: "boolean" },
+      timeout: { type: "string" },
+      role: { type: "string" },
     },
     allowPositionals: true,
   });
   const url = values.url;
   if (url !== undefined && !/^wss?:\/\/[^/\s]+/.test(url)) throw new Error(`--url must be a ws:// address, got "${url}"`);
   if (values.help) return { command: { kind: "help" }, url };
+  if (values.version) return { command: { kind: "version" }, url };
   const text = positionals.join(" ");
   const modes = [
     values.cwd !== undefined,
@@ -152,6 +238,24 @@ export function parseCli(argv: string[], baseDir: string): { command: CliCommand
     values["mcp-logout"] !== undefined,
   ].filter(Boolean).length;
   if (modes !== 1) throw new Error("use exactly one of --cwd, --session, --resume, --list, --reply, --set-mode, --rules, --compact, --mcp-login, --mcp-logout");
+  // Machine mode and the time limit (CLI-235): only for a run of the agent.
+  const run: RunOptions = {};
+  const runFlag = values.json ? "--json" : values["json-stream"] ? "--json-stream" : values.timeout !== undefined ? "--timeout" : null;
+  if (runFlag && values.cwd === undefined && values.session === undefined && values.resume === undefined) throw new Error(`${runFlag} works only with --cwd, --session or --resume`);
+  if (values.json && values["json-stream"]) throw new Error("use one of --json and --json-stream");
+  if (values.json) run.machine = "json";
+  if (values["json-stream"]) run.machine = "stream";
+  if (values.timeout !== undefined) {
+    const seconds = Number(values.timeout.trim());
+    if (!values.timeout.trim() || !Number.isFinite(seconds) || seconds <= 0) throw new Error("--timeout needs a number of seconds above 0");
+    // A longer delay is a 1 ms timer in Bun and Node.
+    if (seconds * 1000 > MAX_TIMER_MS) throw new Error(`--timeout must be at most ${Math.floor(MAX_TIMER_MS / 1000)} seconds`);
+    run.timeoutSec = seconds;
+  }
+  if (values.role !== undefined) {
+    if (values.cwd === undefined) throw new Error("--role works only with --cwd");
+    if (!(ROLE_IDS as readonly string[]).includes(values.role.trim())) throw new Error(`--role must be one of ${ROLE_IDS.join(", ")}`);
+  }
   const mcpName = values["mcp-login"] ?? values["mcp-logout"];
   if (values.project !== undefined && mcpName === undefined) throw new Error("--project works only with --mcp-login or --mcp-logout");
   if (mcpName !== undefined) {
@@ -217,14 +321,14 @@ export function parseCli(argv: string[], baseDir: string): { command: CliCommand
     if (values.connection !== undefined) throw new Error("--connection works only with --cwd");
     if (values["in-place"]) throw new Error("--in-place works only with --cwd");
     if (!values.resume.trim()) throw new Error("--resume needs a session id");
-    return { command: { kind: "resume", session: values.resume, ...(waitTasks ? { waitTasks } : {}), ...(answer ? { answer } : {}) }, url };
+    return { command: { kind: "resume", session: values.resume, ...(waitTasks ? { waitTasks } : {}), ...(answer ? { answer } : {}), ...run }, url };
   }
   if (!text.trim()) throw new Error("the task text is missing");
   if (values.session !== undefined) {
     if (values.model !== undefined) throw new Error("--model works only with --cwd");
     if (values.connection !== undefined) throw new Error("--connection works only with --cwd");
     if (values["in-place"]) throw new Error("--in-place works only with --cwd");
-    return { command: { kind: "prompt", session: values.session, text, ...(waitTasks ? { waitTasks } : {}), ...(answer ? { answer } : {}) }, url };
+    return { command: { kind: "prompt", session: values.session, text, ...(waitTasks ? { waitTasks } : {}), ...(answer ? { answer } : {}), ...run }, url };
   }
   // An empty value (an unset shell variable) must not fall back to the current folder.
   if (!values.cwd!.trim()) throw new Error("--cwd needs a folder");
@@ -239,7 +343,11 @@ export function parseCli(argv: string[], baseDir: string): { command: CliCommand
   if (values["in-place"]) command.inPlace = true;
   if (waitTasks) command.waitTasks = true;
   if (values.mode !== undefined) command.permissionMode = values.mode as PermissionMode;
+  // Nobody answers in machine mode: a new session asks, and its requests are denied (docs/prd/cli.md, Decisions).
+  else if (run.machine) command.permissionMode = "ask";
   if (answer) command.answer = answer;
+  if (values.role !== undefined) command.role = values.role.trim() as RoleId;
+  Object.assign(command, run);
   return { command, url };
 }
 
@@ -270,8 +378,12 @@ export type CliErrorCode =
   | "daemon_info_stale"
   /** `daemon.json` is not a daemon record. params: { file } */
   | "daemon_info_invalid"
+  /** `review` without `--connection` and a default connection that is not local (REL-240). params: { connectionId?, localConnections } */
+  | "cloud_needs_connection"
   /** `--url` names another address than `daemon.json`: its token is not sent there. Set GREMLIN_TOKEN. params: { url } */
-  | "token_required";
+  | "token_required"
+  /** The CLI could not start a headless daemon (CLI-234): see `StartFailure` in cli-daemon.ts. */
+  | StartFailure;
 
 export class CliError extends Error {
   constructor(
@@ -511,7 +623,7 @@ class Printer {
  * 0 when the session ends `done`, 1 on an error or a stopped session.
  */
 export async function runCli(
-  input: Exclude<CliCommand, { kind: "help" }>,
+  input: Exclude<CliCommand, { kind: "help" | "version" }>,
   opts: Connection & { out?: (s: string) => void; err?: (s: string) => void },
 ): Promise<number> {
   // Everything printed passes through escapeControl: it carries model and tool text.
@@ -520,10 +632,32 @@ export async function runCli(
   const out = (s: string): void => rawOut(escapeControl(s));
   const err = (s: string): void => rawErr(escapeControl(s));
   const { url, token } = opts;
-  const printer = new Printer(out);
   if (input.kind === "reply" || input.kind === "answer" || input.kind === "setMode" || input.kind === "rules" || input.kind === "compact") return runControl(input, url, token, out, err);
   if (input.kind === "mcpLogin" || input.kind === "mcpLogout") return runMcpAuth(input, url, token, out, err);
   let command = input;
+  // Machine mode (CLI-235): stdout carries only JSON (raw: JSON escapes control characters itself), the readable
+  // stream is not printed, errors and denials go to stderr.
+  const machine = command.kind === "list" ? undefined : command.machine;
+  const report = machine ? new MachineReport(machine, rawOut) : null;
+  const printer = new Printer(report ? () => {} : out);
+  /** The exit code: the human one as before, the machine one in machine mode. */
+  const exitCode = (human: number, inMachine: number): number => (report ? inMachine : human);
+  /** An error of the run: printed in the stream as before, or to stderr and into the result. */
+  const runError = (e: UserError | { code: CliErrorCode | string; params?: Params; detail?: string }, viaPrinter: "line" | "error" = "line"): void => {
+    if (!report) {
+      if (viaPrinter === "error") printer.error(e as UserError);
+      else printer.line(formatError(e as UserError));
+      return;
+    }
+    // A stopped reply: the status `stopped` (and the timeout or ^C that caused it) says so already.
+    if (e.code === "aborted") return;
+    const before = report.errors.length;
+    report.error(e);
+    if (report.errors.length > before) err(`${formatError(e as UserError)}\n`);
+  };
+  const timeoutSec = command.kind === "list" ? undefined : command.timeoutSec;
+  /** When `--timeout` started counting: a `create` carries what is left of it (REL-240). */
+  const runStart = Date.now();
 
   if (command.kind === "create") {
     try {
@@ -532,7 +666,8 @@ export async function runCli(
       command = { ...command, cwd: real };
     } catch {
       err(`cli: --cwd is not a folder: ${command.cwd}\n`);
-      return 2;
+      report?.error({ code: "cwd_not_folder", params: { cwd: command.cwd } });
+      return report ? report.end(EXIT.badArguments) : 2;
     }
   }
 
@@ -541,7 +676,8 @@ export async function runCli(
     ws = new WebSocket(url);
   } catch {
     err(`cli: bad daemon address: ${url}\n`);
-    return 2;
+    report?.error({ code: "bad_daemon_address", params: { url } });
+    return report ? report.end(EXIT.badArguments) : 2;
   }
   let sessionId: string | null = command.kind === "prompt" || command.kind === "resume" ? command.session : null;
   const waitTasks = command.kind !== "list" && command.waitTasks === true;
@@ -576,15 +712,22 @@ export async function runCli(
   const isOurs = (m: ChatMessage): boolean =>
     m.role === "user" && (command.kind === "resume" ? m.origin?.kind === "resume" : m.text === ourText && !m.origin);
   const reqId = "cli-1";
+  /** Machine mode: the text of the last reply of this run, and whether a `turn_summary` result came after it. */
+  let lastReplyText = "";
+  let summaryAfterReply = false;
 
   return await new Promise<number>((resolveExit) => {
     let finished = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
     const finish = (code: number): void => {
       if (finished) return;
       finished = true;
       process.off("SIGINT", onSigint);
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
       ws.close();
-      resolveExit(code);
+      resolveExit(report ? report.end(code) : code);
     };
     const send = (msg: object): void => ws.send(JSON.stringify(msg));
     const warnProtocol = protocolWarner(err);
@@ -602,21 +745,61 @@ export async function runCli(
     };
     process.on("SIGINT", onSigint);
 
+    // `--timeout` (CLI-235): stops the turn like Ctrl+C, then exits 4 once the session is `stopped` (or after a grace
+    // period when the daemon does not confirm). With the session already idle (waiting for chips) it exits at once.
+    let timedOut = false;
+    /** `--session` / `--resume` of an idle session: every status after our request is this run's. */
+    let idleAtStart = false;
+    /** The code of the session's error when its turn ended `error`. */
+    let lastSessionError: string | null = null;
+    const onTimeout = (): void => {
+      if (finished || timedOut) return;
+      timedOut = true;
+      if (report) {
+        err(`cli: timeout after ${timeoutSec}s: stopping the session\n`);
+        report.error({ code: "timeout", params: { seconds: timeoutSec } });
+      } else printer.line(`[timeout after ${timeoutSec}s: stopping the session]`);
+      if (!requestSent || (started && lastStatus !== null && FINAL.includes(lastStatus))) return finish(EXIT.timeout);
+      interrupted = true;
+      // `create` not acknowledged yet: the abort goes out with `created`, so a session the daemon still makes within the
+      // grace period is stopped before the CLI exits. The grace period runs from the deadline either way: no hang.
+      graceTimer = setTimeout(() => finish(EXIT.timeout), TIMEOUT_GRACE_MS);
+      if (sessionId) abortForTimeout();
+    };
+    const abortForTimeout = (): void => {
+      send({ t: "abort", id: sessionId });
+    };
+    // One expiry for this timer and the create's `startWithinMs` (REL-240, codex round 1): both count from `runStart`.
+    if (timeoutSec !== undefined) timer = setTimeout(onTimeout, Math.max(0, runStart + timeoutSec * 1000 - Date.now()));
+
     ws.addEventListener("open", () => send({ t: "hello", token }));
     ws.addEventListener("error", () => {
       err(`cli: cannot connect to the daemon at ${url}. Start it with \`pnpm daemon\`.\n`);
-      finish(2);
+      report?.error({ code: "daemon_unreachable", params: { url } });
+      finish(exitCode(2, EXIT.daemonUnreachable));
     });
     ws.addEventListener("close", () => {
       if (finished) return;
       err("cli: the daemon closed the connection\n");
-      finish(2);
+      report?.error({ code: "daemon_closed", params: { url } });
+      // A timeout already under way stays a timeout.
+      finish(timedOut ? EXIT.timeout : exitCode(2, EXIT.daemonUnreachable));
     });
 
     /** The session ended its turn and nothing is pending: print the hint and exit with its status. */
     const done = (): void => {
       if (command.kind === "create" && sessionId) printer.line(`continue: --session ${sessionId} "<text>"`);
-      const code = lastStatus === "done" && !ackFailed ? 0 : 1;
+      const ok = lastStatus === "done" && !ackFailed;
+      // Machine mode: a denied request and a turn that did not end `done` is 3 (docs/prd/cli.md, CLI-235).
+      // In machine mode a stop the CLI caused keeps its own code, and a model the daemon does not know (it fails the
+      // turn, not the request) is a bad argument.
+      let code: number = ok ? 0 : 1;
+      if (timedOut) code = EXIT.timeout;
+      else if (report && !ok) {
+        if (interrupted) code = EXIT.interrupted;
+        else if (report.denials.length > 0) code = EXIT.denied;
+        else if (lastSessionError !== null && BAD_ARGUMENT_CODES.has(lastSessionError)) code = EXIT.badArguments;
+      }
       if (acks.size > 0) exitWhenAcked = code;
       else finish(code);
     };
@@ -626,6 +809,17 @@ export async function runCli(
       if (acks.size === 0 && exitWhenAcked !== null) finish(ackFailed ? 1 : exitWhenAcked);
     };
 
+    /**
+     * reqIds of the machine mode's own denials: an error for one (the request ended meanwhile, another client answered
+     * first) is not the run's failure.
+     */
+    const denyReqs = new Set<string>();
+    const denyReq = (requestId: string): string => {
+      const r = `deny-${requestId}`;
+      denyReqs.add(r);
+      return r;
+    };
+
     /** A request of our session (or one of its chips): printed once, answered with `--answer`. */
     const onPermissionRequest = (id: string, request: PermissionRequest): void => {
       const ours = id === sessionId || (waitTasks && chips.has(id));
@@ -633,7 +827,13 @@ export async function runCli(
       seenRequests.add(request.id);
       const who = id === sessionId ? "" : ` (task ${chips.get(id)?.title ?? id})`;
       printer.line(`${formatPermissionRequest(request)}${who}`);
-      if (answer) {
+      if (report && (!answer || answer === "deny")) {
+        // Machine mode: nobody answers, so the request is denied with the reason (docs/prd/cli.md, Decisions).
+        const denial = permissionDenial(id, request, answer === "deny" ? "answer_deny" : "no_user");
+        report.deny(denial);
+        err(`${denialText(denial)}\n`);
+        send({ t: "permissionReply", reqId: denyReq(request.id), id, requestId: request.id, decision: "deny" });
+      } else if (answer) {
         // «Всегда» is not offered for a dangerous call: answered once instead.
         const decision = answer === "always" && !request.alwaysRules ? "once" : answer;
         printer.line(`[answer] ${decision}`);
@@ -648,8 +848,20 @@ export async function runCli(
 
     /** The agent's question in our session (CHAT-097): printed once with how to answer it. */
     const onQuestion = (id: string, request: QuestionRequest): void => {
-      if (id !== sessionId || seenRequests.has(request.id)) return;
+      // Machine mode answers its chips' questions to the user too (`--wait-tasks`); a question to the parent is
+      // the parent agent's to answer.
+      // A chip's question to its parent (`ask_parent`) is the parent agent's to answer, also when the CLI runs the chip.
+      if (report && request.to === "parent") return;
+      const ours = id === sessionId || (report !== null && waitTasks && chips.has(id));
+      if (!ours || seenRequests.has(request.id)) return;
       seenRequests.add(request.id);
+      if (report) {
+        const denial = questionDenial(id, request);
+        report.deny(denial);
+        err(`${denialText(denial)}\n`);
+        send({ t: "questionReply", reqId: denyReq(request.id), id, requestId: request.id, answer: { text: QUESTION_DENIED_TEXT } });
+        return;
+      }
       printer.line(formatQuestion(request));
       printer.line(`answer: ${questionHint(id, request)}`);
     };
@@ -658,6 +870,13 @@ export async function runCli(
     const onRoleSwitch = (id: string, request: RoleSwitchRequest): void => {
       if (id !== sessionId || seenRequests.has(request.id)) return;
       seenRequests.add(request.id);
+      if (report) {
+        const denial = roleSwitchDenial(id, request);
+        report.deny(denial);
+        err(`${denialText(denial)}\n`);
+        send({ t: "roleSwitchReply", reqId: denyReq(request.id), id, requestId: request.id, decision: "no" });
+        return;
+      }
       printer.line(formatRoleSwitch(request));
       printer.line(`answer: --reply ${id} --request ${request.id} yes|no`);
     };
@@ -689,11 +908,33 @@ export async function runCli(
             return finish(0);
           }
           if (command.kind === "create") {
+            // A review without --connection (REL-240, docs/prd/cli.md Decisions): code goes to a cloud provider only
+            // when the user names that connection. The default one is checked here and then named in the request, so a
+            // default changed meanwhile cannot move the review elsewhere. Before the protocol check (codex round 2): a cloud
+            // default the daemon names is the missing opt-in (exit 2), not a daemon to update.
+            let connectionId = command.connectionId;
+            if (command.localOnly && !connectionId) {
+              const local = localDefault(msg);
+              if ("refused" in local) {
+                const refusal = { code: "cloud_needs_connection" as const, ...local.refused };
+                err(`${formatError(refusal)}\n`);
+                report?.error(refusal);
+                return finish(exitCode(2, EXIT.badArguments));
+              }
+              connectionId = local.id;
+            }
             // A daemon from before M4 ignores `connectionId` (it would run the task on its own server), one
             // from before CONN-037 ignores `permissionMode` (it would run in Bypass).
-            const unsupported = unsupportedCreateFields(daemonFeatures(msg), command);
+            const unsupported: string[] = unsupportedCreateFields(daemonFeatures(msg), command).map((f) => CREATE_FLAGS[f]);
+            // One from before ROLE-186 ignores `role` (a review would run as a Coder with every right).
+            if (command.role && !supportsRoles(compareProtocol(msg.protocolVersion))) unsupported.push("--role");
+            // One from before REL-240 ignores `startWithinMs`: a create that outlives --timeout would still start its turn.
+            if (timeoutSec !== undefined && !supportsCreateDeadline(compareProtocol(msg.protocolVersion))) unsupported.push("--timeout");
+            // And `localOnly`: an older one would run the review wherever its connection points by then.
+            if (command.localOnly && !command.connectionId && !supportsCreateDeadline(compareProtocol(msg.protocolVersion))) unsupported.push("review without --connection");
             if (unsupported.length > 0) {
-              err(`${unsupportedText(unsupported.map((f) => CREATE_FLAGS[f]))}\n`);
+              err(`${unsupportedText(unsupported)}\n`);
+              report?.error({ code: "daemon_too_old", params: { flags: [...new Set(unsupported)] } });
               return finish(1);
             }
             send({
@@ -703,15 +944,33 @@ export async function runCli(
               prompt: command.task,
               model: command.model,
               inPlace: command.inPlace,
-              ...(command.connectionId ? { connectionId: command.connectionId } : {}),
+              // The sidebar marks the session «CLI» (CLI-234); an older daemon ignores the field.
+              origin: "cli",
+              ...(connectionId ? { connectionId } : {}),
+              // The daemon holds the session to a local connection at every run (REL-240): an edit of that connection to a
+              // cloud one later (between the review and its repair turn) sends nothing.
+              ...(command.localOnly && !command.connectionId ? { localOnly: true } : {}),
               ...(command.permissionMode ? { permissionMode: command.permissionMode } : {}),
+              ...(command.role ? { role: command.role } : {}),
+              // What is left of --timeout (REL-240): made later, the daemon starts no turn, also when this CLI is gone.
+              ...(timeoutSec !== undefined ? { startWithinMs: Math.max(0, Math.floor(timeoutSec * 1000 - (Date.now() - runStart))) } : {}),
+              // And the same deadline as a time (codex round 2): the daemon runs on this machine, so a create that waited in its
+              // queue past it starts nothing either.
+              ...(timeoutSec !== undefined ? { startBy: Math.floor(runStart + timeoutSec * 1000) } : {}),
             });
             requestSent = true;
           } else {
             const target = msg.sessions.find((s) => s.id === command.session);
             if (!target) {
               err(`${formatError({ code: "unknown_session", params: { id: command.session } })}\n`);
-              return finish(1);
+              report?.error({ code: "unknown_session", params: { id: command.session } });
+              return finish(exitCode(1, EXIT.badArguments));
+            }
+            if (report) {
+              report.setSession(target.id);
+              idleAtStart = FINAL.includes(target.status);
+              report.meta(target);
+              for (const s of msg.sessions) if (s.parentId === command.session) report.chip(s);
             }
             // Chips that already exist: only their changes from now on are printed.
             for (const s of msg.sessions) if (s.parentId === command.session) chips.set(s.id, s);
@@ -728,19 +987,45 @@ export async function runCli(
           if (msg.reqId !== reqId) return;
           sessionId = msg.id;
           printer.line(`session ${msg.id}`);
-          if (interrupted) send({ t: "abort", id: msg.id });
+          report?.setSession(msg.id);
+          if (interrupted) {
+            if (timedOut) abortForTimeout();
+            else send({ t: "abort", id: msg.id });
+          }
           return;
         case "error":
-          printer.line(formatError(msg));
+          // The daemon made the session too late for --timeout and started nothing (REL-240): a timeout, exit 4, also when
+          // its answer comes a moment before this CLI's own timer.
+          if (msg.code === "start_deadline_passed" && msg.reqId === reqId) {
+            if (!timedOut) {
+              timedOut = true;
+              if (report) {
+                err(`cli: timeout after ${timeoutSec}s: the daemon started no turn\n`);
+                report.error({ code: "timeout", params: { seconds: timeoutSec } });
+              } else printer.line(`[timeout after ${timeoutSec}s: the daemon started no turn]`);
+            }
+            return finish(EXIT.timeout);
+          }
+          // A denial that came too late (the request ended, another client answered): the turn goes on.
+          if (msg.reqId !== undefined && denyReqs.has(msg.reqId)) {
+            err(`${formatError(msg)}\n`);
+            return;
+          }
+          runError(msg);
           // A failed save of an `always` rule: the call ran, the turn goes on.
           if (msg.reqId !== undefined && acks.has(msg.reqId)) return acked(msg.reqId, false);
-          return finish(1);
+          // Machine mode: a role, model, connection or session the daemon does not know is a bad argument.
+          // A deadline already passed stays a timeout.
+          if (timedOut) return finish(EXIT.timeout);
+          return finish(exitCode(1, BAD_ARGUMENT_CODES.has(msg.code) ? EXIT.badArguments : EXIT.error));
         case "permissionRules":
           if (msg.reqId !== undefined && acks.has(msg.reqId)) acked(msg.reqId, true);
           return;
         case "session": {
-          if (waitTasks && sessionId !== null && msg.session.parentId === sessionId) {
-            onChip(msg.session);
+          if (sessionId !== null && msg.session.parentId === sessionId) {
+            // Machine mode lists the session's chips with or without `--wait-tasks`.
+            report?.chip(msg.session);
+            if (waitTasks) onChip(msg.session);
             return;
           }
           if (msg.session.id !== sessionId) return;
@@ -762,6 +1047,13 @@ export async function runCli(
           const status = msg.session.status;
           const previous = lastStatus;
           lastStatus = status;
+          if (report) {
+            report.meta(msg.session);
+            // Statuses before our text was taken belong to an earlier run, except the `stopped` that dropped it.
+            // A new session has no earlier run: its `queued` and `running` before the echo are this run's.
+            // So has a session that was idle when our request went out.
+            if (status !== previous && (started || command.kind === "create" || idleAtStart || status === "stopped")) report.event("status", { status });
+          }
           if (!FINAL.includes(status)) return;
           // `stopped` before our text was taken: the abort dropped it with the queue.
           if (!started && status !== "stopped") return;
@@ -772,7 +1064,8 @@ export async function runCli(
             return;
           }
           printer.line(`[${status}]${status === "done" ? "" : ` ${msg.session.title}`}`);
-          if (status === "error" && msg.session.error) printer.error(msg.session.error);
+          lastSessionError = status === "error" ? (msg.session.error?.code ?? null) : null;
+          if (status === "error" && msg.session.error) runError(msg.session.error, "error");
           // Chips still work, or a report is on its way: the session will run again.
           if (waitTasks && !interrupted && (activeChips() > 0 || awaitingReports.size > 0)) {
             printer.line(`[waiting for ${activeChips() + awaitingReports.size} task report(s)]`);
@@ -781,6 +1074,7 @@ export async function runCli(
           return done();
         }
         case "sessionDeleted":
+          report?.chipDeleted(msg.id);
           if (chips.delete(msg.id)) {
             awaitingReports.delete(msg.id);
             // A deleted chip sends no report: the wait may be over.
@@ -791,6 +1085,10 @@ export async function runCli(
           }
           if (msg.id !== sessionId) return;
           printer.line("[deleted]");
+          if (report) {
+            err("cli: the session was deleted\n");
+            report.error({ code: "session_deleted", params: { id: msg.id } });
+          }
           return finish(1);
         case "permissionRequest":
           onPermissionRequest(msg.id, msg.request);
@@ -825,10 +1123,19 @@ export async function runCli(
           if (msg.id === sessionId && started) printer.streamStart();
           return;
         case "delta":
-          if (msg.id === sessionId && started) printer.delta(msg.kind, msg.delta);
+          if (msg.id === sessionId && started) {
+            printer.delta(msg.kind, msg.delta);
+            report?.event(msg.kind, { delta: msg.delta });
+          }
           return;
         case "toolStart":
-          if (msg.id === sessionId && started) printer.toolStart(msg.name, msg.args);
+          if (msg.id === sessionId && started) {
+            printer.toolStart(msg.name, msg.args);
+            report?.event("tool", { name: msg.name, args: msg.args });
+          }
+          return;
+        case "turnChanges":
+          if (msg.id === sessionId && started) report?.addChanges(msg.changes);
           return;
         case "message":
           if (msg.id !== sessionId) return;
@@ -842,6 +1149,22 @@ export async function runCli(
             const r = msg.message.origin;
             // A subagent's report (CHIP-217) is not a chip's (REL-220).
             printer.line(`[report] ${r.subagent ? "subagent" : "task"} "${r.title}" ${r.status}${r.recap ? `: ${r.recap.split("\n")[0]}` : ""}`);
+            report?.event("report", { title: r.title, status: r.status, recap: r.recap, subagent: r.subagent === true });
+            return;
+          }
+          if (report) {
+            const m = msg.message;
+            if (m.role === "toolResult") {
+              report.event("toolResult", { name: m.toolName, ok: !m.isError, text: m.text });
+              // Only a successful `turn_summary` as the latest tool result (codex round 1).
+              summaryAfterReply = m.toolName === TURN_SUMMARY_TOOL && !m.isError;
+            } else if (m.role === "assistant") {
+              report.addUsage(m.usage);
+              report.text = finalText(m.text, summaryAfterReply, lastReplyText);
+              lastReplyText = m.text;
+              summaryAfterReply = false;
+              if (m.error) runError(m.error, "error");
+            }
             return;
           }
           printer.message(msg.message);
@@ -849,6 +1172,20 @@ export async function runCli(
       }
     });
   });
+}
+
+/** The tool that ends a turn with a summary (CHAT-100). */
+const TURN_SUMMARY_TOOL = "turn_summary";
+
+/**
+ * Machine mode's `text` after reply `text` (REL-240): the last reply wins, also an empty one, so an earlier progress
+ * note (or a review's draft JSON) is never taken for the answer. One exception, kept from CLI-235: the agent often
+ * answers in the reply that calls `turn_summary` and then ends with an empty reply. An empty reply right after a
+ * `turn_summary` result (`afterSummary`) keeps the text of the reply before it (`before`, the one that called it).
+ */
+export function finalText(text: string, afterSummary: boolean, before: string): string {
+  if (text.trim()) return text;
+  return afterSummary && before.trim() ? before : "";
 }
 
 /** `--reply`, `--set-mode`, `--rules`: one request, one answer. */
@@ -1027,6 +1364,33 @@ function runControl(
   });
 }
 
+/**
+ * The daemon's default connection when it is local (REL-240: `review` without `--connection`), else the refusal: the
+ * detail and params of `cloud_needs_connection`. A daemon that does not say what its default connection is
+ * (from before M4) is refused too: the review would go wherever that daemon sends it.
+ */
+export function localDefault(init: Pick<Extract<ServerMessage, { t: "init" }>, "connections" | "defaultConnectionId">): { id: string } | { refused: { detail: string; params: Params } } {
+  const list = Array.isArray(init.connections) ? init.connections : [];
+  const local = list.filter((c) => c.kind === "local").map((c) => c.id);
+  const fallback = local.length > 0 ? ` Local connections: ${local.join(", ")}.` : " There is no local connection.";
+  const found = init.defaultConnectionId ? list.find((c) => c.id === init.defaultConnectionId) : undefined;
+  if (!found) {
+    return {
+      refused: {
+        detail: `review sends code only to a local connection unless --connection names one, and this daemon does not say whether its default connection is local. Pass --connection <id>.${fallback}`,
+        params: { localConnections: local.join(", ") },
+      },
+    };
+  }
+  if (found.kind === "local") return { id: found.id };
+  return {
+    refused: {
+      detail: `the default connection "${found.displayName}" (${found.id}) is a cloud provider, and review sends code (the diff, uncommitted and new files) to the cloud only when --connection names that connection. Pass --connection ${found.id} to review there, or --connection <id> of a local one.${fallback}`,
+      params: { connectionId: found.id, localConnections: local.join(", ") },
+    },
+  };
+}
+
 /** What the daemon's `init` says it understands (POLISH-073): the same test as the GUI client's. */
 function daemonFeatures(init: Extract<ServerMessage, { t: "init" }>): DaemonFeatures {
   return { connections: Array.isArray(init.connections), permissionModes: init.permissionRules != null };
@@ -1167,28 +1531,169 @@ function runMcpAuth(command: Extract<CliCommand, { kind: "mcpLogin" | "mcpLogout
   });
 }
 
-if (import.meta.main) {
+/**
+ * The connection for a command (CLI-234): with `--url` as before (`resolveConnection`); without it the daemon of
+ * daemon.json when live, else one `ensure` starts headless. GREMLIN_TOKEN, when set, is the token sent.
+ */
+export async function connectDaemon(
+  url: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  ensure: (opts: EnsureOptions) => Promise<EnsuredDaemon> = ensureDaemon,
+  note?: (line: string) => void,
+): Promise<Connection> {
+  if (url !== undefined) return resolveConnection(url, env);
+  let ensured: EnsuredDaemon;
+  try {
+    ensured = await ensure({ env, ...(note ? { note } : {}) });
+  } catch (err) {
+    if (err instanceof DaemonStartError) throw new CliError(err.code, err.params);
+    throw err;
+  }
+  return { url: `ws://127.0.0.1:${ensured.info.port}`, token: env.GREMLIN_TOKEN || ensured.info.token };
+}
+
+export interface MainOptions {
+  /** Folder relative paths (`--cwd`, `--project`) start from. */
+  baseDir: string;
+  env?: NodeJS.ProcessEnv;
+  out?: (s: string) => void;
+  err?: (s: string) => void;
+  /** How a missing daemon is started; default `ensureDaemon` (tests pass their own). */
+  ensure?: (opts: EnsureOptions) => Promise<EnsuredDaemon>;
+}
+
+/** The whole CLI on `argv` (without the program and `cli`): resolves with the exit code. */
+export async function main(argv: string[], opts: MainOptions): Promise<number> {
+  const env = opts.env ?? process.env;
+  const out = opts.out ?? ((s: string) => void process.stdout.write(s));
+  const err = opts.err ?? ((s: string) => void process.stderr.write(s));
+  // `help` and `help agents` as words (CLI-237): another agent learns the command in one call. Only with no options:
+  // `help --session <id>` stays the text "help" sent to a session, as parseCli takes words before options.
+  if (argv[0] === "help" && !argv.some((a) => a.startsWith("-"))) {
+    const topic = argv.slice(1).join(" ");
+    if (topic === "") out(`${USAGE}\n`);
+    else if (topic === "agents") out(`${AGENTS_GUIDE}\n`);
+    else {
+      err(`cli: no help on "${escapeControl(topic)}"; try: help agents\n`);
+      return 2;
+    }
+    return 0;
+  }
+  // `review` (CLI-236) as the first word is the review command; elsewhere it stays a word of the task.
+  if (argv[0] === "review") return mainReview(argv.slice(1), opts, env, out, err);
+  // Machine mode as asked on the command line (CLI-235): a failure before the run still prints its result.
+  // Options only: after `--` the words are the task's.
+  const options = argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv;
+  const asked: MachineFormat | undefined = options.includes("--json-stream") ? "stream" : options.includes("--json") ? "json" : undefined;
   let parsed: ReturnType<typeof parseCli>;
   try {
-    // `pnpm cli` runs from the repo root; INIT_CWD is where the user typed the command.
-    parsed = parseCli(process.argv.slice(2), process.env.INIT_CWD || process.cwd());
+    parsed = parseCli(argv, opts.baseDir);
   } catch (e) {
-    console.error(`cli: ${e instanceof Error ? e.message : String(e)}\n\n${USAGE}`);
-    process.exit(2);
+    const message = e instanceof Error ? e.message : String(e);
+    err(`cli: ${message}\n\n${USAGE}\n`);
+    if (!asked) return 2;
+    const report = new MachineReport(asked, out);
+    report.error({ code: "bad_arguments", detail: message });
+    return report.end(EXIT.badArguments);
   }
   if (parsed.command.kind === "help") {
-    console.log(USAGE);
-    process.exit(0);
+    out(`${USAGE}\n`);
+    return 0;
   }
-
+  if (parsed.command.kind === "version") {
+    out(`code-gremlin ${appVersion()} (protocol ${PROTOCOL_VERSION})\n`);
+    return 0;
+  }
   let connection: Connection;
   try {
-    connection = await resolveConnection(parsed.url);
+    connection = await connectDaemon(parsed.url, env, opts.ensure, (line) => err(`${line}\n`));
   } catch (e) {
-    if (!(e instanceof CliError)) throw e;
-    console.error(escapeControl(formatError(e)));
-    process.exit(2);
+    const machine = parsed.command.kind === "create" || parsed.command.kind === "prompt" || parsed.command.kind === "resume" ? parsed.command.machine : undefined;
+    if (!(e instanceof CliError)) {
+      // Machine mode: an unreadable data folder (GREMLIN_HOME a file, no access) is no daemon to talk to, with a result.
+      if (!machine) throw e;
+      const detail = e instanceof Error ? e.message : String(e);
+      err(`${escapeControl(`error: daemon_unreachable\n  detail: ${detail}`)}\n`);
+      const report = new MachineReport(machine, out);
+      report.error({ code: "daemon_unreachable", detail });
+      return report.end(EXIT.daemonUnreachable);
+    }
+    err(`${escapeControl(formatError(e))}\n`);
+    if (!machine) return 2;
+    // A token for another address is the caller's mistake; any other failure means no daemon to talk to.
+    const report = new MachineReport(machine, out);
+    report.error({ code: e.code, params: e.params });
+    return report.end(e.code === "token_required" ? EXIT.badArguments : EXIT.daemonUnreachable);
   }
+  return runCli(parsed.command, { ...connection, ...(opts.out ? { out: opts.out } : {}), ...(opts.err ? { err: opts.err } : {}) });
+}
+
+/**
+ * `review` (CLI-236, cli-review.ts): the target first (no daemon needed for a bad one), then the reviewer's turns as
+ * machine-mode runs of `runCli`, whose JSON results the review reads. The daemon is reached on the first turn.
+ */
+async function mainReview(argv: string[], opts: MainOptions, env: NodeJS.ProcessEnv, out: (s: string) => void, err: (s: string) => void): Promise<number> {
+  let parsed: ReturnType<typeof parseReviewArgs>;
+  try {
+    parsed = parseReviewArgs(argv, opts.baseDir);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    err(`${escapeControl(`cli: ${message}`)}\n\n${USAGE}\n`);
+    out(jsonLine({ target: null, model: null, sessionId: null, outcome: "bad_arguments", exitCode: EXIT.badArguments, errors: [{ code: "bad_arguments", detail: message }] }));
+    return EXIT.badArguments;
+  }
+  let connection: Connection | null = null;
+  const run: ReviewRun = async (command) => {
+    let captured = "";
+    const capture = (s: string): void => void (captured += s);
+    const result = (): MachineResult | null => {
+      const last = captured.split("\n").filter(Boolean).at(-1);
+      try {
+        return last ? (JSON.parse(last) as MachineResult) : null;
+      } catch {
+        return null;
+      }
+    };
+    if (!connection) {
+      const connecting = Date.now();
+      try {
+        connection = await connectDaemon(parsed.url, env, opts.ensure, (line) => err(`${line}\n`));
+        // Starting a daemon counts against `--timeout`: the turn gets what is left.
+        if (command.timeoutSec !== undefined) {
+          const left = command.timeoutSec - (Date.now() - connecting) / 1000;
+          if (left <= 0) {
+            err(`cli: timeout after ${parsed.command.timeoutSec}s: the daemon took the time\n`);
+            const report = new MachineReport("json", capture);
+            report.error({ code: "timeout", params: { seconds: parsed.command.timeoutSec } });
+            report.end(EXIT.timeout);
+            return { code: EXIT.timeout, result: result() };
+          }
+          command = { ...command, timeoutSec: left };
+        }
+      } catch (e) {
+        const report = new MachineReport("json", capture);
+        let code: number = EXIT.daemonUnreachable;
+        if (e instanceof CliError) {
+          err(`${escapeControl(formatError(e))}\n`);
+          report.error({ code: e.code, params: e.params });
+          if (e.code === "token_required") code = EXIT.badArguments;
+        } else {
+          const detail = e instanceof Error ? e.message : String(e);
+          err(`${escapeControl(`error: daemon_unreachable\n  detail: ${detail}`)}\n`);
+          report.error({ code: "daemon_unreachable", detail });
+        }
+        report.end(code);
+        return { code, result: result() };
+      }
+    }
+    const code = await runCli(command, { ...connection, out: capture, err });
+    return { code, result: result() };
+  };
+  return runReview(parsed.command, run, { out, err: (s) => err(escapeControl(s)) });
+}
+
+if (import.meta.main) {
+  // `pnpm cli` runs from the repo root; INIT_CWD is where the user typed the command.
   // exitCode, not exit(): exit() drops output still buffered for a slow pipe.
-  process.exitCode = await runCli(parsed.command, connection);
+  process.exitCode = await main(process.argv.slice(2), { baseDir: process.env.INIT_CWD || process.cwd() });
 }

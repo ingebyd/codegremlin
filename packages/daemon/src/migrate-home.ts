@@ -2,6 +2,7 @@
 // folder `~/.coding-agent` becomes `~/.code-gremlin`. Runs only for the default folder, never for
 // an explicit GREMLIN_HOME.
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { rename, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -87,5 +88,20 @@ export function describeMigration(m: HomeMigration): string {
       return `both ${m.from} and ${m.to} exist: using ${m.to}, the old folder is left as it is`;
     case "legacy-daemon-running":
       return `a daemon of the old version (pid ${m.pid}) still runs from ${m.from}: stop it, then start again to move the data to ${m.to}`;
+  }
+}
+
+/**
+ * The move before a launcher (the CLI, the app) makes the default folder for its lock (CLI-234): the daemon would move
+ * the old folder itself, but by then the new one exists and the old data would stay behind. Another launcher that moved
+ * it a moment ago is no error. Returns the line to show when a daemon of the old version blocks the move, else null.
+ */
+export async function migrateBeforeLock(home: string): Promise<string | null> {
+  try {
+    const migration = await migrateHome(legacyHome(), home);
+    return migration.result === "legacy-daemon-running" ? describeMigration(migration) : null;
+  } catch (err) {
+    if (existsSync(home) && !existsSync(legacyHome())) return null;
+    throw err;
   }
 }

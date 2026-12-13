@@ -8,6 +8,8 @@ import { polish065Ru } from "./polish065";
 import { chip027Ru } from "./chip027";
 import { chips025Ru } from "./chips025";
 import { chipsRu } from "./chips";
+import { cli234Ru } from "./cli234";
+import { cli237Ru } from "./cli237";
 import { gui033Ru } from "./gui033";
 import { permissionsRu } from "./permissions";
 import { mcp052Ru } from "./mcp052";
@@ -88,6 +90,8 @@ export const ru = {
   ...chips025Ru,
   ...chipsRu,
   ...gui033Ru,
+  ...cli234Ru,
+  ...cli237Ru,
   ...permissionsRu,
   ...mcp052Ru,
   ...conn040Ru,

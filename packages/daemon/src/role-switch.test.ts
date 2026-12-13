@@ -513,7 +513,7 @@ describe("ROLE-199: the CLI over a daemon", () => {
     const { command } = parseCli(args, "/");
     let out = "";
     let err = "";
-    const run = runCli(command as Exclude<typeof command, { kind: "help" }>, { url: `ws://127.0.0.1:${server.port}`, token: TEST_TOKEN, out: (x) => void (out += x), err: (x) => void (err += x) });
+    const run = runCli(command as Exclude<typeof command, { kind: "help" | "version" }>, { url: `ws://127.0.0.1:${server.port}`, token: TEST_TOKEN, out: (x) => void (out += x), err: (x) => void (err += x) });
     const code = await Promise.race([run, Bun.sleep(3000).then(() => "hangs")]);
     return { code, out, err };
   };

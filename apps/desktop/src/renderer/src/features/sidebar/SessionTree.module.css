@@ -194,6 +194,20 @@
 .strong {
   font-weight: 500;
 }
+/* «CLI» on a session the command line made (CLI-234): a small quiet tag after the title, before the chip count.
+   Positioned, so it sits above the row's button (`.hit`) and its tooltip shows on hover. */
+.cli {
+  position: relative;
+  flex: none;
+  cursor: default;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 14px;
+}
 /* Status slot on the right of the title line (GUI-033, Decisions 2026-11-24): 20 wide, the size of
    the row «…», with the 16 px status sign in its middle. On hover, keyboard focus and while the
    row's menu is open «…» takes the sign's place; the slot keeps its size, so nothing moves. It lets

@@ -127,6 +127,7 @@ import type {
   ServerMessage,
   SessionChanges,
   SessionMeta,
+  SessionOrigin,
   SessionModelRef,
   SessionStatus,
   StopInfo,
@@ -347,7 +348,7 @@ export interface SessionManagerOptions {
    * key may have changed since the last turn) and the API key. A throw ends the run with the error's
    * code (`unknown_connection`, `unknown_model`, `keychain_failed`). Absent: the model stays as built.
    */
-  prepareRun?: (connectionId: string, modelId: string) => Promise<{ model: Model<any>; apiKey?: string; run?: RunSettings }>;
+  prepareRun?: (connectionId: string, modelId: string, opts?: RunConstraints) => Promise<{ model: Model<any>; apiKey?: string; run?: RunSettings }>;
   /** LLM stream function. Default: pi `streamSimple`. Tests pass a fake. */
   streamFn?: StreamFn;
   /** Spacing of `toolCallProgress` updates of one call, ms (POLISH-175). Default: `TOOL_PROGRESS_INTERVAL_MS`. */
@@ -582,9 +583,19 @@ export interface CreateSessionInput {
   role?: unknown;
   /** Provider connection of the model. Default: the parent's for a chip, else `local`. */
   connectionId?: string;
+  /** Who made the session (CLI-234): `cli` for the command line. Ignored for chips. */
+  origin?: SessionOrigin;
+  /** The session runs only on a local connection (REL-240, `SessionMeta.localOnly`). A chip of such a parent does too. */
+  localOnly?: true;
+  /**
+   * The deadline of `create.startWithinMs` as a time (REL-240): checked against the clock with the signal, so a deadline
+   * already passed counts even before its timer ran.
+   */
+  deadline?: { at: number; ms: number };
   /**
    * Internal (`start_task`): the parent's turn was stopped. While the chip is still being created this
-   * cancels it (its worktree and branch are rolled back, nothing is registered); a created chip runs on.
+   * cancels it (its worktree and branch are rolled back, nothing is registered); a created chip runs on. Also the
+   * deadline of `create.startWithinMs` (REL-240): aborted with a `DaemonError` as reason, which the create throws.
    */
   signal?: AbortSignal;
 }
@@ -1399,10 +1410,12 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       const dir = this.scratchFolderOf(id);
       // Made only in a real `scratch` folder: a link there would put it elsewhere (POLISH-084, codex round 1).
       ensureScratchFolder(dir);
-      // `shutdown` began meanwhile: nothing is registered, so the folder goes too (only the one made here).
-      if (this.closed) {
+      // `shutdown` began meanwhile, or the create's deadline passed: nothing is registered, so the folder goes too (only the one
+      // made here).
+      if (this.closed || input.signal?.aborted || pastDeadline(input.deadline)) {
         if ((await this.scratchFolderState(dir, id).catch(() => "other" as const)) === "own") await rm(dir, { recursive: true, force: true }).catch(() => {});
-        throw new DaemonError("shutting_down");
+        if (this.closed) throw new DaemonError("shutting_down");
+        throwIfCancelled(input.signal, input.deadline);
       }
       place = { repoRoot: dir, cwd: dir, branch: null, isolation: "in-place", scratch: true };
     } else if (parent || input.inPlace !== true) {
@@ -1421,7 +1434,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       const stillWanted = () => {
         if (this.closed) throw new DaemonError("shutting_down");
         if (parent?.deleting) throw new DaemonError("unknown_session", { id: parent.meta.id });
-        throwIfAborted(input.signal);
+        throwIfCancelled(input.signal, input.deadline);
       };
       // One git operation, cleanup included, so `shutdown` waits for all of it.
       // What the changes view compares the session with (PANEL-093): the branch of the folder it forked from.
@@ -1457,7 +1470,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
         return name;
       });
       // `shutdown` may have begun while this awaited: it waits for git again, so this cleanup is covered.
-      if (this.closed || parent?.deleting || input.signal?.aborted) {
+      if (this.closed || parent?.deleting || input.signal?.aborted || pastDeadline(input.deadline)) {
         await this.withGit(() => discard(branch));
         stillWanted();
       }
@@ -1471,6 +1484,10 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       };
     }
 
+    // The last look at the deadline (REL-240): from here to the queued turn nothing awaits, so a create that took too long
+    // never starts one. A worktree or scratch folder made for it had its look right after its last await, where it can still
+    // be removed (nothing awaits since): checked again here, the clock could leave it behind.
+    if (!place.worktree && !place.scratch) throwIfCancelled(input.signal, input.deadline);
     const now = Date.now();
     const meta: SessionMeta = {
       id,
@@ -1483,6 +1500,8 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       // A chip works under its parent's mode (SPEC 7).
       permissionMode: parent ? parent.meta.permissionMode : (input.permissionMode ?? this.permissions.getDefaultMode()),
       role,
+      ...(!parent && input.origin === "cli" ? { origin: "cli" as const } : {}),
+      ...(input.localOnly || parent?.meta.localOnly ? { localOnly: true as const } : {}),
       status: "queued",
       recap: "",
       createdAt: now,
@@ -1902,6 +1921,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       isolation: parent.meta.isolation,
       ...(parent.meta.worktree !== undefined ? { worktree: parent.meta.worktree } : {}),
       model: { ...parent.meta.model },
+      ...(parent.meta.localOnly ? { localOnly: true as const } : {}),
       // The parent's mode, now and whenever it changes (`setPermissionMode`).
       permissionMode: parent.meta.permissionMode,
       role,
@@ -2243,7 +2263,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
         let profileMax = s.run?.maxTokens;
         let repeatPenalty = s.run?.repeatPenalty;
         if (this.opts.prepareRun) {
-          const prepared = await this.opts.prepareRun(s.meta.model.connectionId, s.meta.model.modelId);
+          const prepared = await this.opts.prepareRun(s.meta.model.connectionId, s.meta.model.modelId, runConstraints(s.meta));
           model = prepared.model;
           apiKey = prepared.apiKey ?? this.opts.apiKey ?? "local";
           temperature = prepared.run?.temperature;
@@ -2637,6 +2657,9 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       if (!isPermissionMode(meta.permissionMode)) meta.permissionMode = "bypass";
       // A chip's latest note (TALK-122): only a well-formed one.
       if (meta.parentNote !== undefined && !isParentNote(meta.parentNote)) delete meta.parentNote;
+      // Only the one known origin (CLI-234), and only on a root session.
+      if (meta.origin !== undefined && (meta.origin !== "cli" || meta.parentId !== null)) delete meta.origin;
+      if (meta.localOnly !== undefined && meta.localOnly !== true) delete meta.localOnly;
       if (meta.status === "running" || meta.status === "queued" || meta.status === "waiting") {
         meta.status = "stopped";
         delete meta.error;
@@ -4412,7 +4435,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       this.startIdleCompaction(s);
       // A turn queued for a slot does it when it starts: it waits in the queue too (POLISH-069).
       if (this.queue.includes(id) && !s.meta.compacting) {
-        s.meta.compacting = { trigger: "manual", method: this.method().id, startedAt: Date.now(), queued: true };
+        s.meta.compacting = { trigger: "manual", method: this.methodFor(s).id, startedAt: Date.now(), queued: true };
         this.emit({ t: "session", session: { ...s.meta } });
       }
     });
@@ -4459,6 +4482,14 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     return this.opts.compactionMethod?.() ?? this.defaultMethod;
   }
 
+  /**
+   * The method for this session: a local-only one (REL-240, codex round 2) always gets the summary by its own model, which
+   * `prepareRun` holds to a local connection; another method (Jev) sends the history through a client of its own.
+   */
+  private methodFor(s: LiveSession): CompactionMethod {
+    return s.meta.localOnly ? this.defaultMethod : this.method();
+  }
+
   /** A run ended with `compact` commands it did not get to: they run now, or fail when the turn was stopped. */
   private afterRunCompaction(s: LiveSession): void {
     if (s.compactWaiters.length === 0 || this.running.has(s.meta.id) || this.queue.includes(s.meta.id)) return;
@@ -4502,7 +4533,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     // `queued` says it waits (POLISH-069).
     const conn = s.meta.model.connectionId;
     const queued = this.runningOn(conn) >= this.limitOf(conn);
-    s.meta.compacting = { trigger: "manual", method: this.method().id, startedAt: Date.now(), ...(queued ? { queued: true } : {}) };
+    s.meta.compacting = { trigger: "manual", method: this.methodFor(s).id, startedAt: Date.now(), ...(queued ? { queued: true } : {}) };
     this.emit({ t: "session", session: { ...s.meta } });
     try {
       // The summary is a request to the connection's server like a turn: it takes a run slot.
@@ -4514,7 +4545,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       }
       if (s.deleted || s.deleting) throw new DaemonError("unknown_session", { id });
       if (this.opts.prepareRun) {
-        const { model, apiKey, run } = await this.opts.prepareRun(s.meta.model.connectionId, s.meta.model.modelId);
+        const { model, apiKey, run } = await this.opts.prepareRun(s.meta.model.connectionId, s.meta.model.modelId, runConstraints(s.meta));
         if (ctl.signal.aborted || this.closed) throw new DaemonError("aborted");
         s.agent.state.model = model;
         s.apiKey = apiKey;
@@ -4877,7 +4908,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
    */
   private async compactSession(s: LiveSession, messages: readonly AgentMessage[], trigger: CompactionTrigger, signal?: AbortSignal): Promise<boolean> {
     const id = s.meta.id;
-    const method = this.method();
+    const method = this.methodFor(s);
     const window = s.agent.state.model.contextWindow > 0 ? s.agent.state.model.contextWindow : DEFAULT_CONTEXT_WINDOW;
     const latest = latestView(s.compactions);
     const { view, fill, overhead } = this.fillOf(s, messages);
@@ -6336,7 +6367,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
         // Stopped first: a status the wait still brings ends at once.
         else void load.then((w) => w?.settle?.(), () => {});
       }
-      const { model, apiKey, run } = await prepareRun(s.meta.model.connectionId, s.meta.model.modelId);
+      const { model, apiKey, run } = await prepareRun(s.meta.model.connectionId, s.meta.model.modelId, runConstraints(s.meta));
       s.preparing = undefined;
       // Stopped (or deleted, or the daemon stopping) while the key was read: nothing starts.
       if (s.abortRequested || s.deleted || this.closed) {
@@ -8330,4 +8361,29 @@ function restoredSubagents(raw: unknown): SubagentInfo[] {
     out.push({ id: x.id, name: x.name, status, startedAt: x.startedAt as number, endedAt: endedAt as number });
   }
   return out.slice(-MAX_LISTED_SUBAGENTS);
+}
+
+/**
+ * Like `throwIfAborted`, but an abort whose reason is a `DaemonError` (the deadline of `create.startWithinMs`, REL-240)
+ * throws that error, so the client gets its code.
+ */
+/** Whether the create deadline (REL-240) has passed by the clock. */
+function pastDeadline(deadline: { at: number } | undefined): boolean {
+  return deadline !== undefined && Date.now() >= deadline.at;
+}
+
+function throwIfCancelled(signal: AbortSignal | undefined, deadline?: { at: number; ms: number }): void {
+  if (deadline !== undefined && pastDeadline(deadline)) throw new DaemonError("start_deadline_passed", { ms: deadline.ms });
+  if (signal?.aborted && signal.reason instanceof DaemonError) throw signal.reason;
+  throwIfAborted(signal);
+}
+
+/** What a run of a session must keep to (`SessionManagerOptions.prepareRun`). */
+export interface RunConstraints {
+  /** Only a local connection (REL-240, `SessionMeta.localOnly`): checked on the same settings the model is built from. */
+  localOnly?: boolean;
+}
+
+function runConstraints(meta: SessionMeta): RunConstraints | undefined {
+  return meta.localOnly ? { localOnly: true } : undefined;
 }

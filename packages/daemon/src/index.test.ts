@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -139,11 +139,11 @@ test("GREMLIN_TOKEN replaces the random token", async () => {
 });
 
 test("the CLI finds the daemon through daemon.json and says when it is not running", async () => {
-  const { proc, home } = await startDaemon();
-  const cli = (env: Record<string, string> = {}) => {
+  const { proc, home, url } = await startDaemon();
+  const cli = (env: Record<string, string> = {}, args: string[] = []) => {
     const childEnv: Record<string, string | undefined> = { ...process.env };
     delete childEnv.GREMLIN_TOKEN;
-    return Bun.spawn(["bun", `${import.meta.dir}/cli.ts`, "--list"], {
+    return Bun.spawn(["bun", `${import.meta.dir}/cli.ts`, "--list", ...args], {
       env: { ...childEnv, GREMLIN_HOME: home, ...env },
       stdout: "pipe",
       stderr: "pipe",
@@ -162,7 +162,8 @@ test("the CLI finds the daemon through daemon.json and says when it is not runni
   proc.kill("SIGTERM");
   expect(await proc.exited).toBe(0);
 
-  const after = cli();
+  // With --url the CLI starts nothing (CLI-234: without it, a missing daemon is started, see cli-daemon.test.ts).
+  const after = cli({}, ["--url", url]);
   expect(await after.exited).toBe(2);
   expect(await new Response(after.stderr).text()).toContain("error: daemon_not_running");
 });
@@ -310,5 +311,78 @@ test("config.json names the connection; a session whose server is down waits for
   expect(session.queueReason).toEqual({
     code: "connection_offline",
     params: { connectionId: "local", connection: "Test server", url: "http://127.0.0.1:1/v1" },
+  });
+});
+
+describe("CLI-234: one daemon per data folder", () => {
+  test("the daemon holds the lock while it runs and removes it at the end of its shutdown", async () => {
+    const { proc, home } = await startDaemon();
+    expect(await readFile(join(home, "daemon-start.lock"), "utf8")).toBe(String(proc.pid));
+    proc.kill("SIGTERM");
+    expect(await proc.exited).toBe(0);
+    expect(await Bun.file(join(home, "daemon-start.lock")).exists()).toBe(false);
+  });
+
+  test("a second daemon for the same folder refuses to start, and leaves the first one's files alone", async () => {
+    const { proc, home, infoPath } = await startDaemon();
+    const before = await readFile(infoPath, "utf8");
+    const childEnv: Record<string, string | undefined> = { ...process.env };
+    delete childEnv.GREMLIN_TOKEN;
+    const second = Bun.spawn(["bun", `${import.meta.dir}/index.ts`], {
+      env: { ...childEnv, GREMLIN_PORT: "0", GREMLIN_LLM_URL: "http://127.0.0.1:1/v1", GREMLIN_HOME: home },
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    procs.push(second);
+    expect(await second.exited).toBe(1);
+    expect(await new Response(second.stderr).text()).toContain(`another daemon (pid ${proc.pid}) already runs`);
+    expect(await readFile(infoPath, "utf8")).toBe(before);
+    expect(await readFile(join(home, "daemon-start.lock"), "utf8")).toBe(String(proc.pid));
+  });
+
+  test("a lock held by another live process (a launcher starting a daemon, one still stopping) is a refusal", async () => {
+    const holder = Bun.spawn(["sleep", "10"]);
+    procs.push(holder);
+    const home = await mkdtemp(join(tmpdir(), "gremlin-home-"));
+    homes.push(home);
+    await writeFile(join(home, "daemon-start.lock"), String(holder.pid));
+    const childEnv: Record<string, string | undefined> = { ...process.env };
+    delete childEnv.GREMLIN_TOKEN;
+    const daemon = Bun.spawn(["bun", `${import.meta.dir}/index.ts`], {
+      env: { ...childEnv, GREMLIN_PORT: "0", GREMLIN_LLM_URL: "http://127.0.0.1:1/v1", GREMLIN_HOME: home },
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    procs.push(daemon);
+    expect(await daemon.exited).toBe(1);
+    expect(await new Response(daemon.stderr).text()).toContain(`another daemon (pid ${holder.pid}) is starting or stopping`);
+    expect(await Bun.file(join(home, "daemon.json")).exists()).toBe(false);
+  });
+});
+
+describe("CLI-234: idle exit", () => {
+  test("with GREMLIN_IDLE_EXIT_MS the daemon stops after that long with no client, cleaning up as on SIGTERM", async () => {
+    const { proc, home, infoPath } = await startDaemon({ GREMLIN_IDLE_EXIT_MS: "400" });
+    expect(await proc.exited).toBe(0);
+    expect(await Bun.file(infoPath).exists()).toBe(false);
+    expect(await Bun.file(join(home, "daemon-start.lock")).exists()).toBe(false);
+  });
+
+  test("a connected client keeps it running", async () => {
+    const { proc, url, infoPath } = await startDaemon({ GREMLIN_IDLE_EXIT_MS: "1000" });
+    const { token } = JSON.parse(await readFile(infoPath, "utf8")) as DaemonInfo;
+    const ws = new WebSocket(url);
+    await new Promise((r) => ws.addEventListener("open", r, { once: true }));
+    ws.send(JSON.stringify({ t: "hello", token }));
+    await new Promise((r) => ws.addEventListener("message", r, { once: true }));
+    const exited = await Promise.race([proc.exited.then(() => true), Bun.sleep(2000).then(() => false)]);
+    expect(exited).toBe(false);
+    ws.close();
+    expect(await proc.exited).toBe(0);
+  });
+
+  test("without it the daemon keeps running", async () => {
+    const { proc } = await startDaemon();
+    expect(await Promise.race([proc.exited.then(() => true), Bun.sleep(800).then(() => false)])).toBe(false);
   });
 });

@@ -2,7 +2,7 @@
 // It runs in every frame of the app window (`nodeIntegrationInSubFrames`, DES-147): a subframe is the HTML preview or a
 // document nested in it, which gets no API, only the guard that takes WebRTC away before its scripts run.
 import { contextBridge, ipcRenderer } from "electron";
-import { APP_VERSION_ARG, HOME_DIR_ARG, IPC, type AgentApi, type BrowserActionResult, type BrowserState, type DaemonStatus, type HtmlExportResult, type HtmlSnapshotResult, type HtmlPreviewRead, type HtmlPreviewStat, type ImageCopyResult, type TerminalOpenResult, type UiPrefs, type UpdateInstallResult, type UpdateState } from "../shared/api";
+import { APP_VERSION_ARG, HOME_DIR_ARG, IPC, type AgentApi, type BrowserActionResult, type BrowserState, type DaemonStatus, type DaemonUpgradePhase, type HtmlExportResult, type HtmlSnapshotResult, type HtmlPreviewRead, type HtmlPreviewStat, type ImageCopyResult, type TerminalOpenResult, type UiPrefs, type UpdateInstallResult, type UpdateState, type CliCommandResult, type CliCommandState } from "../shared/api";
 import { isLanguageChoice, type LanguageChoice } from "../shared/language";
 import { languageFeed } from "./languageFeed";
 import { BLOCKED_GLOBALS, previewFrameGuard } from "../shared/previewFrameGuard";
@@ -39,6 +39,14 @@ function exposeAgentApi(): void {
     daemon: () => ipcRenderer.invoke(IPC.daemonStatus) as Promise<DaemonStatus>,
     restartDaemon: () => ipcRenderer.invoke(IPC.daemonRestart) as Promise<DaemonStatus>,
     rediscoverDaemon: () => ipcRenderer.invoke(IPC.daemonRediscover) as Promise<DaemonStatus>,
+    daemonUpgradePhase: () => ipcRenderer.invoke(IPC.daemonUpgradePhase) as Promise<DaemonUpgradePhase>,
+    onDaemonUpgrade: (listener) => {
+      const handler = (_e: unknown, phase: unknown, status: unknown) => {
+        if (phase === null || phase === "waiting" || phase === "restarting") listener(phase, (status ?? undefined) as DaemonStatus | undefined);
+      };
+      ipcRenderer.on(IPC.daemonUpgradeChanged, handler);
+      return () => ipcRenderer.removeListener(IPC.daemonUpgradeChanged, handler);
+    },
     homeDir: homeArg ? homeArg.slice(HOME_DIR_ARG.length) : "",
     appVersion: versionArg ? versionArg.slice(APP_VERSION_ARG.length) : "",
     systemLanguages: systemFeed.initial,
@@ -126,6 +134,11 @@ function exposeAgentApi(): void {
         ipcRenderer.on(IPC.updateChanged, handler);
         return () => ipcRenderer.removeListener(IPC.updateChanged, handler);
       },
+    },
+    cliCommand: {
+      state: () => ipcRenderer.invoke(IPC.cliState) as Promise<CliCommandState>,
+      install: () => ipcRenderer.invoke(IPC.cliInstall) as Promise<CliCommandResult>,
+      remove: () => ipcRenderer.invoke(IPC.cliRemove) as Promise<CliCommandResult>,
     },
   };
 

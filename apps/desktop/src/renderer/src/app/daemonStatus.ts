@@ -3,7 +3,7 @@
 // («Повторить»: a failed start is tried again, an attached daemon is looked up again) or restarts the
 // daemon («Перезапустить демон»).
 import { create } from "zustand";
-import type { DaemonErrorCode, DaemonStatus } from "../../../shared/api";
+import type { DaemonErrorCode, DaemonStatus, DaemonUpgradePhase } from "../../../shared/api";
 
 interface DaemonStatusState {
   status: DaemonStatus;
@@ -14,9 +14,11 @@ interface DaemonStatusState {
    * and the strip shows the code.
    */
   restartFailure: DaemonErrorCode | null;
+  /** CLI-234: main replaces an attached daemon of an older app version (waits while it is busy, then restarts it). */
+  upgrade: DaemonUpgradePhase;
 }
 
-export const useDaemonStatusStore = create<DaemonStatusState>(() => ({ status: { state: "starting" }, busy: false, restartFailure: null }));
+export const useDaemonStatusStore = create<DaemonStatusState>(() => ({ status: { state: "starting" }, busy: false, restartFailure: null, upgrade: null }));
 
 export const useDaemonStatus = () => useDaemonStatusStore((x) => x.status);
 
@@ -51,3 +53,25 @@ export const restartDaemon = () => run(() => window.agent?.restartDaemon());
 export const clearRestartFailure = () => {
   if (useDaemonStatusStore.getState().restartFailure) useDaemonStatusStore.setState({ restartFailure: null });
 };
+
+/**
+ * Follows main's replacement of an older daemon (CLI-234): the phase now and its changes; the daemon status that ends
+ * a restart becomes the window's (the same port and token keep the client, another address gives a new one).
+ * Returns the unsubscribe.
+ */
+export function followDaemonUpgrade(): () => void {
+  const agent = window.agent;
+  if (!agent?.onDaemonUpgrade) return () => {};
+  let live = true;
+  void agent
+    .daemonUpgradePhase()
+    .then((upgrade) => live && useDaemonStatusStore.setState({ upgrade }))
+    .catch(() => {});
+  const stop = agent.onDaemonUpgrade((upgrade, status) => {
+    useDaemonStatusStore.setState(status?.state === "ready" ? { upgrade, status, restartFailure: null } : { upgrade });
+  });
+  return () => {
+    live = false;
+    stop();
+  };
+}

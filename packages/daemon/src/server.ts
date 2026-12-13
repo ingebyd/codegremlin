@@ -30,8 +30,9 @@ import { OAUTH_CALLBACK_PATH } from "./mcp/oauth.ts";
 import { sessionFolder } from "./mcp/tools.ts";
 import { McpRegistry } from "./mcp/registry.ts";
 import { Connectors, type ConnectorSpec } from "./mcp/connectors.ts";
-import { PROTOCOL_VERSION, type ClientMessage, type ConnectionInput, type McpServerInput, type MemoryFileState, type ModelInfo, type ModelProfile, type ModelProfileDefaults, type ModelProfileInput, type ServerMessage } from "./protocol.ts";
+import { DRAIN_LEASE_MS, PROTOCOL_VERSION, type ClientMessage, type ConnectionInput, type McpServerInput, type MemoryFileState, type ModelInfo, type ModelProfile, type ModelProfileDefaults, type ModelProfileInput, type ServerMessage } from "./protocol.ts";
 import type { SessionManager } from "./sessions.ts";
+import { workUnderWay } from "./idle-exit.ts";
 
 export interface DaemonServerOptions {
   manager: SessionManager;
@@ -134,6 +135,12 @@ export interface DaemonServerOptions {
 export interface DaemonServer {
   port: number;
   url: string;
+  /** Clients connected now (CLI-234: a CLI-started daemon stops after a while with none). */
+  clients(): number;
+  /** When a client last connected or left (epoch ms): a client between two idle checks counts too. */
+  lastClientAt(): number;
+  /** Requests in work now (REL-240): messages not yet handled and commands still running outside their socket's queue. */
+  inFlight(): number;
   stop(): Promise<void>;
 }
 
@@ -191,6 +198,23 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
    * as gone: after an `auth_failed` close, `server.stop()` would wait forever. See `stop()`.
    */
   const sockets = new Set<ServerWebSocket<WsData>>();
+  let clientAt = Date.now();
+  /**
+   * Requests in work (REL-240): every message from its arrival (queued behind its socket's earlier ones too) until it is
+   * handled, and every command that goes on outside the socket's queue (`detach`, model changes). `drain` reads it.
+   */
+  let inFlight = 0;
+  const tracked = <T>(p: Promise<T>): Promise<T> => {
+    inFlight++;
+    return p.finally(() => inFlight--);
+  };
+  /** The socket whose `drain` was confirmed (REL-240): until it closes, or the lease ends, no request is taken. */
+  let drainedBy: ServerWebSocket<WsData> | null = null;
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  const undrain = (): void => {
+    clearTimeout(drainTimer);
+    drainedBy = null;
+  };
   let onAllClosed: (() => void) | null = null;
   /** Sockets past `hello`: the model server is polled only while there is one. */
   let readyCount = 0;
@@ -631,9 +655,12 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       if (path === OAUTH_CALLBACK_PATH) {
         if (!LOOPBACK_HOST.test(req.headers.get("host") ?? "")) return new Response("forbidden host\n", { status: 403 });
         if (req.method !== "GET") return new Response("method not allowed\n", { status: 405 });
+        // A drained daemon (REL-240, codex round 2) is about to be replaced: the sign-in is not started, the page says to retry.
+        if (drainedBy) return new Response("Code Gremlin is restarting. Sign in again in a moment.\n", { status: 503, headers: { "retry-after": "5" } });
         // The code exchange may take longer than Bun's 10 s idle timeout.
         srv.timeout(req, 90);
-        return oauthCallback(new URL(req.url).searchParams);
+        // Work in flight: `drain` waits for it (REL-240).
+        return tracked(oauthCallback(new URL(req.url).searchParams));
       }
       // Browsers let any page open a WebSocket to localhost; refuse pages and rebound hosts.
       const origin = req.headers.get("origin");
@@ -645,16 +672,20 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     websocket: {
       open(ws) {
         sockets.add(ws);
+        clientAt = Date.now();
       },
       close(ws) {
         sockets.delete(ws);
+        clientAt = Date.now();
+        // The app that drained this daemon is gone without stopping it: it takes work again.
+        if (ws === drainedBy) undrain();
         // Its window's browser is gone (BRW-157): actions waiting for it fail now.
         manager.browser.forget(ws);
         setReady(ws, false);
         if (sockets.size === 0) onAllClosed?.();
       },
       message(ws, raw) {
-        ws.data.chain = ws.data.chain.then(() => onMessage(ws, raw));
+        ws.data.chain = tracked(ws.data.chain.then(() => onMessage(ws, raw)));
       },
     },
   });
@@ -792,6 +823,11 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     }
     const reqId =
       msg && typeof msg === "object" && "reqId" in msg && typeof msg.reqId === "string" ? msg.reqId : undefined;
+    // A confirmed drain (REL-240): the daemon is about to be replaced, nothing new starts. A client may still connect.
+    if (drainedBy && !(msg && typeof msg === "object" && (msg as { t?: unknown }).t === "hello")) {
+      fail(ws, reqId, new DaemonError("daemon_draining"));
+      return;
+    }
     try {
       await handle(ws, msg, reqId);
     } catch (err) {
@@ -861,48 +897,40 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     }
     if (!ws.data.ready) throw new DaemonError("hello_required");
     switch (msg.t) {
+      // The app replaces this daemon only when it is idle (REL-240): checked and closed for new work in one step. The
+      // drain itself is one of the requests in work.
+      case "drain": {
+        const r = requireReqId(msg.reqId);
+        // The asking socket must still be open (codex round 2): a drain queued behind other work of a socket that closed
+        // meanwhile grants nobody a lease. In work: also an MCP OAuth callback exchanging its code (it counts in `inFlight`).
+        const ok = sockets.has(ws) && !closing && !drainedBy && inFlight <= 1 && !workUnderWay(manager.list());
+        if (ok) {
+          drainedBy = ws;
+          drainTimer = setTimeout(undrain, DRAIN_LEASE_MS);
+          drainTimer.unref?.();
+        }
+        send(ws, { t: "drained", reqId: r, ok });
+        return;
+      }
       case "create": {
         if (typeof msg.reqId !== "string" || !msg.reqId) throw new DaemonError("invalid_message");
         const reqId = msg.reqId;
-        const connectionId = connectionArg(msg.connectionId) ?? registry.defaultId();
-        // A session without a folder has no chips (POLISH-078): its chip model and connection are ignored, unchecked.
-        // A chat session (POLISH-113) has none either.
-        const chat = msg.chat === true;
-        const scratch = !chat && msg.scratch === true;
-        const chipConnectionId = scratch || chat ? undefined : connectionArg(msg.chipConnectionId);
-        let model = typeof msg.model === "string" && msg.model.trim() ? msg.model : undefined;
-        // The loaded models change under us (LM Studio loads and unloads), so ask again.
-        if (!model) model = pickDefault((await monitorOf(connectionId).refresh()).models) ?? undefined;
-        // The probe above took a while: the connections may have gone meanwhile. Checked and reserved in one
-        // go, so a `connections.remove` cannot slip in while the session's worktree is being made.
-        for (const c of [connectionId, chipConnectionId]) if (c && !registry.has(c)) throw new DaemonError("unknown_connection", { id: c });
-        const release = manager.reserveConnections([connectionId, ...(chipConnectionId && msg.chipModel ? [chipConnectionId] : [])]);
-        // `created` goes first so the client can match reqId before the session events arrive.
+        // The CLI's `--timeout` (REL-240): a create still under way when it passes makes no session and starts no turn,
+        // also when the CLI is gone by then. Counted from here, so the model probe below counts too.
+        // `startBy` (codex round 2): the same deadline as a time, so the wait in this socket's queue counts too; the earlier wins.
+        const within = msg.startWithinMs;
+        const by = msg.startBy;
+        const badNumber = (n: unknown) => n !== undefined && (typeof n !== "number" || !Number.isFinite(n) || n < 0);
+        if (badNumber(within) || badNumber(by)) throw new DaemonError("invalid_message");
+        const at = within === undefined && by === undefined ? undefined : Math.min(within === undefined ? Infinity : Date.now() + within, by ?? Infinity);
+        const ms = within ?? Math.max(0, (by ?? 0) - Date.now());
+        if (at !== undefined && Date.now() >= at) throw new DaemonError("start_deadline_passed", { ms });
+        const deadline = at === undefined ? undefined : new AbortController();
+        const deadlineTimer = deadline ? setTimeout(() => deadline.abort(new DaemonError("start_deadline_passed", { ms })), at! - Date.now()) : undefined;
         try {
-          await manager.create(
-            {
-              cwd: msg.cwd,
-              prompt: msg.prompt,
-              model,
-              inPlace: msg.inPlace === true,
-              ...(scratch ? { scratch: true } : {}),
-              ...(chat ? { chat: true } : {}),
-              chipModel: msg.chipModel,
-              connectionId,
-              ...(chipConnectionId ? { chipConnectionId } : {}),
-              ...(msg.permissionMode !== undefined ? { permissionMode: msg.permissionMode } : {}),
-              ...(msg.role !== undefined ? { role: msg.role } : {}),
-              ...(msg.images !== undefined ? { images: msg.images } : {}),
-            },
-            (id) => {
-              // The session's model goes into memory now (CONN-120); its first turn waits for that.
-              const m = manager.get(id)?.model;
-              if (m) autoloader.request(m);
-              send(ws, { t: "created", reqId, id });
-            },
-          );
+          await createSession(ws, msg, reqId, deadline ? { signal: deadline.signal, at: at!, ms } : undefined);
         } finally {
-          release();
+          clearTimeout(deadlineTimer);
         }
         return;
       }
@@ -1750,7 +1778,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
   const stopped = new Map<string, number>();
 
   function chain(id: string, op: () => Promise<void>): Promise<void> {
-    const next = (modelChanges.get(id) ?? Promise.resolve()).then(op, op);
+    const next = tracked((modelChanges.get(id) ?? Promise.resolve()).then(op, op));
     const tail = next.catch(() => {});
     modelChanges.set(id, tail);
     void tail.then(() => {
@@ -1783,8 +1811,62 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     });
   }
 
+  /** `create` (the body of its case): the session, with `signal` the deadline of `startWithinMs` (REL-240). */
+  async function createSession(
+    ws: ServerWebSocket<WsData>,
+    msg: Extract<ClientMessage, { t: "create" }>,
+    reqId: string,
+    deadline: { signal: AbortSignal; at: number; ms: number } | undefined,
+  ): Promise<void> {
+    const connectionId = connectionArg(msg.connectionId) ?? registry.defaultId();
+    // A session without a folder has no chips (POLISH-078): its chip model and connection are ignored, unchecked.
+    // A chat session (POLISH-113) has none either.
+    const chat = msg.chat === true;
+    const scratch = !chat && msg.scratch === true;
+    const chipConnectionId = scratch || chat ? undefined : connectionArg(msg.chipConnectionId);
+    let model = typeof msg.model === "string" && msg.model.trim() ? msg.model : undefined;
+    // The loaded models change under us (LM Studio loads and unloads), so ask again.
+    if (!model) model = pickDefault((await monitorOf(connectionId).refresh()).models) ?? undefined;
+    // The probe above took a while: the connections may have gone meanwhile. Checked and reserved in one
+    // go, so a `connections.remove` cannot slip in while the session's worktree is being made.
+    for (const c of [connectionId, chipConnectionId]) if (c && !registry.has(c)) throw new DaemonError("unknown_connection", { id: c });
+    // A review without --connection (REL-240): refused here already when the connection is not local; every run checks again.
+    if (msg.localOnly === true && kindOf(registry.get(connectionId)) !== "local") throw new DaemonError("cloud_needs_connection", { id: connectionId });
+    const release = manager.reserveConnections([connectionId, ...(chipConnectionId && msg.chipModel ? [chipConnectionId] : [])]);
+    // `created` goes first so the client can match reqId before the session events arrive.
+    try {
+      await manager.create(
+        {
+          cwd: msg.cwd,
+          prompt: msg.prompt,
+          model,
+          inPlace: msg.inPlace === true,
+          ...(scratch ? { scratch: true } : {}),
+          ...(chat ? { chat: true } : {}),
+          chipModel: msg.chipModel,
+          connectionId,
+          ...(chipConnectionId ? { chipConnectionId } : {}),
+          ...(msg.permissionMode !== undefined ? { permissionMode: msg.permissionMode } : {}),
+          ...(msg.role !== undefined ? { role: msg.role } : {}),
+          ...(msg.images !== undefined ? { images: msg.images } : {}),
+          ...(msg.origin === "cli" ? { origin: "cli" as const } : {}),
+          ...(deadline ? { signal: deadline.signal, deadline: { at: deadline.at, ms: deadline.ms } } : {}),
+          ...(msg.localOnly === true ? { localOnly: true as const } : {}),
+        },
+        (id) => {
+          // The session's model goes into memory now (CONN-120); its first turn waits for that.
+          const m = manager.get(id)?.model;
+          if (m) autoloader.request(m);
+          send(ws, { t: "created", reqId, id });
+        },
+      );
+    } finally {
+      release();
+    }
+  }
+
   function detach(ws: ServerWebSocket<WsData>, reqId: string, op: () => Promise<void>): void {
-    op().catch((err) => {
+    tracked(op()).catch((err) => {
       if (sockets.has(ws)) fail(ws, reqId, err);
     });
   }
@@ -1792,6 +1874,9 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
   return {
     port: server.port!,
     url: `ws://${server.hostname}:${server.port}`,
+    clients: () => sockets.size,
+    inFlight: () => inFlight,
+    lastClientAt: () => clientAt,
     async stop() {
       closing = true;
       if (recheckTimer !== null) clearTimeout(recheckTimer);

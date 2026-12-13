@@ -238,6 +238,57 @@ describe("DaemonController", () => {
     expect(status.state === "ready" && status.connection.owned && status.connection.token !== "old").toBe(true);
   });
 
+  test("CLI-234: while a CLI holds the start lock the app waits and attaches to the daemon it starts", async () => {
+    // A live process (this test) holds the lock, as a CLI that is starting the daemon would.
+    await writeFile(join(home, "daemon-start.lock"), String(process.pid));
+    const c = controller({ bun: "/nonexistent/bun", allowedOrigins: [], startTimeoutMs: 5000 });
+    const started = c.start();
+    await new Promise((r) => setTimeout(r, 300));
+    // The CLI's daemon comes up: something listens, daemon.json names it.
+    const server = createNetServer(() => {}).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const port = (server.address() as AddressInfo).port;
+    try {
+      await writeFile(join(home, "daemon.json"), JSON.stringify({ port, pid: process.pid, token: "cli-token", startedAt: 1 }));
+      const status = await started;
+      expect(status).toMatchObject({ state: "ready", connection: { port, token: "cli-token", owned: false } });
+    } finally {
+      server.close();
+    }
+  });
+
+  test("CLI-234: the app's own start hands the lock to its daemon, which keeps it; once that daemon is gone it is stale", async () => {
+    const entry = join(home, "fake-lock.mjs");
+    // Records the lock as it is while the daemon starts, then publishes daemon.json.
+    await writeFile(
+      entry,
+      `import { readFileSync, writeFileSync } from "node:fs";
+const home = process.env.GREMLIN_HOME;
+setTimeout(() => {
+  writeFileSync(home + "/lock-seen.txt", readFileSync(home + "/daemon-start.lock", "utf8"));
+  writeFileSync(home + "/daemon.json", JSON.stringify({ port: Number(process.env.GREMLIN_PORT), pid: process.pid, token: process.env.GREMLIN_TOKEN, startedAt: Date.now() }));
+}, 200);
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 1000);
+`,
+    );
+    const c = controller({ entry, bun: process.execPath });
+    const status = await c.start();
+    expect(status.state).toBe("ready");
+    if (status.state !== "ready") return;
+    expect(await readFile(join(home, "lock-seen.txt"), "utf8")).toBe(String(status.connection.pid));
+    expect(await readFile(join(home, "daemon-start.lock"), "utf8")).toBe(String(status.connection.pid));
+    await c.stop();
+    // The fake left its lock behind (a crash): a new start is not held up by it.
+    expect((await controller({ entry: await fakeDaemon("ok"), bun: process.execPath }).start()).state).toBe("ready");
+  });
+
+  test("CLI-234: a start lock whose holder is gone does not keep the app from starting", async () => {
+    await writeFile(join(home, "daemon-start.lock"), "999999");
+    const c = controller({ entry: await fakeDaemon("ok"), bun: process.execPath });
+    expect((await c.start()).state).toBe("ready");
+  });
+
   test("failures come back as codes", async () => {
     await writeFile(join(home, "daemon.json"), "{not json");
     expect(await controller().start()).toMatchObject({ state: "failed", code: "info_invalid" });
