@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Keyb
 import { useTranslation } from "react-i18next";
 import { CommandError, supportsChat, supportsRoles, type ClientError, type RoleId, type DaemonClient, type ModelInfo, type PermissionMode } from "@code-gremlin/client";
 import { setDraftText, useNewSessionDraft } from "./draft";
+import { trackSent } from "./sent";
 import { useConnection, useDaemonClient, useDaemonState, useModels, useSessions } from "@code-gremlin/client/react";
 import { useDaemonKnowsModes, useModeControl } from "@/features/permissions/ModeControl";
 import { useDefaultsStore } from "@/features/settings/defaults/defaultsStore";
@@ -217,6 +218,8 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
     const seq = latestSeq.current;
     const sentAsChat = chat;
     const sameScreen = () => latestSeq.current === seq && latestChat.current === sentAsChat;
+    // Before the command leaves: the daemon stamps the first message when it takes it (POLISH-225).
+    const sentAt = Date.now();
     try {
       const id = await client.create({
         // A chat has no folder (POLISH-113); no chips there, so no chip model.
@@ -231,6 +234,8 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
         ...(pickedOk && pickedRole && supportsRoles(client.getState().protocol) ? { role: pickedRole } : {}),
         ...(images.length > 0 ? { images } : {}),
       });
+      // The first message shows in the new transcript at once, while its turn prepares (a cold model loads, POLISH-225).
+      trackSent(client, id, prompt, images, { reqId: null, sentAt });
       useNewSessionDraft.setState({ text: "", creating: false });
       setAttachments(null, []);
       // The user may have opened another session meanwhile, or asked for a new one in a project with

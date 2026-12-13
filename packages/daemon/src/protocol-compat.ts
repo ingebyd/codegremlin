@@ -388,6 +388,17 @@ export function supportsMcpProjects(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= MCP_PROJECTS_PROTOCOL;
 }
 
+/** First protocol whose stop keeps the user's prompts waiting for the next turn in the transcript (REL-228). */
+export const KEPT_STOP_PROMPTS_PROTOCOL = 54;
+
+/**
+ * Whether a stop on a daemon of this protocol version keeps the prompts that waited for the next turn (REL-228): an
+ * older one drops them with no word of it on a stop before an earlier one settled, so a client takes its own copies out.
+ */
+export function supportsKeptStopPrompts(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= KEPT_STOP_PROMPTS_PROTOCOL;
+}
+
 /** First protocol with the settings MCP servers as one JSON text (`mcp.json`, `mcp.saveJson`, MCP-182). */
 export const MCP_JSON_PROTOCOL = 45;
 

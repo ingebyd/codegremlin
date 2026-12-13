@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 53;
+export const PROTOCOL_VERSION = 54;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -74,7 +74,8 @@ export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, Ca
 // `image_gen_settings_invalid`, `image_server_failed`); 51 IMG-209 (`ImageServerInfo.models` of a ComfyUI); 52 CHIP-217
 // (background subagents: `SessionMeta.subagents`, `PermissionRequest.subagent`, `MessageSource.subagent`, `subagent` of a
 // `taskReport` origin); 53 POLISH-222 (a chat's file tools: permission reasons `chat_change`,
-// `sensitive_path` and `hard_link`).
+// `sensitive_path` and `hard_link`); 54 REL-228 (a stop of a running turn keeps the user's prompts that waited for
+// the next turn in the transcript, without a reply: no prompt goes with no word of it).
 
 /** A tool call the model is still writing (POLISH-175): what a client shows in place of its card until it is whole. */
 export interface ToolCallProgress {

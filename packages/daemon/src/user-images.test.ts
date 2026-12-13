@@ -479,3 +479,25 @@ test("readOwnFile: a regular file within the limit; never a link, a FIFO (no blo
   expect(readOwnFile(root, 100)).toBeUndefined();
   expect(readOwnFile(join(root, "none.png"), 100)).toBeUndefined();
 });
+
+describe("REL-228", () => {
+  test("a second stop keeps the prompt sent while the first settled: in the transcript with its picture, without a reply, told to clients", async () => {
+    const { manager, llm } = setup({ vision: true });
+    llm.reply({ text: ["partial"], hang: true });
+    const s = await manager.create({ cwd: root, prompt: "first", model: "m", inPlace: true, permissionMode: "bypass" });
+    await llm.waitForCall(1);
+    const events: unknown[] = [];
+    manager.subscribe((m) => events.push(m));
+    manager.abort(s.id);
+    // Sent while the stop settles: it waits for the next turn, which the second stop (another client's) cancels.
+    manager.prompt(s.id, "instead", [png("plan.png")]);
+    manager.abort(s.id);
+    expect(await settled(manager, s.id)).toBe("stopped");
+    expect(llm.calls).toHaveLength(1);
+    const kept = userMessages(manager, s.id).at(-1)!;
+    expect(kept).toMatchObject({ text: "instead", images: [{ name: "plan.png", mimeType: "image/png" }] });
+    expect(manager.snapshot(s.id).at(-1)).toMatchObject({ role: "user", text: "instead" });
+    expect(events).toContainEqual(expect.objectContaining({ t: "message", id: s.id, message: expect.objectContaining({ role: "user", text: "instead" }) }));
+    expect(manager.waiting(s.id)).toEqual([]);
+  });
+});

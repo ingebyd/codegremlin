@@ -1,6 +1,8 @@
-# Unsigned macOS build (GUI-018, REL-127) that runs on a clean Mac: no repository, Bun or Node needed.
+# macOS build (GUI-018, REL-127) that runs on a clean Mac: no repository, Bun or Node needed.
 # Apple Silicon (arm64) only: macOS 28 drops Rosetta, and an Intel component makes macOS warn that the
-# app needs an update. No signing, no notarization; the app updates itself (src/main/updater.ts, REL-129). The version comes from package.json.
+# app needs an update. Signed with the Developer ID found in the keychain and notarized when
+# GREMLIN_NOTARY_PROFILE is set (scripts/after-sign.cjs, POLISH-226). The app updates itself
+# (src/main/updater.ts, REL-129). The version comes from package.json.
 appId: dev.codegremlin.app
 productName: Code Gremlin
 directories:
@@ -42,6 +44,7 @@ extraResources:
     to: LICENSES.chromium.html
 npmRebuild: false
 afterPack: scripts/after-pack.cjs
+afterSign: scripts/after-sign.cjs
 mac:
   target:
     - target: zip
@@ -49,8 +52,30 @@ mac:
     - target: dmg
       arch: [arm64]
   icon: build/icon.icns
-  identity: null
+  # Signing (POLISH-226): electron-builder takes the "Developer ID Application" identity from the keychain
+  # (CSC_NAME picks one by name; none found: the build stays unsigned and after-sign.cjs does not run).
+  # The identity is never named here: this file is public. Hardened runtime: JIT and Apple Events for the
+  # app, JIT only for its helpers and every other binary in it, the daemon included (see the plists).
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.inherit.plist
+  # Notarization is done by after-sign.cjs with a notarytool keychain profile, not by electron-builder.
+  notarize: false
   category: public.app-category.developer-tools
   artifactName: code-gremlin-${version}-mac-${arch}.${ext}
+  # Texts of the macOS permission prompts (POLISH-226). Electron's own Info.plist ships "This app needs
+  # access to ..." for these keys; macOS shows the text when a process of the app, such as a command
+  # the agent runs, asks for access. Keys only describe access, they request nothing. after-pack.cjs
+  # fails the build if a packed Info.plist still says "Electron" or "This app needs".
+  extendInfo:
+    NSCameraUsageDescription: Code Gremlin asks for the camera only when a command you let the agent run wants to use it.
+    NSMicrophoneUsageDescription: Code Gremlin asks for the microphone only when a command you let the agent run wants to use it.
+    NSAudioCaptureUsageDescription: Code Gremlin asks to capture audio only when a command you let the agent run wants to record what your Mac plays.
+    NSBluetoothAlwaysUsageDescription: Code Gremlin asks for Bluetooth only when a command you let the agent run wants to talk to a Bluetooth device.
+    NSBluetoothPeripheralUsageDescription: Code Gremlin asks for Bluetooth only when a command you let the agent run wants to talk to a Bluetooth device.
+    NSLocalNetworkUsageDescription: Code Gremlin needs this to reach a model server on another machine of your network, and for commands you let the agent run, such as adb, to find and connect to devices there.
+    NSAppleEventsUsageDescription: Code Gremlin needs this so commands you let the agent run can control other apps with AppleScript.
 dmg:
   artifactName: code-gremlin-${version}-mac-${arch}.${ext}
+  # Signed with the same Developer ID (none in the keychain: unsigned). release.ts notarizes and staples it.
+  sign: true

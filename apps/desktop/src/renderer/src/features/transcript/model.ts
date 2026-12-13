@@ -38,6 +38,7 @@ import {
   type BrowserCallInfo,
   type UserImage,
 } from "@code-gremlin/client";
+import type { SentMessage } from "@/features/composer/sent";
 
 export type ToolStatus = "running" | "done" | "error";
 
@@ -1063,6 +1064,37 @@ export function withWaiting(items: TranscriptItem[], waiting: TranscriptState["w
     else if (origin?.kind !== "resume") out.push({ kind: "waiting", key, item: { kind: "user", key: `${key}-m`, text: m.text, ...(m.images?.length ? { images: m.images } : {}) } });
   });
   return out;
+}
+
+/**
+ * Messages just sent from the composer that the daemon has not shown back yet (POLISH-225), drawn at once: one sent
+ * to an idle session as the user's message that opens the next turn (before the reply's live rows, if any), one sent
+ * while a turn was under way among the waiting messages, last. Goes before `withModelLoad`; `followUps` after
+ * `withWaiting`.
+ */
+export function withSent(items: TranscriptItem[], sent: readonly SentMessage[], followUps: boolean): TranscriptItem[] {
+  const own = sent.filter((m) => m.followUp === followUps);
+  if (own.length === 0) return items;
+  const rows: TranscriptItem[] = own.map((m) => {
+    // Its pictures with their own data: shown with no read from the daemon.
+    const images: UserImage[] | undefined = m.images?.map((x) => ({ name: x.name, mimeType: x.mimeType, bytes: base64Bytes(x.data), data: x.data }));
+    const item = { kind: "user" as const, key: `sent-${m.id}${followUps ? "-m" : ""}`, text: m.text, ...(images?.length ? { images } : {}) };
+    return followUps ? { kind: "waiting", key: `sent-${m.id}`, item } : item;
+  });
+  if (followUps) return [...items, ...rows];
+  let at = items.length;
+  while (at > 0) {
+    const it = items[at - 1]!;
+    if (!((it.kind === "text" || it.kind === "thinking") && it.live)) break;
+    at--;
+  }
+  return [...items.slice(0, at), ...rows, ...items.slice(at)];
+}
+
+/** Bytes that base64 `data` stands for. */
+function base64Bytes(data: string): number {
+  const pad = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((data.length * 3) / 4) - pad);
 }
 
 /**

@@ -6,9 +6,13 @@
 //   copy dropped it.
 // - The app's LICENSE, the third-party notices (THIRD_PARTY_NOTICES, REL-130) and Electron's
 //   LICENSES.chromium.html must be in Contents/Resources and not be empty.
+// - No Info.plist of the app or its helpers may say "Electron" or keep Electron's "This app needs ..."
+//   usage texts (POLISH-226): macOS shows them in permission prompts. electron-builder renames the helpers
+//   but leaves their CFBundleName at "Electron Helper ...", so it is set here to the helper's display name.
 const { execFileSync } = require("node:child_process");
 const { chmodSync, closeSync, existsSync, openSync, readdirSync, readSync, statSync } = require("node:fs");
 const { join } = require("node:path");
+const { appInfoPlists, checkAppInfoPlists } = require("./info-plist.cjs");
 
 /** electron-builder's Arch enum: 3 is arm64. */
 const ARM64 = 3;
@@ -63,4 +67,10 @@ exports.default = async function afterPack(context) {
     const file = join(resources, name);
     if (!existsSync(file) || !statSync(file).isFile() || statSync(file).size === 0) throw new Error(`missing or empty in the packed app: ${file}`);
   }
+  // Info.plist edits come before electron-builder signs the app (after-sign.cjs), which binds each bundle's Info.plist.
+  for (const plist of appInfoPlists(app).slice(1)) {
+    const name = execFileSync("/usr/bin/plutil", ["-extract", "CFBundleDisplayName", "raw", "-o", "-", plist], { encoding: "utf8" }).trim();
+    execFileSync("/usr/bin/plutil", ["-replace", "CFBundleName", "-string", name, plist]);
+  }
+  checkAppInfoPlists(app);
 };

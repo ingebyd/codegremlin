@@ -28,6 +28,7 @@ import { addAttachments, attachmentsOf, preparingOf, promptImages, setAttachment
 import { AttachmentStrip, useImageAttach, useImagesSupported, useModelSeesImages } from "./ImageAttach";
 import { hasActiveSubagents } from "@/features/right-panel/SubagentsBlock";
 import { useOpenSummaries } from "@/features/turn-summary/answers";
+import { stopSession } from "./sent";
 
 /** Statuses in which the agent works on the session: the send button is «stop». */
 const BUSY: readonly SessionStatus[] = ["queued", "running", "waiting"];
@@ -86,7 +87,7 @@ export function SessionComposer({ sessionId }: SessionComposerProps) {
   const send = () => {
     if (!connected || !session || !hasContent || changing || attach.preparing) return;
     const out = outgoing();
-    if (sendPrompt(client, sessionId, out.message, out.images)) sent(out.ids);
+    if (sendPrompt(client, sessionId, out.message, out.images, { show: true })) sent(out.ids);
   };
   const enqueue = () => {
     if (!hasContent || attach.preparing) return;
@@ -205,7 +206,7 @@ export function SessionComposer({ sessionId }: SessionComposerProps) {
               </>
             ) : undefined
           }
-          send={<SendButton state={sendState} onSend={send} onStop={() => client.abort(sessionId)} />}
+          send={<SendButton state={sendState} onSend={send} onStop={() => stopSession(client, sessionId)} />}
         />
         <ComposerBar
           dimmed={!connected}

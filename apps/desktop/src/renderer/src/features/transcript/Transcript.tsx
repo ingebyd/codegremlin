@@ -12,6 +12,7 @@ import { ChipDataContext, type ChipData } from "@/features/chips/context";
 import { startChipFromSelection } from "@/features/chips/startChip";
 import { retryImages, sendPrompt } from "@/features/composer/send";
 import { useQueue, useQueueStore } from "@/features/composer/queue";
+import { shownSent, useSent } from "@/features/composer/sent";
 import { shownFailure, useCompactErrors } from "@/features/compaction/actions";
 import {
   historyItems,
@@ -30,6 +31,7 @@ import {
   withSessionError,
   withModelLoad,
   withWaiting,
+  withSent,
   type TranscriptItem,
 } from "./model";
 import { TranscriptView } from "./TranscriptView";
@@ -100,13 +102,16 @@ export function Transcript({ sessionId }: TranscriptProps) {
   const loadKey = session ? modelLoadKey(session.model.connectionId, session.model.modelId) : null;
   const modelLoad = useDaemonState((st) => (loadKey && Object.hasOwn(st.modelLoads, loadKey) ? st.modelLoads[loadKey] : undefined));
   const loadSeen = useFirstSeen(modelLoad);
+  // Messages just sent from the composer the daemon has not shown back yet (POLISH-225): drawn at once.
+  const ownSent = useSent(sessionId);
+  const sent = useMemo(() => shownSent(ownSent.sent, current, ownSent.claims), [ownSent.sent, ownSent.claims, current]);
   const previous = useRef<TranscriptItem[]>([]);
   const items = useMemo(() => {
     if (!current) return (previous.current = []);
     // The daemon's ask from the user's words (ROLE-204) is about a message still waiting: its card goes after it.
     const wordsAsk = roleSwitchSupported && session?.roleSwitchRequest?.source === "words";
     // Messages the model has not read yet (POLISH-121): last, after the reply under way and its cards.
-    const waited = withWaiting(withModelLoad(withParentNote(
+    const waited = withSent(withWaiting(withModelLoad(withSent(withParentNote(
       withRoleSwitch(withPermission(
         withCompacting(
           withQuestion(
@@ -126,11 +131,11 @@ export function Transcript({ sessionId }: TranscriptProps) {
         session,
       ), roleSwitchSupported && !wordsAsk ? session : undefined),
       session,
-    ), connected ? modelLoad : undefined, busyTurn, current.streaming, loadSeen, current.messages), current.waiting);
+    ), sent, false), connected ? modelLoad : undefined, busyTurn, current.streaming, loadSeen, current.messages), current.waiting), sent, true);
     const next = wordsAsk ? withRoleSwitch(waited, session) : waited;
     previous.current = reuseItems(previous.current, next);
     return previous.current;
-  }, [current, history, session, connected, modelLoad, busyTurn, loadSeen, roleSwitchSupported]);
+  }, [current, history, session, connected, modelLoad, busyTurn, loadSeen, roleSwitchSupported, sent]);
   // Steps between two texts of the model as one block (POLISH-087); groups that did not change are kept.
   const folder = session?.cwd ?? null;
   const shownBefore = useRef<ShownItem[]>([]);

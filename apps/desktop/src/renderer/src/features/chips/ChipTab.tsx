@@ -12,6 +12,7 @@ import { useFormat } from "@/i18n/format";
 import { Icon, StatusSign } from "@/ui";
 import { BUSY_STATUSES, formatDuration, useNow } from "./context";
 import s from "./ChipTab.module.css";
+import { stopSession } from "@/features/composer/sent";
 
 export interface ChipTabHint {
   text: string;
@@ -172,7 +173,7 @@ export function ConnectedChipTab({ chip }: { chip: SessionMeta }) {
   } else if (chip.status === "stopped" || chip.status === "error") hint = { text: t("chipTab.hintPartial") };
 
   const toggle: ChipTabViewProps["toggle"] = busy
-    ? { kind: "stop", onClick: () => client.abort(chip.id) }
+    ? { kind: "stop", onClick: () => stopSession(client, chip.id) }
     : chip.status === "stopped" || chip.status === "error"
       ? { kind: "resume", onClick: () => client.resume(chip.id) }
       : undefined;

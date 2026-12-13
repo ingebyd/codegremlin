@@ -25,6 +25,7 @@ import { sidebarActions, useSidebarStore } from "./sidebarStore";
 import { groupProjects, moveProject } from "./tree";
 import { hasActiveSubagents } from "@/features/right-panel/SubagentsBlock";
 import s from "./connected.module.css";
+import { stopSession } from "@/features/composer/sent";
 
 const homeDir = () => window.agent?.homeDir || undefined;
 
@@ -183,7 +184,7 @@ export function ConnectedChatHeader() {
               disabled: offline,
               onClick: () => {
                 setRunError(session.id, null);
-                if (action === "stop") client.abort(session.id);
+                if (action === "stop") stopSession(client, session.id);
                 else client.resume(session.id);
               },
             }
@@ -332,7 +333,7 @@ export function SessionPopovers() {
     else if (action === "delete") sidebarActions.askDelete(menuSession.id);
     else if (action === "stop") {
       sidebarActions.closeMenu();
-      client.abort(menuSession.id);
+      stopSession(client, menuSession.id);
     } else if (action === "copyBranch") {
       sidebarActions.closeMenu();
       if (menuSession.branch) void navigator.clipboard?.writeText(menuSession.branch).catch(() => {});

@@ -1719,6 +1719,13 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     if (this.running.has(id)) {
       // The run settles on its own and finishRun reports `stopped` (and tells the parent).
       this.stopRun(s, stop);
+      // Prompts sent while an earlier stop of this run settled (REL-228) are not lost: like the follow-ups the run
+      // held, they join the transcript without a reply once it settles (finishRun), shown as waiting until then.
+      if (dropped.length > 0) {
+        s.inAgentQueue.push(...dropped);
+        this.syncWaiting(s);
+        void this.persist(s);
+      }
       return;
     }
     if (wasQueued) {

@@ -35,13 +35,9 @@ over its API.
 
 1. Download the archive from the [Releases](https://github.com/ingebyd/codegremlin/releases) page.
 2. Unpack it and move `Code Gremlin.app` to Applications.
-3. The app is not signed or notarized, so macOS blocks the first start. Either right-click the app
-   and choose **Open**, or remove the quarantine flag:
-
-   ```
-   xattr -dr com.apple.quarantine "/Applications/Code Gremlin.app"
-   ```
-
+3. Open the app as usual: it is signed with a Developer ID and notarized by Apple, so macOS only asks
+   once whether to open an app downloaded from the internet. Releases up to 0.10.1 were unsigned:
+   for one of those, open it once, then choose **Open Anyway** in System Settings, Privacy & Security.
 4. Start the app, add a connection to your model server (or a cloud key) in the settings, pick a
    model and a project folder, and write a task.
 
@@ -61,7 +57,7 @@ You need [pnpm](https://pnpm.io), [Node.js](https://nodejs.org) and [Bun](https:
 ```
 pnpm install
 pnpm dev              # the desktop app in development mode, it starts its own daemon
-pnpm package          # unsigned Code Gremlin.app in apps/desktop/dist
+pnpm package          # Code Gremlin.app in apps/desktop/dist, signed if a Developer ID is in the keychain
 ```
 
 Checks:
