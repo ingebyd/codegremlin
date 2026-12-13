@@ -705,6 +705,11 @@ export class McpManager {
     };
   }
 
+  /** OAuth logins still waiting (REL-241, see `McpOAuth.loginsWaiting`): `drain` counts them as work. */
+  loginsWaiting(): number {
+    return this.oauth.loginsWaiting();
+  }
+
   /** Cancels one login by its id (LINK-106, see `McpOAuth.cancel`): whether one was under way. */
   cancelLogin(loginId: string): boolean {
     return this.oauth.cancel(loginId);

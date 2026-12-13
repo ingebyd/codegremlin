@@ -425,3 +425,22 @@ export function supportsCreateDeadline(protocol: ProtocolState | null): boolean 
 export function supportsDrain(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= DRAIN_PROTOCOL;
 }
+
+/** First protocol whose `create` takes `review` (REL-241): the session gets only its read-only review tools. */
+export const REVIEW_TOOLS_PROTOCOL = 57;
+
+/**
+ * Whether a daemon of this protocol version limits a `review` session to its read-only tools (REL-241). An older one
+ * ignores the field: the review would have every tool of its role, `memory_write` among them.
+ */
+export function supportsReviewTools(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= REVIEW_TOOLS_PROTOCOL;
+}
+
+/**
+ * Whether a daemon of this protocol version answers a `resume` with `reqId` by `resumed` (REL-241, codex round 1): the client
+ * knows its own resume was taken, not another client's.
+ */
+export function supportsResumeAck(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= REVIEW_TOOLS_PROTOCOL;
+}

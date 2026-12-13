@@ -13,6 +13,7 @@ import type { SessionMeta } from "@code-gremlin/client";
 import type { DaemonStatus, DaemonUpgradePhase } from "../shared/api";
 import { DaemonController, freePort, isOlderVersion, processAlive, readDaemonInfo, type DaemonOptions } from "./daemon";
 import { DaemonUpgrade, UPGRADE_RETRY_MS, daemonBusy } from "./daemonUpgrade";
+import { takeStartLock } from "@code-gremlin/client/node";
 
 let home: string;
 let controllers: DaemonController[];
@@ -56,9 +57,10 @@ process.on("SIGTERM", () => { try { unlinkSync(home + "/daemon.json"); } catch {
 
 /**
  * An old daemon started elsewhere (by an older CLI): listens, writes daemon.json with `version` (none: from before
- * CLI-234). `stubborn`: ignores SIGTERM.
+ * CLI-234). `stubborn`: ignores SIGTERM. `saveMs`: on SIGTERM it frees daemon.json and its port at once, then still
+ * saves that long before it exits.
  */
-async function oldDaemon(version: string | undefined, stubborn = false): Promise<{ pid: number; port: number; token: string }> {
+async function oldDaemon(version: string | undefined, stubborn = false, saveMs = 0): Promise<{ pid: number; port: number; token: string }> {
   const port = await freePort();
   const file = join(home, "old-daemon.mjs");
   await writeFile(
@@ -70,7 +72,7 @@ const server = createServer().on("upgrade", (req, socket) => socket.end("HTTP/1.
 server.listen(${port}, "127.0.0.1", () => {
   writeFileSync(home + "/daemon.json", JSON.stringify({ port: ${port}, pid: process.pid, token: "old-token", startedAt: 1${version === undefined ? "" : `, version: ${JSON.stringify(version)}`} }));
 });
-process.on("SIGTERM", () => { if (${stubborn}) return; try { unlinkSync(home + "/daemon.json"); } catch {} process.exit(0); });
+process.on("SIGTERM", () => { if (${stubborn}) return; try { unlinkSync(home + "/daemon.json"); } catch {} server.close(); setTimeout(() => process.exit(0), ${saveMs}); });
 `,
   );
   const child = spawn(process.execPath, [file], { env: { ...process.env, GREMLIN_HOME: home }, stdio: "ignore" });
@@ -90,6 +92,82 @@ test("versions: an older daemon or one without a version is older; the same, a n
 });
 
 describe("DaemonController.upgrade", () => {
+  test("REL-241: a daemon from before CLI-234 (no lock): the app holds the lock while it still saves, then hands it to its own", async () => {
+    const old = await oldDaemon(undefined, false, 800);
+    const c = controller({ appVersion: "0.11.1", entry: await newDaemon(), bun: process.execPath });
+    await c.start();
+    expect(c.outdated).toBe(true);
+    const upgrading = c.upgrade();
+    // The old daemon dropped daemon.json and its port and still saves: a parallel `gremlin` finds no daemon and tries the lock.
+    for (let i = 0; i < 200 && existsSync(join(home, "daemon.json")); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(existsSync(join(home, "daemon.json"))).toBe(false);
+    expect(processAlive(old.pid)).toBe(true);
+    expect(await takeStartLock(home, 1)).toBeNull();
+    const status = await upgrading;
+    expect(status).toMatchObject({ state: "ready", connection: { owned: true, port: old.port } });
+    expect(processAlive(old.pid)).toBe(false);
+    // The new daemon holds it now.
+    const pid = status.state === "ready" ? status.connection.pid : 0;
+    expect((await readFile(join(home, "daemon-start.lock"), "utf8")).trim()).toBe(String(pid));
+  });
+
+  test("REL-241: an old daemon that does not stop in time is kept and the lock the app took goes back", async () => {
+    await oldDaemon(undefined, true);
+    const c = controller({ appVersion: "0.11.1", entry: await newDaemon(), bun: process.execPath, upgradeStopTimeoutMs: 300 });
+    const before = await c.start();
+    expect(await c.upgrade()).toEqual(before);
+    expect(existsSync(join(home, "daemon-start.lock"))).toBe(false);
+  });
+
+  test("REL-241 (codex round 1): an old daemon whose last save outlasts the stop timeout keeps the lock held until it exits", async () => {
+    const old = await oldDaemon(undefined, false, 1200);
+    const c = controller({ appVersion: "0.11.1", entry: await newDaemon(), bun: process.execPath, upgradeStopTimeoutMs: 300 });
+    const before = await c.start();
+    expect(await c.upgrade()).toEqual(before);
+    // The app stopped waiting; the old daemon still saves: no `gremlin` may take the lock yet.
+    expect(processAlive(old.pid)).toBe(true);
+    expect(await takeStartLock(home, 1)).toBeNull();
+    for (let i = 0; i < 300 && processAlive(old.pid); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(processAlive(old.pid)).toBe(false);
+    // Gone: the lock named it (codex round 2), so it is stale and free now.
+    const lock = await takeStartLock(home);
+    expect(lock).not.toBeNull();
+    await lock!.release();
+  });
+
+  test("REL-241 (codex round 2): the app quitting while the old daemon still saves leaves the lock held by that daemon", async () => {
+    const old = await oldDaemon(undefined, false, 1500);
+    const c = controller({ appVersion: "0.11.1", entry: await newDaemon(), bun: process.execPath });
+    await c.start();
+    const upgrading = c.upgrade();
+    for (let i = 0; i < 200 && existsSync(join(home, "daemon.json")); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(processAlive(old.pid)).toBe(true);
+    void c.stop();
+    expect(await upgrading).toMatchObject({ state: "failed", code: "stopped" });
+    expect((await readFile(join(home, "daemon-start.lock"), "utf8")).trim()).toBe(String(old.pid));
+    expect(await takeStartLock(home, 1)).toBeNull();
+    for (let i = 0; i < 300 && processAlive(old.pid); i++) await new Promise((r) => setTimeout(r, 10));
+    const lock = await takeStartLock(home);
+    expect(lock).not.toBeNull();
+    await lock!.release();
+  });
+
+  test("REL-241 (codex round 1): the lock is taken before the legacy idle checks, so they come right before the signal", async () => {
+    await oldDaemon(undefined);
+    let lockedAtCheck: boolean[] = [];
+    const c = controller({
+      appVersion: "0.11.1",
+      entry: await newDaemon(),
+      bun: process.execPath,
+      foreignClients: async () => (lockedAtCheck.push(existsSync(join(home, "daemon-start.lock"))), 0),
+    });
+    await c.start();
+    lockedAtCheck = [];
+    expect(await c.upgrade()).toMatchObject({ state: "ready", connection: { owned: true } });
+    expect(lockedAtCheck.length).toBeGreaterThan(0);
+    expect(lockedAtCheck.every(Boolean)).toBe(true);
+  });
+
   test("an attached daemon of an older version stops and the app's own takes its port and token", async () => {
     const old = await oldDaemon("0.10.3");
     const c = controller({ appVersion: "0.11.0", entry: await newDaemon(), bun: process.execPath });

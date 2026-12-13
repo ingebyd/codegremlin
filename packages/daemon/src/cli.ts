@@ -34,10 +34,10 @@ import { parseArgs } from "node:util";
 import { AGENTS_GUIDE } from "./cli-agents-guide.ts";
 import { BAD_ARGUMENT_CODES, EXIT, MachineReport, QUESTION_DENIED_TEXT, denialText, jsonLine, permissionDenial, questionDenial, roleSwitchDenial, type MachineFormat, type MachineResult } from "./cli-machine.ts";
 import { parseReviewArgs, runReview, type ReviewRun } from "./cli-review.ts";
-import { DaemonStartError, ensureDaemon, type EnsureOptions, type EnsuredDaemon, type StartFailure } from "./cli-daemon.ts";
+import { DaemonStartError, DaemonWaitInterrupted, DaemonWaitTimeout, ensureDaemon, type EnsureOptions, type EnsuredDaemon, type StartFailure } from "./cli-daemon.ts";
 import { InvalidDaemonInfo, daemonInfoPath, processAlive, readDaemonInfo } from "./daemon-info.ts";
 import { appVersion } from "./version.ts";
-import { compareProtocol, supportsCreateDeadline, supportsRoles, supportsRoleSwitch, unsupportedCreateFields, type CreateField, type DaemonFeatures } from "./protocol-compat.ts";
+import { compareProtocol, supportsCreateDeadline, supportsResumeAck, supportsReviewTools, supportsRoles, supportsRoleSwitch, unsupportedCreateFields, type CreateField, type DaemonFeatures } from "./protocol-compat.ts";
 import type {
   ChatMessage,
   CompactionFallback,
@@ -90,10 +90,18 @@ export type CliCommand =
       /** `--role` (CLI-235): the session's role; absent: the daemon's default. */
       role?: RoleId;
       /**
-       * Internal, not a flag (REL-240, `review` without `--connection`): the session may only run on the daemon's default
-       * connection when that one is local; a cloud default is refused (`cloud_needs_connection`, exit 2) and nothing is sent.
+       * Internal, not a flag (REL-240, REL-241: `review`): the session is held to a local connection whenever the one it
+       * runs on is local. Without `connectionId` it may only run on the daemon's default connection when that one is
+       * local; a cloud default is refused (`cloud_needs_connection`, exit 2) and nothing is sent. With `connectionId` a
+       * local connection holds the session to local ones too (no compaction through a cloud provider, REL-241), and a
+       * cloud one is the user's explicit opt-in.
        */
       localOnly?: boolean;
+      /**
+       * Internal, not a flag (REL-241, `review`): the daemon gives the session only its read-only review tools
+       * (`create.review`, `SessionMeta.review`).
+       */
+      review?: boolean;
     } & RunOptions)
   | ({ kind: "prompt"; session: string; text: string; waitTasks?: boolean; answer?: PermissionDecision } & RunOptions)
   | ({ kind: "resume"; session: string; waitTasks?: boolean; answer?: PermissionDecision } & RunOptions)
@@ -171,8 +179,9 @@ Scripts and agents (with --cwd, --session or --resume):
     toolResult {name, ok, text}, report {title, status, recap, subagent}, chip {id, title, status,
     branch, recap}, changes {files}, denied {...denial}, error {code, params?, detail?}, result.
 
-Review (cli review): an in-place session in the reviewer role, mode ask (--mode takes only ask): commands
-  and edits are denied, the CLI hands the model the diff. stdout always gets one JSON object:
+Review (cli review): an in-place session in the reviewer role, mode ask (--mode takes only ask), with read-only
+  tools (read, its skills, the memory to read): no commands, edits, memory writes, MCP or web; the CLI hands
+  the model the diff. stdout always gets one JSON object:
   {"target", "model", "findings": [{"severity": "high"|"medium"|"low", "file", "line", "summary",
   "scenario", "fix"?}], "summary", "sessionId"}, or on failure {"target", "model", "sessionId",
   "outcome", "exitCode", "errors": [{"code", "params"?, "detail"?, "raw"?}]}. An answer that is not
@@ -820,8 +829,20 @@ export async function runCli(
       return r;
     };
 
+    /**
+     * `--resume` (REL-241, codex round 2): a request that comes before the daemon took this resume waits with the ones
+     * already pending, so a refused resume answers nothing. Answered by `answerPending`.
+     */
+    const heldBack: (() => void)[] = [];
+    const holdBack = (answerLater: () => void): boolean => {
+      if (command.kind !== "resume" || pendingAnswered) return false;
+      heldBack.push(answerLater);
+      return true;
+    };
+
     /** A request of our session (or one of its chips): printed once, answered with `--answer`. */
     const onPermissionRequest = (id: string, request: PermissionRequest): void => {
+      if (holdBack(() => onPermissionRequest(id, request))) return;
       const ours = id === sessionId || (waitTasks && chips.has(id));
       if (!ours || seenRequests.has(request.id)) return;
       seenRequests.add(request.id);
@@ -852,6 +873,7 @@ export async function runCli(
       // the parent agent's to answer.
       // A chip's question to its parent (`ask_parent`) is the parent agent's to answer, also when the CLI runs the chip.
       if (report && request.to === "parent") return;
+      if (holdBack(() => onQuestion(id, request))) return;
       const ours = id === sessionId || (report !== null && waitTasks && chips.has(id));
       if (!ours || seenRequests.has(request.id)) return;
       seenRequests.add(request.id);
@@ -868,6 +890,7 @@ export async function runCli(
 
     /** The agent's ask for a wider role in our session (ROLE-197): printed once with how to answer it. */
     const onRoleSwitch = (id: string, request: RoleSwitchRequest): void => {
+      if (holdBack(() => onRoleSwitch(id, request))) return;
       if (id !== sessionId || seenRequests.has(request.id)) return;
       seenRequests.add(request.id);
       if (report) {
@@ -879,6 +902,31 @@ export async function runCli(
       }
       printer.line(formatRoleSwitch(request));
       printer.line(`answer: --reply ${id} --request ${request.id} yes|no`);
+    };
+
+    /** Every session as the daemon last showed it: the pending requests `answerPending` answers. */
+    const latestMeta = new Map<string, SessionMeta>();
+    let pendingAnswered = false;
+    /** Our session was idle when the request went out: a status other than final after it means the daemon took it. */
+    let finalAtStart = false;
+    /**
+     * The daemon answers this CLI's own resume (protocol 57, REL-241, codex round 1): pending requests are answered on its
+     * `resumed`, not on a status change or a resume message another client's resume could cause.
+     */
+    let resumeAck = false;
+    /**
+     * Answers the requests that were pending when this run began (once): right after the request for `--session`; for
+     * `--resume` (REL-241) once the daemon took it (our resume message came back, or the session left its final status).
+     */
+    const answerPending = (): void => {
+      if (pendingAnswered || finished) return;
+      pendingAnswered = true;
+      const now = [...latestMeta.values()];
+      for (const s of now) if (s.permissionRequest) onPermissionRequest(s.id, s.permissionRequest);
+      for (const s of now) if (s.questionRequest) onQuestion(s.id, s.questionRequest);
+      for (const s of now) if (s.roleSwitchRequest) onRoleSwitch(s.id, s.roleSwitchRequest);
+      // Those that came while the resume waited (each is answered once: `seenRequests`).
+      for (const later of heldBack.splice(0)) later();
     };
 
     /** A chip of our session changed (`--wait-tasks`): print starts and ends of its turns. */
@@ -913,6 +961,8 @@ export async function runCli(
             // default changed meanwhile cannot move the review elsewhere. Before the protocol check (codex round 2): a cloud
             // default the daemon names is the missing opt-in (exit 2), not a daemon to update.
             let connectionId = command.connectionId;
+            /** The session is held to local connections (REL-240; REL-241: also on a named local connection). */
+            let holdLocal = false;
             if (command.localOnly && !connectionId) {
               const local = localDefault(msg);
               if ("refused" in local) {
@@ -922,6 +972,12 @@ export async function runCli(
                 return finish(exitCode(2, EXIT.badArguments));
               }
               connectionId = local.id;
+              holdLocal = true;
+            } else if (command.localOnly && connectionId) {
+              // A named connection (REL-241): a local one holds the session to local ones as the default does, so no
+              // compaction (Jev) sends the review through a cloud provider; a cloud one is the user's opt-in. One the
+              // daemon does not list is refused by the daemon (`unknown_connection`).
+              holdLocal = connectionKind(msg, connectionId) === "local";
             }
             // A daemon from before M4 ignores `connectionId` (it would run the task on its own server), one
             // from before CONN-037 ignores `permissionMode` (it would run in Bypass).
@@ -930,8 +986,11 @@ export async function runCli(
             if (command.role && !supportsRoles(compareProtocol(msg.protocolVersion))) unsupported.push("--role");
             // One from before REL-240 ignores `startWithinMs`: a create that outlives --timeout would still start its turn.
             if (timeoutSec !== undefined && !supportsCreateDeadline(compareProtocol(msg.protocolVersion))) unsupported.push("--timeout");
-            // And `localOnly`: an older one would run the review wherever its connection points by then.
-            if (command.localOnly && !command.connectionId && !supportsCreateDeadline(compareProtocol(msg.protocolVersion))) unsupported.push("review without --connection");
+            // And `localOnly`: an older one would run the review wherever its connection points by then, or compact it
+            // through a cloud provider (REL-241).
+            if (holdLocal && !supportsCreateDeadline(compareProtocol(msg.protocolVersion))) unsupported.push(command.connectionId ? "review on a local --connection" : "review without --connection");
+            // And `review` (REL-241): an older one would give the review every tool, `memory_write` among them.
+            if (command.review && !supportsReviewTools(compareProtocol(msg.protocolVersion))) unsupported.push("review");
             if (unsupported.length > 0) {
               err(`${unsupportedText(unsupported)}\n`);
               report?.error({ code: "daemon_too_old", params: { flags: [...new Set(unsupported)] } });
@@ -949,7 +1008,9 @@ export async function runCli(
               ...(connectionId ? { connectionId } : {}),
               // The daemon holds the session to a local connection at every run (REL-240): an edit of that connection to a
               // cloud one later (between the review and its repair turn) sends nothing.
-              ...(command.localOnly && !command.connectionId ? { localOnly: true } : {}),
+              ...(holdLocal ? { localOnly: true } : {}),
+              // Read-only review tools only (REL-241), at every run of the session.
+              ...(command.review ? { review: true } : {}),
               ...(command.permissionMode ? { permissionMode: command.permissionMode } : {}),
               ...(command.role ? { role: command.role } : {}),
               // What is left of --timeout (REL-240): made later, the daemon starts no turn, also when this CLI is gone.
@@ -974,14 +1035,22 @@ export async function runCli(
             }
             // Chips that already exist: only their changes from now on are printed.
             for (const s of msg.sessions) if (s.parentId === command.session) chips.set(s.id, s);
-            if (command.kind === "resume") send({ t: "resume", id: command.session });
+            if (command.kind === "resume") {
+              resumeAck = supportsResumeAck(compareProtocol(msg.protocolVersion));
+              send(resumeAck ? { t: "resume", reqId, id: command.session } : { t: "resume", id: command.session });
+            }
             else send({ t: "prompt", id: command.session, text: command.text });
             requestSent = true;
-            // A request that was already pending (a prompt to a waiting session).
-            for (const s of msg.sessions) if (s.permissionRequest) onPermissionRequest(s.id, s.permissionRequest);
-            for (const s of msg.sessions) if (s.questionRequest) onQuestion(s.id, s.questionRequest);
-            for (const s of msg.sessions) if (s.roleSwitchRequest) onRoleSwitch(s.id, s.roleSwitchRequest);
+            for (const s of msg.sessions) latestMeta.set(s.id, s);
+            finalAtStart = FINAL.includes(target.status);
+            // A request that was already pending (a prompt to a waiting session). For `--resume` (REL-241) only once the
+            // daemon took the resume: a refused one (`not_resumable`) answers nothing, in machine mode denies nothing.
+            if (command.kind !== "resume") answerPending();
           }
+          return;
+        case "resumed":
+          // This CLI's resume was taken (REL-241): now the requests it was waiting on are answered.
+          if (msg.reqId === reqId) answerPending();
           return;
         case "created":
           if (msg.reqId !== reqId) return;
@@ -1022,6 +1091,9 @@ export async function runCli(
           if (msg.reqId !== undefined && acks.has(msg.reqId)) acked(msg.reqId, true);
           return;
         case "session": {
+          latestMeta.set(msg.session.id, msg.session);
+          // The resume was taken (REL-241): the session left its final status after our request.
+          if (command.kind === "resume" && !resumeAck && requestSent && finalAtStart && msg.session.id === sessionId && !FINAL.includes(msg.session.status)) answerPending();
           if (sessionId !== null && msg.session.parentId === sessionId) {
             // Machine mode lists the session's chips with or without `--wait-tasks`.
             report?.chip(msg.session);
@@ -1074,6 +1146,7 @@ export async function runCli(
           return done();
         }
         case "sessionDeleted":
+          latestMeta.delete(msg.id);
           report?.chipDeleted(msg.id);
           if (chips.delete(msg.id)) {
             awaitingReports.delete(msg.id);
@@ -1142,7 +1215,10 @@ export async function runCli(
           // Before the started check: a report read ahead of our own message still settles its chip.
           if (msg.message.role === "user" && msg.message.origin?.kind === "taskReport") awaitingReports.delete(msg.message.origin.taskId);
           if (!started) {
-            if (isOurs(msg.message)) started = true;
+            if (isOurs(msg.message)) {
+              started = true;
+              if (command.kind === "resume" && !resumeAck) answerPending();
+            }
             return;
           }
           if (msg.message.role === "user" && msg.message.origin?.kind === "taskReport") {
@@ -1391,6 +1467,12 @@ export function localDefault(init: Pick<Extract<ServerMessage, { t: "init" }>, "
   };
 }
 
+/** The kind of connection `id` as the daemon's `init` lists it (REL-241); undefined when it is not listed. */
+export function connectionKind(init: Pick<Extract<ServerMessage, { t: "init" }>, "connections">, id: string): string | undefined {
+  const list = Array.isArray(init.connections) ? init.connections : [];
+  return list.find((c) => c.id === id)?.kind;
+}
+
 /** What the daemon's `init` says it understands (POLISH-073): the same test as the GUI client's. */
 function daemonFeatures(init: Extract<ServerMessage, { t: "init" }>): DaemonFeatures {
   return { connections: Array.isArray(init.connections), permissionModes: init.permissionRules != null };
@@ -1540,11 +1622,15 @@ export async function connectDaemon(
   env: NodeJS.ProcessEnv = process.env,
   ensure: (opts: EnsureOptions) => Promise<EnsuredDaemon> = ensureDaemon,
   note?: (line: string) => void,
+  /** `--timeout` as a `Date.now()` (REL-241): the wait for a daemon to start ends then (`DaemonWaitTimeout`). */
+  deadline?: number,
+  /** Ctrl+C (REL-241): the wait for a daemon to start ends (`DaemonWaitInterrupted`). */
+  signal?: AbortSignal,
 ): Promise<Connection> {
   if (url !== undefined) return resolveConnection(url, env);
   let ensured: EnsuredDaemon;
   try {
-    ensured = await ensure({ env, ...(note ? { note } : {}) });
+    ensured = await ensure({ env, ...(note ? { note } : {}), ...(deadline !== undefined ? { deadline } : {}), ...(signal ? { signal } : {}) });
   } catch (err) {
     if (err instanceof DaemonStartError) throw new CliError(err.code, err.params);
     throw err;
@@ -1605,10 +1691,28 @@ export async function main(argv: string[], opts: MainOptions): Promise<number> {
     return 0;
   }
   let connection: Connection;
+  let command = parsed.command;
+  const agentRun = command.kind === "create" || command.kind === "prompt" || command.kind === "resume" ? command : undefined;
+  // `--timeout` covers the wait for a daemon to start (REL-241): the run gets what is left of it.
+  const connecting = Date.now();
+  const deadline = agentRun?.timeoutSec !== undefined ? connecting + agentRun.timeoutSec * 1000 : undefined;
   try {
-    connection = await connectDaemon(parsed.url, env, opts.ensure, (line) => err(`${line}\n`));
+    connection = await connectDaemon(parsed.url, env, opts.ensure, (line) => err(`${line}\n`), deadline);
+    if (agentRun?.timeoutSec !== undefined) {
+      const left = agentRun.timeoutSec - (Date.now() - connecting) / 1000;
+      if (left <= 0) throw new DaemonWaitTimeout();
+      command = { ...agentRun, timeoutSec: left };
+    }
   } catch (e) {
-    const machine = parsed.command.kind === "create" || parsed.command.kind === "prompt" || parsed.command.kind === "resume" ? parsed.command.machine : undefined;
+    const machine = agentRun?.machine;
+    if (e instanceof DaemonWaitTimeout) {
+      // The time ran out before a daemon answered (REL-241): a timeout, exit 4, not an unreachable daemon (5).
+      err(`cli: timeout after ${agentRun!.timeoutSec}s while waiting for the daemon to start\n`);
+      if (!machine) return EXIT.timeout;
+      const report = new MachineReport(machine, out);
+      report.error({ code: "timeout", params: { seconds: agentRun!.timeoutSec } });
+      return report.end(EXIT.timeout);
+    }
     if (!(e instanceof CliError)) {
       // Machine mode: an unreadable data folder (GREMLIN_HOME a file, no access) is no daemon to talk to, with a result.
       if (!machine) throw e;
@@ -1625,7 +1729,7 @@ export async function main(argv: string[], opts: MainOptions): Promise<number> {
     report.error({ code: e.code, params: e.params });
     return report.end(e.code === "token_required" ? EXIT.badArguments : EXIT.daemonUnreachable);
   }
-  return runCli(parsed.command, { ...connection, ...(opts.out ? { out: opts.out } : {}), ...(opts.err ? { err: opts.err } : {}) });
+  return runCli(command, { ...connection, ...(opts.out ? { out: opts.out } : {}), ...(opts.err ? { err: opts.err } : {}) });
 }
 
 /**
@@ -1643,7 +1747,7 @@ async function mainReview(argv: string[], opts: MainOptions, env: NodeJS.Process
     return EXIT.badArguments;
   }
   let connection: Connection | null = null;
-  const run: ReviewRun = async (command) => {
+  const run: ReviewRun = async (command, runOpts) => {
     let captured = "";
     const capture = (s: string): void => void (captured += s);
     const result = (): MachineResult | null => {
@@ -1654,23 +1758,35 @@ async function mainReview(argv: string[], opts: MainOptions, env: NodeJS.Process
         return null;
       }
     };
+    /** Ctrl+C before the turn (REL-241): the review answers `interrupted`. */
+    const interrupted = (): { code: number; result: MachineResult | null } => {
+      const report = new MachineReport("json", capture);
+      report.error({ code: "interrupted" });
+      report.end(EXIT.interrupted);
+      return { code: EXIT.interrupted, result: result() };
+    };
     if (!connection) {
       const connecting = Date.now();
+      const timedOut = (): { code: number; result: MachineResult | null } => {
+        err(`cli: timeout after ${parsed.command.timeoutSec}s: the daemon took the time\n`);
+        const report = new MachineReport("json", capture);
+        report.error({ code: "timeout", params: { seconds: parsed.command.timeoutSec } });
+        report.end(EXIT.timeout);
+        return { code: EXIT.timeout, result: result() };
+      };
       try {
-        connection = await connectDaemon(parsed.url, env, opts.ensure, (line) => err(`${line}\n`));
-        // Starting a daemon counts against `--timeout`: the turn gets what is left.
+        // Starting a daemon counts against `--timeout`, and the wait ends with it (REL-241): the turn gets what is left.
+        const deadline = command.timeoutSec !== undefined ? connecting + command.timeoutSec * 1000 : undefined;
+        connection = await connectDaemon(parsed.url, env, opts.ensure, (line) => err(`${line}\n`), deadline, runOpts?.signal);
         if (command.timeoutSec !== undefined) {
           const left = command.timeoutSec - (Date.now() - connecting) / 1000;
-          if (left <= 0) {
-            err(`cli: timeout after ${parsed.command.timeoutSec}s: the daemon took the time\n`);
-            const report = new MachineReport("json", capture);
-            report.error({ code: "timeout", params: { seconds: parsed.command.timeoutSec } });
-            report.end(EXIT.timeout);
-            return { code: EXIT.timeout, result: result() };
-          }
+          if (left <= 0) return timedOut();
           command = { ...command, timeoutSec: left };
         }
       } catch (e) {
+        if (e instanceof DaemonWaitTimeout) return timedOut();
+        // Ctrl+C while a daemon started (REL-241).
+        if (e instanceof DaemonWaitInterrupted) return interrupted();
         const report = new MachineReport("json", capture);
         let code: number = EXIT.daemonUnreachable;
         if (e instanceof CliError) {
@@ -1686,6 +1802,9 @@ async function mainReview(argv: string[], opts: MainOptions, env: NodeJS.Process
         return { code, result: result() };
       }
     }
+    // Ctrl+C that came while the daemon was reached (codex round 2): runCli would not see it, and the turn would run.
+    // Checked in the same tick as runCli starts listening.
+    if (runOpts?.signal?.aborted) return interrupted();
     const code = await runCli(command, { ...connection, out: capture, err });
     return { code, result: result() };
   };

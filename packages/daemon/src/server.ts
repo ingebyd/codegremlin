@@ -903,7 +903,8 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         const r = requireReqId(msg.reqId);
         // The asking socket must still be open (codex round 2): a drain queued behind other work of a socket that closed
         // meanwhile grants nobody a lease. In work: also an MCP OAuth callback exchanging its code (it counts in `inFlight`).
-        const ok = sockets.has(ws) && !closing && !drainedBy && inFlight <= 1 && !workUnderWay(manager.list());
+        // A browser or device-flow OAuth login still waiting (REL-241) is work too: a replaced daemon would drop it.
+        const ok = sockets.has(ws) && !closing && !drainedBy && inFlight <= 1 && !workUnderWay(manager.list()) && mcp.loginsWaiting() === 0;
         if (ok) {
           drainedBy = ws;
           drainTimer = setTimeout(undrain, DRAIN_LEASE_MS);
@@ -1029,7 +1030,11 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         manager.abort(msg.id);
         return;
       case "resume":
-        afterModelChange(ws, reqId, msg.id, () => manager.resume(msg.id));
+        afterModelChange(ws, reqId, msg.id, () => {
+          manager.resume(msg.id);
+          // Protocol 57 (REL-241): the asking client learns its own resume was taken.
+          if (reqId !== undefined) send(ws, { t: "resumed", reqId, id: msg.id });
+        });
         return;
       case "delete":
         await manager.delete(msg.id, {
@@ -1832,6 +1837,11 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     for (const c of [connectionId, chipConnectionId]) if (c && !registry.has(c)) throw new DaemonError("unknown_connection", { id: c });
     // A review without --connection (REL-240): refused here already when the connection is not local; every run checks again.
     if (msg.localOnly === true && kindOf(registry.get(connectionId)) !== "local") throw new DaemonError("cloud_needs_connection", { id: connectionId });
+    /**
+     * A review on a local connection (REL-241, codex round 1): held to local ones by the daemon, from the connection it
+     * actually picked, so a connection that turned local after the client looked still keeps compaction off the cloud.
+     */
+    const localOnly = msg.localOnly === true || (msg.review === true && kindOf(registry.get(connectionId)) === "local");
     const release = manager.reserveConnections([connectionId, ...(chipConnectionId && msg.chipModel ? [chipConnectionId] : [])]);
     // `created` goes first so the client can match reqId before the session events arrive.
     try {
@@ -1851,7 +1861,8 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
           ...(msg.images !== undefined ? { images: msg.images } : {}),
           ...(msg.origin === "cli" ? { origin: "cli" as const } : {}),
           ...(deadline ? { signal: deadline.signal, deadline: { at: deadline.at, ms: deadline.ms } } : {}),
-          ...(msg.localOnly === true ? { localOnly: true as const } : {}),
+          ...(localOnly ? { localOnly: true as const } : {}),
+          ...(msg.review === true ? { review: true as const } : {}),
         },
         (id) => {
           // The session's model goes into memory now (CONN-120); its first turn waits for that.

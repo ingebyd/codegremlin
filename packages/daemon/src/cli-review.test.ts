@@ -295,8 +295,11 @@ describe("gremlin review against the daemon", () => {
     expect(await review(["HEAD"])).toBe(0);
     expect(answer()).toMatchObject({ findings: VALID.findings });
     expect(await readFile(join(dir, "b.txt"), "utf8")).toBe("branch work\n");
-    expect(errors).toContain("cli: denied permission for bash");
-    expect(errors).toContain("cli: denied permission for write");
+    // REL-241: the review has no `bash` and no `write` at all (review-tools.ts): each call is refused before any
+    // permission request, so nothing asks and nothing runs.
+    expect(errors).not.toContain("denied permission");
+    const refused = llm.calls[2]!.messages.filter((m) => m.role === "toolResult");
+    expect(refused.map((m) => (m as { isError?: boolean }).isError)).toEqual([true, true]);
     // The read ran.
     const results = llm.calls[3]!.messages.filter((m) => m.role === "toolResult");
     expect(JSON.stringify(results.at(-1))).toContain("branch work");

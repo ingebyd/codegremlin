@@ -227,6 +227,20 @@ class ReviewGit {
   }
 }
 
+/** The subject of a commit in the answer's `target` at most; a longer one is cut with "...". */
+export const MAX_SUBJECT_CHARS = 200;
+
+/**
+ * The subject of commit `sha`, read with a limit (REL-241): a subject of any length (a whole file as one line) costs at
+ * most MAX_SUBJECT_CHARS; git is stopped past it. Cut at that many characters, with "...".
+ */
+async function commitSubject(g: ReviewGit, sha: string): Promise<string> {
+  const r = await g.run(["log", "-1", "--no-show-signature", "--format=%s", sha], MAX_SUBJECT_CHARS * 4 + 1);
+  if (r.code !== 0 && !r.truncated) throw new Error((r.stderr.trim() || `git log -1 ${sha} exited with ${r.code}`).slice(0, 2000));
+  const line = r.stdout.split("\n")[0]!.trim();
+  return r.truncated || line.length > MAX_SUBJECT_CHARS ? `${line.slice(0, MAX_SUBJECT_CHARS)}...` : line;
+}
+
 async function commitOf(g: ReviewGit, ref: string): Promise<string> {
   // `--end-of-options`: a ref that starts with `-` is a name, not an option.
   const r = await g.run(["rev-parse", "--verify", "-q", "--end-of-options", `${ref}^{commit}`]);
@@ -345,7 +359,7 @@ export async function resolveReviewTarget(cwd: string, spec?: string, base?: str
       if (await shallowBoundary(g, sha)) throw new ReviewTargetError("shallow_history", { commit: sha });
       from = await emptyTree(g);
     }
-    const subject = (await g.text(["log", "-1", "--no-show-signature", "--format=%s", sha])).trim();
+    const subject = await commitSubject(g, sha);
     return diffTarget(g, head, "commit", `commit ${sha}${subject ? ` "${subject}"` : ""}`, from, sha, `git show ${sha}`);
   }
   const [, left, dots, right] = range;
@@ -564,8 +578,10 @@ export function parseReviewReply(text: string): { ok: true; findings: ReviewFind
 /** One machine-mode run of the agent: what cli.ts's `runCli` returns with its JSON result. */
 export type ReviewRun = (
   command:
-    | { kind: "create"; cwd: string; task: string; model?: string; connectionId?: string; localOnly?: true; inPlace: true; permissionMode: "ask"; role: "reviewer"; machine: "json"; timeoutSec?: number }
+    | { kind: "create"; cwd: string; task: string; model?: string; connectionId?: string; localOnly: true; review: true; inPlace: true; permissionMode: "ask"; role: "reviewer"; machine: "json"; timeoutSec?: number }
     | { kind: "prompt"; session: string; text: string; machine: "json"; timeoutSec?: number },
+  /** `signal`: Ctrl+C of the review (REL-241); a run still waiting for a daemon to start stops waiting and answers 130. */
+  opts?: { signal?: AbortSignal },
 ) => Promise<{ code: number; result: MachineResult | null }>;
 
 /**
@@ -598,16 +614,38 @@ export async function runReview(
     io.err(`cli: --cwd is not a folder: ${command.cwd}\n`);
     return fail({ target: null, model: null, sessionId: null, exitCode: EXIT.badArguments, errors: [{ code: "cwd_not_folder", params: { cwd: command.cwd } }] });
   }
-  let target: ReviewTarget;
-  // Ctrl+C while git works out the target (codex round 2): its processes run in their own group and do not get the
-  // terminal's interrupt, so they are stopped here. `runCli` takes Ctrl+C over for the turns.
+  // Ctrl+C at any point of the review (REL-241): one handler from here to the end, so the review always ends with its
+  // `interrupted` JSON and 130, also between the diff and the daemon, while a daemon starts, and between the turns. Git's
+  // processes run in their own group and do not get the terminal's interrupt, so they are stopped through the signal
+  // (codex round 2); during a turn `runCli` stops the session itself and answers 130.
   const interrupt = new AbortController();
-  const onSigint = () => interrupt.abort();
-  const offInterrupt = (io.onInterrupt ?? ((h: () => void) => (process.on("SIGINT", h), () => void process.off("SIGINT", h))))(onSigint);
+  const offInterrupt = (io.onInterrupt ?? ((h: () => void) => (process.on("SIGINT", h), () => void process.off("SIGINT", h))))(() => interrupt.abort());
+  try {
+    return await reviewSteps(command, run, io, fail, now, started, interrupt.signal);
+  } finally {
+    offInterrupt();
+  }
+}
+
+async function reviewSteps(
+  command: ReviewCommand,
+  run: ReviewRun,
+  io: { err: (s: string) => void; out: (s: string) => void },
+  fail: (f: Omit<ReviewFailure, "outcome">) => number,
+  now: () => number,
+  started: number,
+  signal: AbortSignal,
+): Promise<number> {
+  let target: ReviewTarget | undefined;
+  /** Ctrl+C came (REL-241): the review's `interrupted` failure, whatever step it came in. */
+  const interrupted = (where: string, sessionId: string | null, model: string | null): number => {
+    io.err(`cli: interrupted ${where}\n`);
+    return fail({ target: target?.label ?? command.target ?? null, model, sessionId, exitCode: EXIT.interrupted, errors: [{ code: "interrupted" }] });
+  };
   try {
     // `--timeout` covers git too (REL-240): one deadline from the start for the target and both turns.
     const deadline = command.timeoutSec === undefined ? undefined : started + command.timeoutSec * 1000;
-    target = await resolveReviewTarget(command.cwd, command.target, command.base, { ...(deadline !== undefined ? { deadline } : {}), now, signal: interrupt.signal });
+    target = await resolveReviewTarget(command.cwd, command.target, command.base, { ...(deadline !== undefined ? { deadline } : {}), now, signal });
   } catch (e) {
     if (e instanceof ReviewInterruptedError) {
       io.err("cli: interrupted while git worked out the target\n");
@@ -624,9 +662,9 @@ export async function runReview(
     const detail = e instanceof Error ? e.message : String(e);
     io.err(`error: git_failed\n  detail: ${detail}\n`);
     return fail({ target: command.target ?? null, model: null, sessionId: null, exitCode: EXIT.error, errors: [{ code: "git_failed", detail }] });
-  } finally {
-    offInterrupt();
   }
+  // Between the diff and the daemon (REL-241).
+  if (signal.aborted) return interrupted("before the review started", null, command.model ?? null);
   /** Seconds left of `--timeout` for the next turn; 0 when it is over. One deadline from the start for both turns. */
   const remaining = (): number | undefined => (command.timeoutSec === undefined ? undefined : Math.max(0, command.timeoutSec - (now() - started) / 1000));
   const timedOut = (sessionId: string | null, model: string | null): number =>
@@ -645,14 +683,21 @@ export async function runReview(
     role: "reviewer",
     machine: "json",
     ...(command.model ? { model: command.model } : {}),
-    // No --connection: only a local default connection (REL-240, docs/prd/cli.md Decisions).
-    ...(command.connectionId ? { connectionId: command.connectionId } : { localOnly: true }),
+    ...(command.connectionId ? { connectionId: command.connectionId } : {}),
+    // No --connection: only a local default connection (REL-240, docs/prd/cli.md Decisions). A named local one holds the
+    // session to local connections too, so no compaction goes through a cloud provider (REL-241); a named cloud one is
+    // the opt-in. The daemon keeps the hold for the repair turn (`SessionMeta.localOnly`).
+    localOnly: true,
+    // Read-only review tools only, for both turns (REL-241, review-tools.ts): no `memory_write`, no MCP, no web.
+    review: true,
     ...(firstLeft !== undefined ? { timeoutSec: firstLeft } : {}),
-  });
+  }, { signal });
   const modelOf = (r: MachineResult | null) => r?.model?.modelId ?? command.model ?? null;
   const failed = (code: number, r: MachineResult | null) =>
     // A turn's timeout names the seconds it had left; the review names its own `--timeout`.
     code === EXIT.timeout ? timedOut(r?.sessionId ?? null, modelOf(r)) : fail({ target: target.label, model: modelOf(r), sessionId: r?.sessionId ?? null, exitCode: code, errors: r?.errors.length ? r.errors : [{ code: outcomeOf(code) }] });
+  // Ctrl+C that the turn did not answer itself (it came while a daemon started, or just after the turn): 130 (REL-241).
+  if (signal.aborted && first.code !== EXIT.interrupted) return interrupted("during the review turn", first.result?.sessionId ?? null, modelOf(first.result));
   if (first.code !== EXIT.done || !first.result) return failed(first.code === EXIT.done ? EXIT.error : first.code, first.result);
   const sessionId = first.result.sessionId;
   const answer = (findings: ReviewFinding[], summary: string, r: MachineResult): number => {
@@ -666,7 +711,9 @@ export async function runReview(
   const left = remaining();
   if (left === 0) return timedOut(sessionId, modelOf(first.result));
   if (!sessionId) return fail({ target: target.label, model: modelOf(first.result), sessionId, exitCode: EXIT.error, errors: [{ code: "review_invalid_json", detail: checked.problem, raw: first.result.text }] });
-  const second = await run({ kind: "prompt", session: sessionId, text: repairPrompt(checked.problem), machine: "json", ...(left !== undefined ? { timeoutSec: left } : {}) });
+  if (signal.aborted) return interrupted("before the repair turn", sessionId, modelOf(first.result));
+  const second = await run({ kind: "prompt", session: sessionId, text: repairPrompt(checked.problem), machine: "json", ...(left !== undefined ? { timeoutSec: left } : {}) }, { signal });
+  if (signal.aborted && second.code !== EXIT.interrupted) return interrupted("during the repair turn", sessionId, modelOf(second.result ?? first.result));
   if (second.code !== EXIT.done || !second.result) return failed(second.code === EXIT.done ? EXIT.error : second.code, second.result ?? first.result);
   const repaired = parseReviewReply(second.result.text);
   if (repaired.ok) return answer(repaired.findings, repaired.summary, second.result);

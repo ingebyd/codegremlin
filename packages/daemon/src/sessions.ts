@@ -161,6 +161,7 @@ import { isOutput, outputTokensOf, summarizeTurn, turnStatsOf, type RequestTimin
 import { loopHintText, loopStopText, ToolLoopGuard, type LoopVerdict } from "./tool-loop.ts";
 import { guardTextLoop } from "./text-loop.ts";
 import { throwIfAborted } from "./tools/common.ts";
+import { reviewAllows, reviewDeniedText } from "./review-tools.ts";
 import { createScriptTool, type ScriptCallEvent, type ScriptDetails, type ToolGate } from "./tools/script.ts";
 import { createTaskTools, MAX_ACTIVE_TASKS, type TaskHost } from "./tools/tasks.ts";
 import { ASK_USER_TOOL, createAskTool, type QuestionHost, type QuestionInput } from "./tools/ask.ts";
@@ -587,6 +588,8 @@ export interface CreateSessionInput {
   origin?: SessionOrigin;
   /** The session runs only on a local connection (REL-240, `SessionMeta.localOnly`). A chip of such a parent does too. */
   localOnly?: true;
+  /** A read-only review (REL-241, `SessionMeta.review`): only the review tools at every run. A chip of such a parent too. */
+  review?: true;
   /**
    * The deadline of `create.startWithinMs` as a time (REL-240): checked against the clock with the signal, so a deadline
    * already passed counts even before its timer ran.
@@ -1502,6 +1505,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       role,
       ...(!parent && input.origin === "cli" ? { origin: "cli" as const } : {}),
       ...(input.localOnly || parent?.meta.localOnly ? { localOnly: true as const } : {}),
+      ...(input.review || parent?.meta.review ? { review: true as const } : {}),
       status: "queued",
       recap: "",
       createdAt: now,
@@ -1922,6 +1926,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       ...(parent.meta.worktree !== undefined ? { worktree: parent.meta.worktree } : {}),
       model: { ...parent.meta.model },
       ...(parent.meta.localOnly ? { localOnly: true as const } : {}),
+      ...(parent.meta.review ? { review: true as const } : {}),
       // The parent's mode, now and whenever it changes (`setPermissionMode`).
       permissionMode: parent.meta.permissionMode,
       role,
@@ -2660,6 +2665,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       // Only the one known origin (CLI-234), and only on a root session.
       if (meta.origin !== undefined && (meta.origin !== "cli" || meta.parentId !== null)) delete meta.origin;
       if (meta.localOnly !== undefined && meta.localOnly !== true) delete meta.localOnly;
+      if (meta.review !== undefined && meta.review !== true) delete meta.review;
       if (meta.status === "running" || meta.status === "queued" || meta.status === "waiting") {
         meta.status = "stopped";
         delete meta.error;
@@ -3936,7 +3942,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
   /** The agent's tools with the described ones as they are now; the context measured with them. */
   private setDescribedTools(s: LiveSession): void {
     const direct = new Set<unknown>(s.mcp?.direct?.values() ?? []);
-    s.agent.state.tools = [...s.agent.state.tools.filter((t) => !direct.has(t)), ...describedTools(s)];
+    s.agent.state.tools = [...s.agent.state.tools.filter((t) => !direct.has(t)), ...describedTools(s)].filter((t) => !s.meta.review || reviewAllows(t.name));
     this.measureContext(s);
   }
 
@@ -3960,6 +3966,8 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       }
     }
     const tool = ctx.toolCall.name;
+    // A read-only review (REL-241): a tool outside its list is refused in every mode, whatever brought it in.
+    if (s.meta.review && !reviewAllows(tool)) return { block: true, reason: reviewDeniedText(tool) };
     // A browser action without a window (BRW-157): it fails now, and no card asks for something that cannot happen.
     if (this.opts.browserTools === true && isBrowserTool(tool) && !s.mcp?.calls.has(tool) && !this.browser.hasHost()) {
       return { block: true, reason: NO_BROWSER_TEXT };
@@ -5412,7 +5420,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     // Tool groups on demand (TOOL-173): the core, `tools_enable`, the groups that are on, and a prompt that lists them.
     // A role with skills (ROLE-186): `skill_read`; with tools of its own (ROLE-191): those.
     // The agent's role switch (ROLE-197): `role_switch` with two or more roles.
-    if (this.opts.toolGroups || roleSkillsOf(meta).length > 0 || roleToolNamesOf(meta).length > 0 || this.switchableRoles(s).length > 0) this.composeTools(s);
+    if (this.opts.toolGroups || roleSkillsOf(meta).length > 0 || roleToolNamesOf(meta).length > 0 || this.switchableRoles(s).length > 0 || meta.review) this.composeTools(s);
     this.measureContext(s, false);
     return s;
   }
@@ -6435,7 +6443,8 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     s.roleSwitchKey = this.switchableRoles(s).join(",");
     let core = roleSwitch ? [...own, roleSwitch] : own;
     let extra: AgentTool<any>[] = [];
-    if (this.opts.toolGroups) {
+    // A review session (REL-241) has no groups: its few tools are all in the core, and `tools_enable` is not one of them.
+    if (this.opts.toolGroups && !s.meta.review) {
       const available = this.availableGroups(s);
       core = core.filter((t) => groupOfTool(t.name) === undefined);
       if (available.length > 0) core.push(this.enableToolOf(s, available));
@@ -6447,6 +6456,13 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     if (skill) core = [...core, skill];
     // The role's own tools (ROLE-191), in the core after `skill_read`.
     core = [...core, ...this.roleToolsOf(s)];
+    if (s.meta.review) {
+      // A read-only review (REL-241, review-tools.ts): only its review tools, no MCP tools and no `script`.
+      s.agent.state.tools = [...core, ...extra].filter((t) => reviewAllows(t.name));
+      const reviewPrompt = this.promptOf(s, modelView(s.agent.state.messages, latestView(s.compactions)));
+      if (reviewPrompt !== undefined) s.agent.state.systemPrompt = reviewPrompt;
+      return;
+    }
     const code = s.mcp?.code;
     if (code) {
       const script = createScriptTool({
@@ -6495,15 +6511,17 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       ...roleOfPrompt(s.meta, this.switchableRoles(s).length > 0),
       ...(s.memory !== undefined ? { memory: s.memory } : {}),
       ...(s.meta.chat && this.opts.chatIndex ? { search: true } : {}),
-      ...(s.webOn ? { web: true } : {}),
-      ...(this.opts.browserTools === true && !s.subagent ? { browser: true } : {}),
-      ...(this.opts.canvasTools === true && !s.subagent ? { canvas: true } : {}),
-      ...(this.opts.imageTools === true ? { imageGen: true } : {}),
+      ...(s.webOn && !s.meta.review ? { web: true } : {}),
+      // A review session (REL-241) has none of these tools: its prompt does not offer them.
+      ...(this.opts.browserTools === true && !s.subagent && !s.meta.review ? { browser: true } : {}),
+      ...(this.opts.canvasTools === true && !s.subagent && !s.meta.review ? { canvas: true } : {}),
+      ...(this.opts.imageTools === true && !s.meta.review ? { imageGen: true } : {}),
     };
   }
 
   /** The groups session `s` has now (TOOL-173): those with a tool among its own (the web tools while on), in registry order. */
   private availableGroups(s: LiveSession): ToolGroupName[] {
+    if (s.meta.review) return [];
     const own = s.webOn ? [...s.tools, ...s.webTools] : s.tools;
     const names = new Set(own.map((t) => groupOfTool(t.name)));
     return TOOL_GROUP_NAMES.filter((g) => names.has(g));
@@ -6555,7 +6573,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
 
   /** The roles session `s` can switch among (ROLE-197) on `switchWindow`: none for a chip, which keeps its parent's choice. */
   private switchableRoles(s: LiveSession): RoleId[] {
-    if (s.meta.parentId !== null || s.subagent || this.opts.roleSwitchTool === false) return [];
+    if (s.meta.parentId !== null || s.subagent || s.meta.review || this.opts.roleSwitchTool === false) return [];
     const roles = availableRoles(sessionKindOf(s.meta), roleWindow(this.switchWindow(s)));
     return roles.length >= 2 ? roles : [];
   }
@@ -7096,6 +7114,13 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
   private async refreshMcp(s: LiveSession): Promise<void> {
     const get = this.opts.mcpTools;
     if (!get) return;
+    // A read-only review (REL-241) has no MCP tools: an MCP server may change anything. No server is started for it.
+    if (s.meta.review) {
+      s.mcp = undefined;
+      s.described = [];
+      this.applyTools(s);
+      return;
+    }
     const parent = s.meta.parentId ? this.sessions.get(s.meta.parentId) : undefined;
     // A stop ends the wait at once; a server start another session waits for goes on.
     const stopped = new Promise<"stopped">((resolve) => (s.cancelMcpWait = () => resolve("stopped")));

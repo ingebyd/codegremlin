@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { InvalidDaemonInfo, daemonInfoPath, processAlive, readDaemonInfo, type DaemonInfo } from "./daemon-info.ts";
 import { migrateBeforeLock } from "./migrate-home.ts";
 import { IDLE_EXIT_ENV } from "./idle-exit.ts";
-import { START_LOCK, takeStartLock } from "./start-lock.ts";
+import { START_LOCK, takeStartLock, type StartLock } from "./start-lock.ts";
 import { gremlinHome } from "./store.ts";
 
 export { START_LOCK };
@@ -40,6 +40,11 @@ export const HEADLESS_LOG = "daemon-headless.log";
 const POLL_MS = 100;
 /** After a start timeout: SIGTERM, then SIGKILL after this long, as the app stops its daemon. */
 const STOP_TIMEOUT_MS = 5000;
+/**
+ * How long a daemon this CLI started gets to stop after the command's --timeout or Ctrl+C ended the wait before it
+ * published daemon.json (REL-241, codex round 1), before SIGKILL: short, so the CLI still ends promptly.
+ */
+const EARLY_STOP_MS = 1000;
 
 /** How to run the daemon: the binary and its arguments, and the origins its renderer may come from. */
 export interface DaemonCommand {
@@ -108,6 +113,14 @@ export class DaemonStartError extends Error {
 }
 
 export interface EnsureOptions {
+  /**
+   * `--timeout` of the command (REL-241): `Date.now()` after which the wait for the daemon (the start lock of another
+   * launcher, our own start's daemon.json) stops with `DaemonWaitTimeout`. A daemon this call started that has not
+   * published yet is stopped (codex round 1), and the lock goes back. Absent: only `timeoutMs`.
+   */
+  deadline?: number;
+  /** Ctrl+C of the command (REL-241): the wait stops with `DaemonWaitInterrupted`; an unready daemon this call started is stopped. */
+  signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   /** How to run the daemon; default `ownDaemonCommand()`. */
   command?: DaemonCommand;
@@ -115,6 +128,22 @@ export interface EnsureOptions {
   timeoutMs?: number;
   /** A line for the user (stderr) when the CLI starts a daemon. */
   note?(line: string): void;
+}
+
+/** Ctrl+C while the CLI waited for the daemon to start (REL-241): exit 130. */
+export class DaemonWaitInterrupted extends Error {
+  constructor() {
+    super("interrupted");
+    this.name = "DaemonWaitInterrupted";
+  }
+}
+
+/** The command's `--timeout` passed while the CLI waited for the daemon to start (REL-241): exit 4, not 5. */
+export class DaemonWaitTimeout extends Error {
+  constructor() {
+    super("timeout");
+    this.name = "DaemonWaitTimeout";
+  }
 }
 
 export interface EnsuredDaemon {
@@ -134,9 +163,14 @@ export async function ensureDaemon(opts: EnsureOptions = {}): Promise<EnsuredDae
   if (env.GREMLIN_HOME) env.GREMLIN_HOME = home;
   const infoPath = daemonInfoPath(env);
   const timeoutMs = opts.timeoutMs ?? 15000;
-  const deadline = Date.now() + timeoutMs;
+  const own = Date.now() + timeoutMs;
+  // The command's --timeout first when it comes earlier (REL-241).
+  const byCaller = opts.deadline !== undefined && opts.deadline < own;
+  const deadline = byCaller ? opts.deadline! : own;
+  if (byCaller && Date.now() >= deadline) throw new DaemonWaitTimeout();
   let migrated = false;
   for (;;) {
+    if (opts.signal?.aborted) throw new DaemonWaitInterrupted();
     const live = await liveInfo(infoPath);
     if (live) return { info: live, started: false };
     // The data folder of the old version moves first (GUI-018), as the daemon would move it: the lock below makes
@@ -145,7 +179,7 @@ export async function ensureDaemon(opts: EnsureOptions = {}): Promise<EnsuredDae
       await migrateDefaultHome(home);
       migrated = true;
     }
-    const lock = await takeStartLock(home);
+    const lock = await takeLockWithin(home, byCaller ? deadline : undefined, opts.signal);
     if (lock) {
       // The lock stays with the started daemon, which removes it when it stops; it goes back only if nothing started.
       let started = false;
@@ -154,7 +188,7 @@ export async function ensureDaemon(opts: EnsureOptions = {}): Promise<EnsuredDae
         const again = await liveInfo(infoPath);
         if (again) return { info: again, started: false };
         opts.note?.(`cli: no daemon is running, starting one (${infoPath})`);
-        const info = await startDaemon(infoPath, env, opts.command ?? ownDaemonCommand(), timeoutMs, (pid) => lock.setHolder(pid));
+        const info = await startDaemon(infoPath, env, opts.command ?? ownDaemonCommand(), timeoutMs, opts.deadline, (pid) => lock.setHolder(pid), opts.signal);
         started = true;
         return { info, started: true };
       } finally {
@@ -162,8 +196,45 @@ export async function ensureDaemon(opts: EnsureOptions = {}): Promise<EnsuredDae
       }
     }
     // Another launcher (a CLI or the app) is starting the daemon: wait for its daemon.json.
-    if (Date.now() > deadline) throw new DaemonStartError("daemon_start_timeout", { file: infoPath });
-    await sleep(POLL_MS);
+    if (Date.now() > deadline) throw byCaller ? new DaemonWaitTimeout() : new DaemonStartError("daemon_start_timeout", { file: infoPath });
+    await sleep(Math.min(POLL_MS, Math.max(1, deadline - Date.now())));
+  }
+}
+
+/**
+ * The start lock, the wait bounded by the command's --timeout and Ctrl+C (REL-241, codex round 1): its check of a live
+ * holder may take a while (`ps`). A lock taken once the wait is over goes back at once; nothing is started under it.
+ */
+export async function takeLockWithin(home: string, deadline: number | undefined, signal: AbortSignal | undefined): Promise<StartLock | null> {
+  if (signal?.aborted) throw new DaemonWaitInterrupted();
+  if (deadline === undefined && !signal) return takeStartLock(home);
+  // Stops the holder check's `ps` when the wait ends (codex round 2): the CLI's process ends with it.
+  const stop = new AbortController();
+  const taking = takeStartLock(home, process.pid, stop.signal);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const ended = new Promise<"timeout" | "interrupted">((resolveEnd) => {
+    if (deadline !== undefined) timer = setTimeout(() => resolveEnd("timeout"), Math.max(0, deadline - Date.now()));
+    if (signal) {
+      onAbort = () => resolveEnd("interrupted");
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+  try {
+    const first = await Promise.race([taking, ended]);
+    if (first === "timeout" || first === "interrupted") {
+      stop.abort();
+      void taking.then((late) => late?.release()).catch(() => {});
+      throw first === "timeout" ? new DaemonWaitTimeout() : new DaemonWaitInterrupted();
+    }
+    if (signal?.aborted || (deadline !== undefined && Date.now() >= deadline)) {
+      await first?.release();
+      throw signal?.aborted ? new DaemonWaitInterrupted() : new DaemonWaitTimeout();
+    }
+    return first;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -193,7 +264,10 @@ async function startDaemon(
   env: NodeJS.ProcessEnv,
   command: DaemonCommand,
   timeoutMs: number,
+  /** The command's --timeout as a `Date.now()` (REL-241): the wait ends then too, when it comes before `timeoutMs`. */
+  callerDeadline: number | undefined,
   onSpawned: (pid: number) => Promise<void>,
+  signal?: AbortSignal,
 ): Promise<DaemonInfo> {
   const home = dirname(infoPath);
   const logPath = join(home, HEADLESS_LOG);
@@ -231,7 +305,16 @@ async function startDaemon(
   });
   // The lock now names the daemon: a CLI killed from here on leaves it held while the daemon starts.
   if (child.pid !== undefined) await onSpawned(child.pid);
-  const deadline = Date.now() + timeoutMs;
+  const own = Date.now() + timeoutMs;
+  const byCaller = callerDeadline !== undefined && callerDeadline < own;
+  const deadline = byCaller ? callerDeadline! : own;
+  /** Stopped before the lock goes, so no second daemon starts while this one is still up. */
+  const stopChild = async (graceMs: number): Promise<void> => {
+    child.kill("SIGTERM");
+    const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
+    await exited;
+    clearTimeout(timer);
+  };
   try {
     for (;;) {
       if (failure) throw failure;
@@ -245,15 +328,22 @@ async function startDaemon(
         child.unref();
         return info;
       }
+      // Ctrl+C or the command's --timeout (REL-241) before the daemon published: it is stopped as on the start timeout,
+      // only with less patience (codex round 1): left alone, a daemon that never gets ready would hold the lock with no
+      // one to reap it, its idle timer starts only after publication.
+      if (signal?.aborted) {
+        await stopChild(EARLY_STOP_MS);
+        throw new DaemonWaitInterrupted();
+      }
+      if (Date.now() > deadline && byCaller) {
+        await stopChild(EARLY_STOP_MS);
+        throw new DaemonWaitTimeout();
+      }
       if (Date.now() > deadline) {
-        // Stopped before the lock goes, so no second daemon starts while this one is still up.
-        child.kill("SIGTERM");
-        const timer = setTimeout(() => child.kill("SIGKILL"), STOP_TIMEOUT_MS);
-        await exited;
-        clearTimeout(timer);
+        await stopChild(STOP_TIMEOUT_MS);
         throw new DaemonStartError("daemon_start_timeout", { file: infoPath, log: logPath });
       }
-      await sleep(POLL_MS);
+      await sleep(Math.min(POLL_MS, Math.max(1, deadline - Date.now())));
     }
   } catch (err) {
     // An early exit or a timeout: the daemon's last words help.

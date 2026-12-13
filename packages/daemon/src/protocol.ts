@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 56;
+export const PROTOCOL_VERSION = 57;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -79,7 +79,9 @@ export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, Ca
 // and `create.origin`: a session the command line made carries `cli`); 56 REL-240 (`create.startWithinMs`: a
 // session made later starts no turn, `start_deadline_passed`; `create.localOnly` and `SessionMeta.localOnly`: the
 // session runs only on a local connection, `cloud_needs_connection`; `drain` and its `drained` answer: an idle daemon stops
-// taking work until the asking socket closes, `daemon_draining`).
+// taking work until the asking socket closes, `daemon_draining`); 57 REL-241 (`create.review` and `SessionMeta.review`: a
+// read-only review session gets only its review tools at every run; a review on a local connection is held to local ones by
+// the daemon; `resume.reqId` and its `resumed` answer).
 
 /** Who made a root session (CLI-234): `cli`, the command line (`code-gremlin-daemon cli`). */
 export type SessionOrigin = "cli";
@@ -1247,6 +1249,12 @@ export interface SessionMeta {
    * chips and subagents carry it too. Absent: any connection.
    */
   localOnly?: true;
+  /**
+   * A read-only code review (REL-241: `gremlin review`): every run of the session gets only its review tools (`read`,
+   * `skill_read`, `memory_read`, `update_plan`, `chapter`, `turn_summary`), no MCP tools and no web tools; any other call is
+   * denied. Saved with the session. Absent: the session's usual tools. Absent from daemons before protocol 57.
+   */
+  review?: true;
   /**
    * Where a worktree session forked from (PANEL-093): `branch` checked out in the picked folder (the parent's
    * branch for a chip; null on a detached HEAD) and the `commit` its worktree was made from. The changes view
@@ -2673,6 +2681,8 @@ export type ClientMessage =
       startBy?: number;
       /** Protocol 56 (REL-240): the session runs only on a local connection (`SessionMeta.localOnly`). */
       localOnly?: boolean;
+      /** Protocol 57 (REL-241): a read-only review session, only its review tools at every run (`SessionMeta.review`). */
+      review?: boolean;
     }
   /**
    * The app is about to replace this daemon (protocol 56, REL-240): in one step the daemon checks that no turn, chip,
@@ -2704,9 +2714,10 @@ export type ClientMessage =
   /**
    * Continues a `stopped` (or failed, `error`) session, a chip or not: a new turn with a short "continue"
    * message (`origin: { kind: "resume" }`). Other statuses: `not_resumable`. A chip notifies its parent
-   * again when the turn ends.
+   * again when the turn ends. With `reqId` (protocol 57, REL-241) a taken resume is answered by `resumed`, a refused one by
+   * an `error` with that reqId.
    */
-  | { t: "resume"; id: string }
+  | { t: "resume"; reqId?: string; id: string }
   /**
    * Stops and removes a session. A session with chips needs `withChips: true` (else `has_chips`): its
    * chips go first (`sessionDeleted` for each, then for the session), with the same options. For a worktree session `removeWorktree` (default true) removes its
@@ -3231,6 +3242,8 @@ export type ServerMessage =
   | { t: "created"; reqId: string; id: string }
   /** The answer to `drain` (protocol 56, REL-240): `ok` true, the daemon takes no more requests; false, it was busy. */
   | { t: "drained"; reqId: string; ok: boolean }
+  /** The answer to a `resume` with `reqId` (protocol 57, REL-241): this resume was taken, the session's new turn is queued. */
+  | { t: "resumed"; reqId: string; id: string }
   | { t: "branchStatus"; reqId: string; id: string; status: BranchStatus; /** Only for `withChips`. */ set?: BranchSetStatus }
   | {
       t: "merged";

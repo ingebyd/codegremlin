@@ -6,7 +6,7 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CliError, connectDaemon, main } from "./cli.ts";
-import { APP_ORIGIN, DEV_APP_ORIGIN, DaemonStartError, HEADLESS_LOG, START_LOCK, ensureDaemon, ownDaemonCommand, type DaemonCommand } from "./cli-daemon.ts";
+import { APP_ORIGIN, DEV_APP_ORIGIN, DaemonStartError, DaemonWaitInterrupted, DaemonWaitTimeout, HEADLESS_LOG, START_LOCK, ensureDaemon, takeLockWithin, ownDaemonCommand, type DaemonCommand } from "./cli-daemon.ts";
 import { claimDaemonLock, takeStartLock } from "./start-lock.ts";
 import { readDaemonInfo, writeDaemonInfo } from "./daemon-info.ts";
 import { PROTOCOL_VERSION } from "./protocol.ts";
@@ -404,4 +404,170 @@ describe("the compiled entry (bin.ts)", () => {
     expect(second.exitCode).toBe(0);
     expect((await readDaemonInfo(join(home, "daemon.json")))?.pid).toBe(info!.pid);
   }, 40000);
+});
+
+// REL-241 (finding 5): `--timeout` bounds the wait for the daemon to start (the lock of another launcher and our own
+// start's daemon.json): exit 4, not 5 after the 15 s start timeout.
+describe("--timeout bounds the daemon start wait (REL-241)", () => {
+  /** A start lock a live process (this test) holds: another launcher starting a daemon that never publishes. */
+  const holdLock = () => writeFile(join(home, START_LOCK), String(process.pid));
+
+  test("another launcher's lock: the wait ends at the deadline, not after the start timeout", async () => {
+    await holdLock();
+    const started = Date.now();
+    const err = await ensureDaemon({ env: cliEnv(), command: fake, timeoutMs: 15_000, deadline: Date.now() + 300 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DaemonWaitTimeout);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(await starts()).toHaveLength(0);
+  });
+
+  test("our own slow start: the wait ends at the deadline; the unready daemon is stopped and the lock goes back (codex round 1)", async () => {
+    const env = cliEnv({ FAKE_DELAY: "5000" });
+    const started = Date.now();
+    const err = await ensureDaemon({ env, command: fake, deadline: Date.now() + 300 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DaemonWaitTimeout);
+    expect(Date.now() - started).toBeLessThan(2500);
+    const [s] = await starts();
+    // No daemon that never gets ready keeps the lock with nobody to reap it.
+    expect(() => process.kill(s!.pid, 0)).toThrow();
+    const lock = await takeStartLock(home);
+    expect(lock).not.toBeNull();
+    await lock!.release();
+  });
+
+  test("the lock wait is bounded too: a lock taken at or after the deadline, or after Ctrl+C, goes back (codex round 1)", async () => {
+    // The deadline passes while the lock is taken (whichever comes first, the lock does not stay).
+    expect(await takeLockWithin(home, Date.now(), undefined).catch((e: unknown) => e)).toBeInstanceOf(DaemonWaitTimeout);
+    const ac = new AbortController();
+    const pending = takeLockWithin(home, undefined, ac.signal).catch((e: unknown) => e);
+    ac.abort();
+    expect(await pending).toBeInstanceOf(DaemonWaitInterrupted);
+    await Bun.sleep(50);
+    const lock = await takeStartLock(home);
+    expect(lock).not.toBeNull();
+    await lock!.release();
+    // In time: the lock is the caller's.
+    const mine = await takeLockWithin(home, Date.now() + 5000, new AbortController().signal);
+    expect(mine).not.toBeNull();
+    expect(await takeStartLock(home)).toBeNull();
+    await mine!.release();
+  });
+
+  test("a deadline later than the start timeout changes nothing: daemon_start_timeout as before", async () => {
+    await holdLock();
+    const err = await ensureDaemon({ env: cliEnv(), command: fake, timeoutMs: 200, deadline: Date.now() + 60_000 }).catch((e: unknown) => e);
+    expect((err as DaemonStartError).code).toBe("daemon_start_timeout");
+  });
+
+  test("the CLI: --json --timeout while the daemon start waits is exit 4 with the timeout result; review too", async () => {
+    await holdLock();
+    const ensure = (o: Parameters<typeof ensureDaemon>[0]) => ensureDaemon({ ...o, command: fake });
+    const run = async (argv: string[]) => {
+      let out = "";
+      const started = Date.now();
+      const code = await main(argv, { baseDir: base, env: cliEnv(), out: (s) => void (out += s), err: () => {}, ensure });
+      return { code, out, ms: Date.now() - started };
+    };
+    const create = await run(["--cwd", base, "--json", "--timeout", "0.4", "go"]);
+    expect(create.code).toBe(4);
+    expect(create.ms).toBeLessThan(3000);
+    expect(JSON.parse(create.out.trim())).toMatchObject({ outcome: "timeout", exitCode: 4, errors: [{ code: "timeout" }] });
+    // A repository with a commit to review.
+    const repo = join(base, "repo");
+    await mkdir(repo);
+    const git = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo });
+    git("init", "-q", "-b", "main");
+    await writeFile(join(repo, "a.txt"), "a\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "one");
+    const review = await run(["review", "HEAD", "--cwd", repo, "--timeout", "0.4"]);
+    expect(review.code).toBe(4);
+    expect(review.ms).toBeLessThan(3000);
+    expect(JSON.parse(review.out.trim())).toMatchObject({ outcome: "timeout", exitCode: 4 });
+  });
+});
+
+// REL-241 (finding 6): Ctrl+C while review waits for the daemon to start: the interrupted JSON and 130.
+describe("Ctrl+C while review waits for the daemon (REL-241)", () => {
+  const servers: { stop(force?: boolean): void }[] = [];
+  afterEach(() => {
+    for (const s of servers.splice(0)) s.stop(true);
+  });
+  test("review: SIGINT during the start wait ends at once with the interrupted JSON, exit 130", async () => {
+    await writeFile(join(home, START_LOCK), String(process.pid));
+    const repo = join(base, "repo");
+    await mkdir(repo);
+    const git = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo });
+    git("init", "-q", "-b", "main");
+    await writeFile(join(repo, "a.txt"), "a\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "one");
+    let out = "";
+    let waiting = false;
+    const ensure = (o: Parameters<typeof ensureDaemon>[0]) => {
+      waiting = true;
+      return ensureDaemon({ ...o, command: fake });
+    };
+    const started = Date.now();
+    const pending = main(["review", "HEAD", "--cwd", repo], { baseDir: base, env: cliEnv(), out: (s) => void (out += s), err: () => {}, ensure });
+    for (let i = 0; i < 200 && !waiting; i++) await Bun.sleep(10);
+    await Bun.sleep(100);
+    process.emit("SIGINT");
+    expect(await pending).toBe(130);
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(JSON.parse(out.trim())).toMatchObject({ outcome: "interrupted", exitCode: 130, errors: [{ code: "interrupted" }] });
+    // Nothing of the review listens any more.
+    expect(process.listenerCount("SIGINT")).toBe(0);
+  });
+
+  test("review: SIGINT as the daemon became ready (codex round 2): no turn is sent, the interrupted JSON, exit 130", async () => {
+    const repo = join(base, "repo");
+    await mkdir(repo);
+    const git = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo });
+    git("init", "-q", "-b", "main");
+    await writeFile(join(repo, "a.txt"), "a\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "one");
+    // A daemon that is ready at once; Ctrl+C lands in the moment the CLI gets it.
+    const port = await new Promise<number>((r) => {
+      const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req, srv) => (srv.upgrade(req) ? undefined : new Response("no", { status: 400 })), websocket: { message: () => void (sent = true) } });
+      servers.push(s);
+      r(s.port!);
+    });
+    let sent = false;
+    const ensure = async () => {
+      process.emit("SIGINT");
+      return { info: { port, pid: process.pid, token: "t", startedAt: 1 }, started: false };
+    };
+    let out = "";
+    const code = await main(["review", "HEAD", "--cwd", repo], { baseDir: base, env: cliEnv(), out: (s) => void (out += s), err: () => {}, ensure });
+    expect(code).toBe(130);
+    expect(sent).toBe(false);
+    expect(JSON.parse(out.trim())).toMatchObject({ outcome: "interrupted", exitCode: 130 });
+    expect(process.listenerCount("SIGINT")).toBe(0);
+  });
+
+  test("ensureDaemon: an aborted signal stops the wait; the unready daemon it started is stopped, the lock goes back", async () => {
+    const ac = new AbortController();
+    const env = cliEnv({ FAKE_DELAY: "5000" });
+    const pending = ensureDaemon({ env, command: fake, signal: ac.signal }).catch((e: unknown) => e);
+    for (let i = 0; i < 200 && (await starts()).length === 0; i++) await Bun.sleep(10);
+    const startedAt = Date.now();
+    ac.abort();
+    expect(await pending).toBeInstanceOf(DaemonWaitInterrupted);
+    expect(Date.now() - startedAt).toBeLessThan(2500);
+    const [s] = await starts();
+    expect(() => process.kill(s!.pid, 0)).toThrow();
+    const lock = await takeStartLock(home);
+    expect(lock).not.toBeNull();
+    await lock!.release();
+  });
+
+  test("ensureDaemon: aborted while the lock is taken, nothing starts and the lock goes back", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    expect(await ensureDaemon({ env: cliEnv(), command: fake, signal: ac.signal }).catch((e: unknown) => e)).toBeInstanceOf(DaemonWaitInterrupted);
+    expect(await starts()).toHaveLength(0);
+    expect(await takeStartLock(home).then(async (l) => (await l?.release(), l !== null))).toBe(true);
+  });
 });

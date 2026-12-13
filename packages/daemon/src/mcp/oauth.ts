@@ -698,6 +698,14 @@ export class McpOAuth {
    * longer signs in (its `state` is unknown from now on; a code being exchanged is not stored). Other logins and
    * stored credentials stay. Returns whether a login was found (one that ended already is not).
    */
+  /**
+   * Logins still waiting (REL-241, `drain`): a browser login whose page was not answered yet, one whose code is being
+   * exchanged, and a device flow being polled. A daemon replaced now would drop them.
+   */
+  loginsWaiting(): number {
+    return this.pending.size + this.exchanging.size + this.devices.size;
+  }
+
   cancel(loginId: string): boolean {
     const d = this.devices.get(loginId);
     if (d) {

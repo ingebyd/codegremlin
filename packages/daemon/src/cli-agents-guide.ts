@@ -87,7 +87,7 @@ Review answer (gremlin review: one JSON object on stdout, always)
   2 bad ref (also of --base), folder outside git, nothing to review, history a shallow clone
   lacks, no merge base, --base with a commit or range, bad arguments, cloud_needs_connection (the
   default connection is a cloud one); 3, 4, 5, 130 as above. --timeout: one deadline, git too.
-  The reviewer runs commands and edits nothing (denied); the CLI hands it the diff.
+  The reviewer only reads: no commands, edits, memory writes, MCP or web; the CLI gives the diff.
 
 Examples
   gremlin --cwd . --json --timeout 600 "Explain what src/server.ts does, briefly"
