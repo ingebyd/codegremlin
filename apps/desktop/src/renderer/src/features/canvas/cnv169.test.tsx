@@ -3,7 +3,7 @@
 // frame with a double click and leaving it with Esc or the page's Esc, editing labels, deleting, adding a block, each
 // edit sent as the daemon's operations) and the tab connected to the daemon (the picker, the empty state, saving,
 // taking the agent's changes); ru and en. Dragging and resizing need a real layout: the live run covers them.
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
 import { DaemonProvider } from "@code-gremlin/client/react";
@@ -18,11 +18,22 @@ import { PREVIEW_SANDBOX } from "@/features/html-preview/HtmlPreviewTab";
 import { CanvasView } from "./CanvasView";
 import { readLive, resetLiveReads } from "@/features/html-preview/liveReads";
 import { CanvasTab, canvasErrorText, newCanvasName } from "./CanvasTab";
+import { CanvasHeaderSlot, useCanvasHeader } from "./headerToolbar";
 import { MAX_LIVE_FRAMES, applyLocal, liveFrames, moveOps, newId, toFlowEdges, toFlowNodes } from "./model";
 
 const ru = createI18n("ru");
 const en = createI18n("en");
 const wrap = (node: ReactNode, lng = ru) => <I18nextProvider i18n={lng}>{node}</I18nextProvider>;
+/** The right panel's header slot (POLISH-231) above the tab, as connected.tsx puts them: the toolbar goes in the slot. */
+const withHeader = (node: ReactNode, sessionId = "s1") => (
+  <>
+    <div data-test-header="">
+      <CanvasHeaderSlot sessionId={sessionId} />
+    </div>
+    {node}
+  </>
+);
+const header = () => document.querySelector<HTMLElement>("[data-test-header] [data-canvas-toolbar]")!;
 
 const frame = (id: string, file: string, x = 0, y = 0, label?: string) => ({ id, kind: "frame" as const, file, x, y, w: 390, h: 844, ...(label ? { label } : {}) });
 const box = (id: string, x = 0, y = 0, label?: string) => ({ id, kind: "block" as const, shape: "box" as const, x, y, w: 200, h: 80, ...(label ? { label } : {}) });
@@ -74,6 +85,7 @@ beforeEach(() => {
   resetLiveReads();
   window.agent = { htmlPreview: api, prefs: { load: async () => ({}), save: () => {} } } as unknown as AgentApi;
   usePanelStore.setState({ open: true, tab: "canvas", width: undefined, collapsed: [], preview: null, canvas: null });
+  useCanvasHeader.setState({ slot: null });
 });
 afterEach(() => {
   cleanup();
@@ -146,9 +158,9 @@ describe("model", () => {
 
 async function view(doc: CanvasDoc = DOC, lng = ru) {
   const onOps = vi.fn<(ops: CanvasOp[]) => void>();
-  const r = render(wrap(<CanvasView sessionId="s1" path="flow.canvas.json" doc={doc} versions={{}} onOps={onOps} />, lng));
+  const r = render(wrap(withHeader(<CanvasView sessionId="s1" path="flow.canvas.json" doc={doc} versions={{}} onOps={onOps} />), lng));
   await settle();
-  return { onOps, rerender: (d: CanvasDoc) => r.rerender(wrap(<CanvasView sessionId="s1" path="flow.canvas.json" doc={d} versions={{}} onOps={onOps} />, lng)) };
+  return { onOps, rerender: (d: CanvasDoc) => r.rerender(wrap(withHeader(<CanvasView sessionId="s1" path="flow.canvas.json" doc={d} versions={{}} onOps={onOps} />), lng)) };
 }
 
 const frameEl = (id: string) => document.querySelector<HTMLElement>(`[data-canvas-frame="${id}"]`)!;
@@ -323,6 +335,54 @@ describe("canvas", () => {
     expect(document.querySelector('[data-canvas-block="new"]')!.textContent).toBe("Новый");
   });
 
+  test("the toolbar is in the panel's header, none above the canvas; every tool works from there (POLISH-231)", async () => {
+    const { onOps } = await view();
+    const bar = header();
+    for (const name of ["Отдалить", "Приблизить", "Вписать всё", "Добавить блок: Блок", "Добавить блок: Условие", "Добавить блок: Группа", "Добавить блок: Заметка"])
+      expect(within(bar).getByRole("button", { name })).toBeTruthy();
+    // Only the slot's toolbar: the canvas's pane is the view's only child (it takes the tab's whole height).
+    expect(document.querySelectorAll("[data-canvas-toolbar]")).toHaveLength(1);
+    const shapes = { "Блок": "box", "Условие": "decision", "Группа": "group", "Заметка": "note" } as const;
+    for (const [name, shape] of Object.entries(shapes)) {
+      await act(async () => fireEvent.click(within(bar).getByRole("button", { name: `Добавить блок: ${name}` })));
+      expect((onOps.mock.calls.at(-1)![0][0] as Extract<CanvasOp, { op: "add" }>).node).toMatchObject({ kind: "block", shape });
+    }
+    const zoom = () => Number(document.querySelector<HTMLElement>(".react-flow__viewport")!.style.transform.match(/scale\(([\d.]+)\)/)![1]);
+    // Each zoom button moves the canvas's zoom its way; «Вписать всё» takes a zoomed-in canvas back out (jsdom's
+    // layout gives no exact fitted zoom to compare with).
+    const start = zoom();
+    await act(async () => fireEvent.click(within(bar).getByRole("button", { name: "Приблизить" })));
+    await settle();
+    const zoomed = zoom();
+    expect(zoomed).toBeGreaterThan(start);
+    await act(async () => fireEvent.click(within(bar).getByRole("button", { name: "Вписать всё" })));
+    // React Flow fits on the next animation frame.
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    const fitted = zoom();
+    expect(fitted).toBeLessThan(zoomed);
+    await act(async () => fireEvent.click(within(bar).getByRole("button", { name: "Отдалить" })));
+    await settle();
+    expect(zoom()).toBeLessThan(fitted);
+  });
+
+  test("the wheel over a tool scrolls a toolbar that does not fit sideways (codex round 1)", async () => {
+    await view();
+    const bar = header();
+    Object.defineProperties(bar, { scrollWidth: { configurable: true, value: 600 }, clientWidth: { configurable: true, value: 200 } });
+    fireEvent.wheel(within(bar).getByRole("button", { name: "Вписать всё" }), { deltaY: 40 });
+    expect(bar.scrollLeft).toBe(40);
+    // A horizontal swipe is the browser's own.
+    fireEvent.wheel(within(bar).getByRole("button", { name: "Отдалить" }), { deltaX: 30, deltaY: 5 });
+    expect(bar.scrollLeft).toBe(40);
+  });
+
+  test("another session's slot never gets this canvas's tools (POLISH-231)", async () => {
+    render(wrap(withHeader(<CanvasView sessionId="s1" path="flow.canvas.json" doc={DOC} versions={{}} onOps={() => {}} />, "s2")));
+    await settle();
+    expect(header().childElementCount).toBe(0);
+    expect(screen.queryByRole("button", { name: "Вписать всё" })).toBeNull();
+  });
+
   test("English", async () => {
     await view(DOC, en);
     for (const name of ["Zoom in", "Zoom out", "Fit all", "Add a block: Note"]) expect(screen.getByRole("button", { name })).toBeTruthy();
@@ -334,7 +394,7 @@ describe("tab", () => {
     render(
       wrap(
         <DaemonProvider client={d.client}>
-          <CanvasTab sessionId="s1" />
+          {withHeader(<CanvasTab sessionId="s1" />)}
         </DaemonProvider>,
       ),
     );
@@ -353,14 +413,20 @@ describe("tab", () => {
     expect(screen.getByText("Загрузка…")).toBeTruthy();
     await answer(d, { t: "canvasList", reqId: last(d, "canvas.list").reqId, id: "s1", canvases: [{ path: "a.canvas.json", mtimeMs: 1 }, { path: "site/flow.canvas.json", mtimeMs: 2 }] });
     expect(last(d, "canvas.read")).toMatchObject({ id: "s1", path: "a.canvas.json" });
-    const picker = screen.getByRole("combobox", { name: "Файл холста" }) as HTMLSelectElement;
+    // Loading the canvas: the picker and «Обновить» already, in the header (POLISH-231), none in the tab.
+    const picker = within(header()).getByRole("combobox", { name: "Файл холста" }) as HTMLSelectElement;
+    expect(within(header()).getByRole("button", { name: "Обновить" })).toBeTruthy();
+    expect(document.querySelector("[data-canvas-tab] [data-canvas-toolbar]")).toBeNull();
     expect([...picker.options].map((o) => o.value)).toEqual(["a.canvas.json", "site/flow.canvas.json"]);
     await act(async () => fireEvent.change(picker, { target: { value: "site/flow.canvas.json" } }));
     await settle();
     expect(last(d, "canvas.read").path).toBe("site/flow.canvas.json");
     await answer(d, { t: "canvas", reqId: last(d, "canvas.read").reqId, id: "s1", path: "site/flow.canvas.json", rev: "r1", doc: DOC });
     expect(document.querySelector('[data-canvas-block="start"]')!.textContent).toBe("Старт");
-    // An edit: on screen at once, sent as operations.
+    // The canvas open: its whole toolbar in the header, none in the tab (POLISH-231).
+    expect(within(header()).getByRole("combobox", { name: "Файл холста" })).toBeTruthy();
+    expect(within(header()).getByRole("button", { name: "Вписать всё" })).toBeTruthy();
+    expect(document.querySelector("[data-canvas-tab] [data-canvas-toolbar]")).toBeNull();
     await act(async () => fireEvent.doubleClick(nodeEl("start")));
     const input = screen.getByRole("textbox", { name: "Подпись" });
     fireEvent.change(input, { target: { value: "Начало" } });
@@ -422,7 +488,11 @@ describe("tab", () => {
     await answer(d, { t: "error", reqId: last(d, "canvas.read").reqId, code: "canvas_invalid", params: { reason: "json" } });
     expect(document.querySelector("[data-canvas-block]")).toBeNull();
     expect(screen.getAllByRole("alert").map((a) => a.textContent)).toContain("Файл холста повреждён или правка неверна (json)");
-    expect(screen.getByText("a.canvas.json")).toBeTruthy();
+    // The error: the file name and «Обновить» in the header (POLISH-231), not the canvas's tools.
+    expect(within(header()).getByText("a.canvas.json")).toBeTruthy();
+    expect(within(header()).getByRole("button", { name: "Обновить" })).toBeTruthy();
+    expect(within(header()).queryByRole("button", { name: "Вписать всё" })).toBeNull();
+    expect(document.querySelector("[data-canvas-tab] [data-canvas-toolbar]")).toBeNull();
     // The list's answer (the file is there) does not make the broken canvas readable (codex round 2).
     await answer(d, { t: "canvasList", reqId: last(d, "canvas.list").reqId, id: "s1", canvases: [{ path: "a.canvas.json", mtimeMs: 2 }] });
     expect(screen.getAllByRole("alert").map((a) => a.textContent)).toContain("Файл холста повреждён или правка неверна (json)");

@@ -1,7 +1,8 @@
 // CNV-171: the agent's canvas tools in the window. `canvas_show` of the open session opens «Холст» on that canvas (again
 // after the user closed the panel; another session's ask leaves the panel alone), the short lines of the `canvas_*`
-// rows in the transcript, and the `canvas` tool group's name in ru and en.
-import { act, cleanup, render } from "@testing-library/react";
+// rows in the transcript, and the `canvas` tool group's name in ru and en. POLISH-231: the canvas's toolbar in the
+// panel's header, of that session alone, gone with the tab, in a chip's panel too.
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
 import { DaemonProvider } from "@code-gremlin/client/react";
@@ -77,6 +78,73 @@ describe("canvas_show", () => {
     await d.push({ t: "canvasShow", id: "s2", path: "other.canvas.json" } as ServerMessage);
     await settle();
     expect(usePanelStore.getState()).toMatchObject({ open: false, tab: "env", canvas: null });
+  });
+});
+
+describe("the toolbar in the panel's header (POLISH-231)", () => {
+  /** The panel's header (the card's header row) holds the canvas slot; the tab holds none. */
+  const slot = () => document.querySelector<HTMLElement>("[data-canvas-session]");
+  const tabToolbar = () => document.querySelector("[data-canvas-tab] [data-canvas-toolbar]");
+  const list = async (d: FakeDaemon, id: string, paths: string[]) => {
+    await d.push({ t: "canvasList", reqId: d.of("canvas.list").at(-1)!.reqId, id, canvases: paths.map((path, i) => ({ path, mtimeMs: i })) } as ServerMessage);
+    await settle();
+  };
+
+  test("the open session's canvas puts its toolbar there; switching tab or session clears it; a chip's too", async () => {
+    window.agent = {
+      daemon: async () => ({ state: "ready", connection: { url: "ws://x", port: 1, token: "t", owned: true, pid: 1 } }),
+      homeDir: "/Users/me",
+      reveal: () => {},
+      prefs: { load: async () => ({}), save: () => {} },
+      pickFolder: async () => null,
+    } as unknown as AgentApi;
+    const d = new FakeDaemon({ sessions: [session({ id: "s1" }), session({ id: "s2" }), session({ id: "c1", parentId: "s1" })], messages: { s1: [], s2: [], c1: [] } });
+    useDaemonStatusStore.setState({ status: { state: "ready", connection: { url: "ws://x", port: 1, token: "t", owned: true, pid: 1 } }, busy: false, restartFailure: null });
+    render(wrap(<DaemonProvider client={d.client}><ConnectedMainWindow /></DaemonProvider>));
+    await settle();
+    await act(async () => openSession("s1"));
+    await settle();
+    act(() => usePanelStore.setState({ open: true, tab: "canvas" }));
+    await settle();
+    // Loading: an empty slot of s1 in the header, nothing in the tab.
+    expect(slot()!.dataset.canvasSession).toBe("s1");
+    expect(slot()!.closest("[data-canvas-tab]")).toBeNull();
+    expect(slot()!.closest('[data-edge="bottom"]')).not.toBeNull();
+    await list(d, "s1", ["a.canvas.json", "b.canvas.json"]);
+    // Its canvas loading: the picker and «Обновить» there, none in the tab.
+    expect(within(slot()!).getByRole("combobox", { name: "Файл холста" })).toBeTruthy();
+    expect(within(slot()!).getByRole("button", { name: "Обновить" })).toBeTruthy();
+    expect(tabToolbar()).toBeNull();
+    // Another tab: no canvas toolbar in the header.
+    act(() => usePanelStore.setState({ tab: "env" }));
+    await settle();
+    expect(slot()).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Файл холста" })).toBeNull();
+    act(() => usePanelStore.setState({ tab: "canvas" }));
+    await settle();
+    expect(slot()!.dataset.canvasSession).toBe("s1");
+    // Another session: its own slot, empty until its canvases come; never s1's picker.
+    await act(async () => openSession("s2"));
+    await settle();
+    expect(slot()!.dataset.canvasSession).toBe("s2");
+    expect(document.querySelectorAll("[data-canvas-session]")).toHaveLength(1);
+    expect(screen.queryByRole("combobox", { name: "Файл холста" })).toBeNull();
+    expect(d.of("canvas.list").at(-1)).toMatchObject({ id: "s2" });
+    await list(d, "s2", ["only.canvas.json"]);
+    expect(within(slot()!).getByText("only.canvas.json")).toBeTruthy();
+    expect(within(slot()!).queryByText("a.canvas.json")).toBeNull();
+    // A chip's panel (the `parentId` branch): the same.
+    await act(async () => openSession("c1"));
+    await settle();
+    expect(slot()!.dataset.canvasSession).toBe("c1");
+    expect(within(slot()!).queryByText("only.canvas.json")).toBeNull();
+    await list(d, "c1", ["chip.canvas.json"]);
+    expect(within(slot()!).getByText("chip.canvas.json")).toBeTruthy();
+    expect(within(slot()!).getByRole("button", { name: "Обновить" })).toBeTruthy();
+    expect(tabToolbar()).toBeNull();
+    act(() => usePanelStore.setState({ tab: "chip" }));
+    await settle();
+    expect(slot()).toBeNull();
   });
 });
 

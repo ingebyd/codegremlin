@@ -4,6 +4,7 @@
 // `aria-label` (POLISH-165: no heading over any tab's content). BRW-162: the browser's tabs go in the header, left of
 // the icons (`lead`); POLISH-165: the terminal's shells too; POLISH-167: the summary of «Изменения». POLISH-168 moves
 // the row of icons into the chat header (`PanelTabRow`): the panel's header holds only `lead`, across its width.
+// POLISH-231: the canvas's toolbar there too.
 // Presentational: connected.tsx feeds it from the client and remembers its state.
 import { createContext, useContext, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, type LucideIcon } from "lucide-react";

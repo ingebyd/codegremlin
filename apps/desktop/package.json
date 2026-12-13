@@ -1,7 +1,7 @@
 {
   "name": "@code-gremlin/desktop",
   "productName": "Code Gremlin",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "description": "Code Gremlin: a desktop coding agent for local LLMs.",
   "private": true,
   "type": "module",
@@ -13,6 +13,7 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
+    "icon": "sh scripts/make-icon.sh",
     "visual": "electron-vite build && node scripts/visual/run.mjs",
     "check:row-hover": "electron-vite build && electron scripts/visual/row-hover.mjs -- out/renderer/index.html",
     "package": "pnpm --filter @code-gremlin/daemon compile && electron-vite build && bun ../../scripts/third-party-notices.ts --check && electron-builder --mac"

@@ -13,6 +13,7 @@ import { useConnection, useDaemonClient, useDaemonState } from "@code-gremlin/cl
 import { IconButton } from "@/ui";
 import { panelActions, usePanelStore } from "@/features/right-panel/panelStore";
 import { CanvasView } from "./CanvasView";
+import { CanvasHeaderToolbar } from "./headerToolbar";
 import { CANVAS_POLL_MS, FRAME_POLL_MS, applyLocal } from "./model";
 import s from "./Canvas.module.css";
 
@@ -258,9 +259,7 @@ export function CanvasTab({ sessionId }: { sessionId: string }) {
         </div>
       ) : error && path ? (
         <>
-          <div className={s.toolbar} data-canvas-toolbar="">
-            {lead}
-          </div>
+          <CanvasHeaderToolbar sessionId={sessionId}>{lead}</CanvasHeaderToolbar>
           <div className={s.center} role="alert">
             {error}
           </div>
@@ -269,10 +268,8 @@ export function CanvasTab({ sessionId }: { sessionId: string }) {
         <div className={s.center}>{t("canvas.loading")}</div>
       ) : path && !loaded ? (
         <>
-          {/* The picker already: a canvas that does not open can be left for another. */}
-          <div className={s.toolbar} data-canvas-toolbar="">
-            {lead}
-          </div>
+          {/* The picker already (in the panel's header, POLISH-231): a canvas that does not open can be left for another. */}
+          <CanvasHeaderToolbar sessionId={sessionId}>{lead}</CanvasHeaderToolbar>
           <div className={s.center}>{t("canvas.loading")}</div>
         </>
       ) : !path ? (

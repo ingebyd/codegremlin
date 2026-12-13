@@ -26,14 +26,24 @@
   --xy-attribution-background-color: transparent;
 }
 
-.toolbar {
+/* The toolbar in the right panel's header (POLISH-231, RightPanel's `lead`): as wide as its tools, at most the
+   header's width, then it scrolls sideways with its bar hidden, like the header's tab strips. */
+.headerToolbar {
   display: flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: 4px;
-  min-height: 36px;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--line);
+  min-width: 0;
+  height: 100%;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.headerToolbar::-webkit-scrollbar {
+  display: none;
+}
+.headerToolbar > * {
+  flex: none;
 }
 .group {
   display: flex;

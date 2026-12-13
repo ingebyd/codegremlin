@@ -7,7 +7,8 @@ appId: dev.codegremlin.app
 productName: Code Gremlin
 directories:
   output: dist
-  # build/icon.icns: the app icon, a copy of the design source kept inside the app's folder.
+  # build/icon.icns: the app icon, made from src/main/assets/code-gremlin-icon.png by
+  # scripts/make-icon.sh (POLISH-230); checks/app-icon.test.ts fails when the two drift apart.
   buildResources: build
 files:
   - out/**/*

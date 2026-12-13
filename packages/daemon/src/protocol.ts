@@ -1112,7 +1112,7 @@ export type SubagentStatus = "queued" | "running" | "done" | "error" | "interrup
  */
 export interface SubagentInfo {
   id: string;
-  /** Short name, unique in the session (for example «Пыхтелка»). */
+  /** Short name, unique in the session (for example «Puffer»). */
   name: string;
   status: SubagentStatus;
   /** When it was started (ms since epoch). */

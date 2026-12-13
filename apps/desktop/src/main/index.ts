@@ -380,8 +380,10 @@ app.on("window-all-closed", () => {
 });
 
 void app.whenReady().then(() => {
-  // The built app takes its icon from the bundle; in dev Electron's own icon is replaced here.
-  app.dock?.setIcon(dockIcon);
+  // One icon (POLISH-230): the built app's Dock shows the bundle icon build/icon.icns, made from this
+  // same PNG by scripts/make-icon.sh (checks/app-icon.test.ts keeps them equal). In dev the bundle is
+  // Electron's own, so its icon is replaced here.
+  if (!app.isPackaged) app.dock?.setIcon(dockIcon);
   app.setAboutPanelOptions({ applicationName: app.name });
   setAppMenu();
   protocol.handle(PREVIEW_SCHEME, (request) => previewSnapshots.respond(request.url));

@@ -36,6 +36,7 @@ import { changesActions, useChangesEntry } from "@/features/changes/store";
 import { TerminalTab, TerminalTabStrip } from "@/features/terminal/TerminalTab";
 import { HtmlPreviewTab } from "@/features/html-preview/HtmlPreviewTab";
 import { CanvasTab } from "@/features/canvas/CanvasTab";
+import { CanvasHeaderSlot } from "@/features/canvas/headerToolbar";
 import { BrowserTab, BrowserTabStrip } from "@/features/browser/BrowserTab";
 import { browserAvailable } from "@/features/browser/store";
 import { PANEL_WIDTH, panelActions, panelMaxWidth, panelWidth, usePanelStore, type PanelTabId } from "./panelStore";
@@ -223,13 +224,16 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
   const subagents = useMemo(() => runningSubagents(session?.subagents), [session?.subagents]);
   const toolGroups = useMemo(() => sessionToolGroups(session?.toolGroups, session?.context), [session?.toolGroups, session?.context]);
   const resize = { width, min: PANEL_WIDTH.min, max, onResize: (w: number, done: boolean) => panelActions.setWidth(w, done) };
-  // The browser's tabs (BRW-162), the shells (POLISH-165) or the changes' summary (POLISH-167) in the header (alone
-  // there since POLISH-168), while their tab is open. The summary keyed by session: a confirmation open for one never lands on another.
+  // The browser's tabs (BRW-162), the shells (POLISH-165), the changes' summary (POLISH-167) or the canvas's toolbar
+  // (POLISH-231, of a chip too) in the header (alone there since POLISH-168), while their tab is open. The summary keyed
+  // by session: a confirmation open for one never lands on another; the canvas's slot too: only that session's canvas
+  // draws its toolbar there.
   const changesLead = tab === "changes" && !!session && !session.parentId;
   const lead =
     tab === "browser" && browserAvailable() ? <BrowserTabStrip />
     : tab === "terminal" && session && !session.parentId ? <TerminalTabStrip session={session} />
     : tab === "changes" && session && !session.parentId ? <ChangesSummary key={session.id} session={session} />
+    : tab === "canvas" && session ? <CanvasHeaderSlot key={session.id} sessionId={session.id} />
     : undefined;
   if (session?.parentId) {
     return (

@@ -32,6 +32,7 @@ import type { CanvasDoc, CanvasOp } from "@code-gremlin/client";
 import { IconButton } from "@/ui";
 import { BLOCK_SHAPES, BLOCK_SIZES, liveFrames, moveOps, newId, toFlowEdges, toFlowNodes, type BlockShape, type Viewport } from "./model";
 import { BlockNode, FrameNode, LabeledEdge, NodeContext, type CanvasNodeContext } from "./nodes";
+import { CanvasHeaderToolbar } from "./headerToolbar";
 import s from "./Canvas.module.css";
 
 const NODE_TYPES = { frame: FrameNode, block: BlockNode } as const;
@@ -54,7 +55,7 @@ export interface CanvasViewProps {
   /** The frames' files' versions (see `CanvasNodeContext.versions`). */
   versions: Readonly<Record<string, string>>;
   onOps(ops: CanvasOp[]): void;
-  /** Left of the canvas's own tools in its toolbar (the canvas picker). */
+  /** Left of the canvas's own tools in its toolbar (the canvas picker), in the panel's header (POLISH-231). */
   toolbarLead?: ReactNode;
 }
 
@@ -181,7 +182,8 @@ function CanvasFlow({ sessionId, path, doc, versions, onOps, toolbarLead }: Canv
 
   return (
     <NodeContext.Provider value={context}>
-      <div className={s.toolbar} data-canvas-toolbar="">
+      {/* In the right panel's header (POLISH-231): the canvas below takes the tab's whole height. */}
+      <CanvasHeaderToolbar sessionId={sessionId}>
         {toolbarLead}
         <div className={s.group} role="group" aria-label={t("canvas.addBlock")}>
           {BLOCK_SHAPES.map((shape) => (
@@ -194,7 +196,7 @@ function CanvasFlow({ sessionId, path, doc, versions, onOps, toolbarLead }: Canv
           <IconButton icon={ZoomIn} size={22} label={t("canvas.zoomIn")} title={t("canvas.zoomIn")} onClick={() => void flow.zoomIn()} />
           <IconButton icon={Scan} size={22} label={t("canvas.fit")} title={t("canvas.fit")} onClick={() => void flow.fitView(FIT)} data-canvas-fit="" />
         </div>
-      </div>
+      </CanvasHeaderToolbar>
       <div ref={paneRef} className={s.pane} data-canvas-pane={path} aria-label={t("canvas.area", { name: path })} role="application">
         <ReactFlow
           nodes={nodes}

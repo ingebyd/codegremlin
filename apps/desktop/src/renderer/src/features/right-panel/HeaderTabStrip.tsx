@@ -1,7 +1,7 @@
 // A tab strip for the right panel's header, left of its icons (RightPanel's `lead`): the browser's tabs (BRW-162) and
 // the terminal's shells (POLISH-165). The tabs shrink to their least width, then the strip scrolls sideways (the wheel
 // too); the open tab is kept in view.
-import { useEffect, useRef, type ReactNode, type WheelEvent } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Plus, X } from "lucide-react";
 import { Icon } from "@/ui";
 import s from "./HeaderTabStrip.module.css";
@@ -33,6 +33,14 @@ export interface HeaderTabStripProps {
   data?: Record<`data-${string}`, string>;
 }
 
+/** The wheel scrolls a strip that does not fit sideways (also the canvas toolbar, POLISH-231). */
+export function scrollSideways(e: { currentTarget: EventTarget | null; deltaX: number; deltaY: number }) {
+  const el = e.currentTarget;
+  if (!(el instanceof HTMLElement)) return;
+  if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || el.scrollWidth <= el.clientWidth) return;
+  el.scrollLeft += e.deltaY;
+}
+
 export function HeaderTabStrip({ label, tabs, activeId, onSelect, onClose, addLabel, onAdd, addDisabled, data }: HeaderTabStripProps) {
   const strip = useRef<HTMLDivElement>(null);
   // The open tab in view: when it changes, a tab comes or goes, or the strip narrows (the panel's edge). Only the
@@ -52,13 +60,8 @@ export function HeaderTabStrip({ label, tabs, activeId, onSelect, onClose, addLa
     ro?.observe(box);
     return () => ro?.disconnect();
   }, [activeId, tabs.length]);
-  const onWheel = (e: WheelEvent<HTMLDivElement>) => {
-    const el = e.currentTarget;
-    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || el.scrollWidth <= el.clientWidth) return;
-    el.scrollLeft += e.deltaY;
-  };
   return (
-    <div ref={strip} className={s.tabs} role="tablist" aria-label={label} onWheel={onWheel} {...data}>
+    <div ref={strip} className={s.tabs} role="tablist" aria-label={label} onWheel={scrollSideways} {...data}>
       {tabs.map((tab) => (
         <div key={tab.id} className={tab.id === activeId ? `${s.tab} ${s.tabActive}` : s.tab} title={tab.title}>
           <button type="button" role="tab" aria-selected={tab.id === activeId} className={s.tabButton} onClick={() => onSelect(tab.id)}>

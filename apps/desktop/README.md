@@ -287,9 +287,12 @@ is the Origin a file page sends); main waits for daemon.json with its pid and st
 The app is called Code Gremlin (`productName`, `appId` `dev.codegremlin.app`); its userData is
 `~/Library/Application Support/Code Gremlin`. On start main moves `ui-state.json` there from the
 userData of the app before the rename (`~/Library/Application Support/desktop`) when the new folder has
-none. The bundle icon is `build/icon.icns` (`electron-builder.yml`); in dev main sets the Dock icon
-from `src/main/assets/code-gremlin-icon.png`, and the menu bar still says Electron (it comes from
-Electron's own bundle).
+none. The app has one icon, the gremlin with a laptop: `src/main/assets/code-gremlin-icon.png` (1024 px) is
+the source. `pnpm icon` (`scripts/make-icon.sh`) makes the bundle icon `build/icon.icns`
+(`electron-builder.yml`) from it with `sips` and `iconutil` and refreshes the copies in `design/assets/`;
+`checks/app-icon.test.ts` fails when they differ. In dev main sets the Dock icon from the PNG, and the
+menu bar still says Electron (it comes from Electron's own bundle). macOS caches icons: after the icon
+changes an installed copy may show the old one until the cache is refreshed (`killall Dock Finder`).
 
 ## Packaging
 

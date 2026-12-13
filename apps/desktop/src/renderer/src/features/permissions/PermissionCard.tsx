@@ -171,7 +171,7 @@ function DangerCard({ request, onReply, busy }: PermissionCardProps) {
   );
 }
 
-/** Whose call a subagent's card is (REL-220): «Субагент «Шмыг»». */
+/** Whose call a subagent's card is (REL-220): «Субагент «Scamp»». */
 function SubagentName({ name }: { name: string }) {
   const { t } = useTranslation();
   return (
