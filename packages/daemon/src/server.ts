@@ -30,7 +30,7 @@ import { OAUTH_CALLBACK_PATH } from "./mcp/oauth.ts";
 import { sessionFolder } from "./mcp/tools.ts";
 import { McpRegistry } from "./mcp/registry.ts";
 import { Connectors, type ConnectorSpec } from "./mcp/connectors.ts";
-import { DRAIN_LEASE_MS, PROTOCOL_VERSION, type ClientMessage, type ConnectionInput, type McpServerInput, type MemoryFileState, type ModelInfo, type ModelProfile, type ModelProfileDefaults, type ModelProfileInput, type ServerMessage } from "./protocol.ts";
+import { DRAIN_LEASE_MS, PROTOCOL_VERSION, type ClientMessage, type ConnectionInput, type McpServerInput, type MemoryFileState, type ModelInfo, type ModelProfile, type ModelProfileDefaults, type ModelProfileInput, type PromptImage, type ServerMessage } from "./protocol.ts";
 import type { SessionManager } from "./sessions.ts";
 import { workUnderWay } from "./idle-exit.ts";
 
@@ -1022,6 +1022,30 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         const r = requireReqId(msg.reqId);
         const image = manager.readImage(msg.id, msg.name);
         send(ws, { t: "image", reqId: r, id: msg.id, ...image });
+        return;
+      }
+      // A waiting message taken back (POLISH-244), answered by reqId.
+      case "waiting.remove": {
+        const r = requireReqId(msg.reqId);
+        const { id, waitingId } = msg;
+        if (typeof id !== "string" || typeof waitingId !== "string") throw new DaemonError("invalid_message");
+        // At the start of a task of its own, not in this socket's chain of microtasks: pi moves a message from its
+        // queue to the transcript with only microtasks in between, so it is either still queued or already taken.
+        const removed = await new Promise<{ text: string; images: PromptImage[]; saved: Promise<boolean> }>((resolve, reject) =>
+          setImmediate(() => {
+            try {
+              resolve(manager.removeWaiting(id, waitingId));
+            } catch (err) {
+              reject(err);
+            }
+          }),
+        );
+        // Answered once the save is done (codex round 1), outside the socket's queue: a stop sent next does not wait
+        // for the disk (codex round 2).
+        detach(ws, r, async () => {
+          const saved = await removed.saved;
+          send(ws, { t: "waitingRemoved", reqId: r, id, waitingId, text: removed.text, ...(removed.images.length > 0 ? { images: removed.images } : {}), ...(saved ? {} : { saveFailed: true as const }) });
+        });
         return;
       }
       case "abort":

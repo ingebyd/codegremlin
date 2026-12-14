@@ -204,6 +204,12 @@ export interface SessionImage {
   data: string;
 }
 
+/** A waiting message taken back (POLISH-244, `removeWaiting`): its text and its pictures with their data, for the input. */
+export interface RemovedWaiting {
+  text: string;
+  images: SessionImage[];
+}
+
 /**
  * Error codes the client produces itself, next to the daemon's `ErrorCode`.
  * Like daemon codes, the UI turns them into text (SPEC 8.1).
@@ -601,6 +607,7 @@ export type CommandName =
   | "memory.reindex"
   | "memory.file"
   | "image.read"
+  | "waiting.remove"
   | "web.settings"
   | "toolGroups.settings"
   | "imageGen.settings"

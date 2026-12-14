@@ -444,3 +444,14 @@ export function supportsReviewTools(protocol: ProtocolState | null): boolean {
 export function supportsResumeAck(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= REVIEW_TOOLS_PROTOCOL;
 }
+
+/** First protocol that takes back a waiting message (`waiting.remove`, `ChatMessage.waitingId`, POLISH-244). */
+export const WAITING_REMOVE_PROTOCOL = 59;
+
+/**
+ * Whether a daemon of this protocol version takes back a waiting message (POLISH-244). An older one sends no
+ * `waitingId` and answers `waiting.remove` with `unknown_message_type`.
+ */
+export function supportsWaitingRemove(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= WAITING_REMOVE_PROTOCOL;
+}

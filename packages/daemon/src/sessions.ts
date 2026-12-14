@@ -4,7 +4,6 @@ import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
-  Agent,
   type AgentEvent,
   type AgentMessage,
   type AgentTool,
@@ -56,6 +55,7 @@ import {
 import { DEFAULT_THRESHOLD } from "./compaction/settings.ts";
 import { connectionLimit, connectionName, urlOf, type ConnectionConfig } from "./connections.ts";
 import { DaemonError, encodeUserError, isOwnError, llmError, toUserError } from "./errors.ts";
+import { QueuedAgent } from "./queued-agent.ts";
 import {
   addWorktree,
   branchExists,
@@ -631,7 +631,7 @@ type Listener = (msg: ServerMessage) => void;
 
 interface LiveSession {
   meta: SessionMeta;
-  agent: Agent;
+  agent: QueuedAgent;
   /**
    * Set on a background subagent (CHIP-217): a hidden session of its parent. It is not listed, sends no events, is
    * never saved; its permission cards show in the parent (`subagentAsks`), its edits make the parent's branch, and
@@ -698,8 +698,11 @@ interface LiveSession {
    * them into the transcript.
    */
   inAgentQueue: AgentMessage[];
-  /** The waiting messages the clients were last told of (POLISH-121, `waitingOf`), to send a change only. */
-  waitingShown: AgentMessage[];
+  /**
+   * The waiting messages the clients were last told of (POLISH-121, `waitingOf`), each with whether the user could
+   * take it back then (POLISH-244, `removableWaiting`), to send a change only.
+   */
+  waitingShown: { message: AgentMessage; removable: boolean }[];
   /** Messages of `inAgentQueue` given as steering: the agent reads them before the follow-ups (POLISH-121, codex round 1). */
   steered: Set<AgentMessage>;
   /**
@@ -1044,6 +1047,8 @@ const RESUME_TEXT = "Continue the task from where you stopped.";
 
 export class SessionManager implements SubagentHost, TaskHost, QuestionHost, RoleSwitchHost, ParentQuestionHost, ParentNoteHost, ChapterHost, PlanHost, ChipProposalHost, WebToolsHost, DesignShowHost, BrowserToolsHost, ImageGenHost {
   private readonly sessions = new Map<string, LiveSession>();
+  /** The `waitingId` of each waiting message the clients were told of (POLISH-244): kept while the message lives. */
+  private readonly waitingIds = new WeakMap<AgentMessage, string>();
   /** Ids of background subagents (CHIP-217), kept after they end: nothing about them reaches the clients. */
   private readonly hidden = new Set<string>();
   /** Chip proposals being started (`<session id>:<proposal id>`, CHAT-099): a second reply meanwhile is refused. */
@@ -1323,20 +1328,80 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     const url = s.agent.state.model.baseUrl;
     const out = messages.flatMap((m) => {
       const c = toChatMessage(m, url);
-      return c?.role === "user" ? [c] : [];
+      if (c?.role !== "user") return [];
+      // The handle of a message the user may take back (POLISH-244).
+      return [this.removableWaiting(s, m) ? { ...c, waitingId: this.waitingIdOf(m) } : c];
     });
     // Their pictures (POLISH-176) within the snapshot's budget, as one frame sends them all.
     return cap ? capSnapshotImages(out) : out;
   }
 
-  /** Tells the clients when the waiting messages of `s` changed (POLISH-121). */
+  /**
+   * Whether the user may take back waiting message `m` (POLISH-244): their own words (no parent's message, no report),
+   * held for the running agent (`inAgentQueue`, also while a stopped run settles) or for a turn waiting for its server
+   * (`pending` with `turnCarry`). Not one a run already goes on with (`carried`): its turn has it.
+   */
+  private removableWaiting(s: LiveSession, m: AgentMessage): boolean {
+    if (!isOwnUserMessage(m) || s.carried.includes(m)) return false;
+    return s.inAgentQueue.includes(m) || (s.turnCarry !== undefined && m !== s.autoResume && s.pending.includes(m));
+  }
+
+  /** The `waitingId` of `m` (POLISH-244): made the first time it is asked for, the same while the daemon runs. */
+  private waitingIdOf(m: AgentMessage): string {
+    let id = this.waitingIds.get(m);
+    if (id === undefined) {
+      id = randomUUID();
+      this.waitingIds.set(m, id);
+    }
+    return id;
+  }
+
+  /**
+   * Takes back waiting message `waitingId` of session `id` (POLISH-244, `waiting.remove`): out of the agent's queue and
+   * the daemon's lists, so the model never reads it. Returns its text and pictures for the input field, and `saved`:
+   * true once the record without it is on disk, so a restart does not bring it back; false when the save failed (the
+   * next save of the session writes it). Its picture files stay in the session's images folder: a name freed there
+   * could go to another picture while a client still holds the old one under it (codex round 2).
+   * `waiting_gone` when the session holds no such removable message (the model took it, the turn ended, the id is
+   * unknown): nothing changes then. Synchronous, and called at the start of a task
+   * (`QueuedAgent.removeQueued`): the agent cannot take the message halfway through.
+   */
+  removeWaiting(id: string, waitingId: string): { text: string; images: PromptImage[]; saved: Promise<boolean> } {
+    const s = this.require(id);
+    if (s.deleting || s.deleted) throw new DaemonError("unknown_session", { id });
+    const gone = () => new DaemonError("waiting_gone", { id, waitingId: typeof waitingId === "string" ? waitingId : "" });
+    if (typeof waitingId !== "string") throw gone();
+    const m = this.waitingOf(s).find((x) => this.waitingIds.get(x) === waitingId);
+    if (!m || !this.removableWaiting(s, m)) throw gone();
+    s.agent.removeQueued(m);
+    s.steered.delete(m);
+    const queued = s.inAgentQueue.indexOf(m);
+    if (queued >= 0) s.inAgentQueue.splice(queued, 1);
+    else {
+      s.pending.splice(s.pending.indexOf(m), 1);
+      // A turn waiting for its server with no prompt left goes on with the daemon's own «continue» (`waitForServer`).
+      if (s.pending.length === 0) {
+        const resume: MarkedUserMessage = { role: "user", content: RESUME_TEXT, timestamp: Date.now(), origin: { kind: "resume" } };
+        s.pending.push(resume);
+        s.autoResume = resume;
+      }
+    }
+    this.syncWaiting(s);
+    const saved = this.persist(s).then((failed) => failed === null, () => false);
+    const chat = toChatMessage(m, s.agent.state.model.baseUrl);
+    const text = chat?.role === "user" ? chat.text : "";
+    const images = userImagesOf(m).flatMap((x) => (x.data === undefined ? [] : [{ name: x.name, mimeType: x.mimeType, data: x.data }]));
+    return { text, images, saved };
+  }
+
+  /** Tells the clients when the waiting messages of `s` changed (POLISH-121), or which of them the user may take back. */
   private syncWaiting(s: LiveSession): void {
     if (s.deleted) return;
-    const now = this.waitingOf(s);
+    const now = this.waitingOf(s).map((message) => ({ message, removable: this.removableWaiting(s, message) }));
     const was = s.waitingShown;
-    if (now.length === was.length && now.every((m, i) => m === was[i])) return;
+    if (now.length === was.length && now.every((x, i) => x.message === was[i]!.message && x.removable === was[i]!.removable)) return;
     s.waitingShown = now;
-    this.emit({ t: "waiting", id: s.meta.id, messages: this.waitingChat(s, now) });
+    this.emit({ t: "waiting", id: s.meta.id, messages: this.waitingChat(s, now.map((x) => x.message)) });
   }
 
   /**
@@ -5295,7 +5360,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     // While records come back the other chats are not all there: `restore` takes a chat's digest at its end.
     const memory = this.restoring && meta.chat ? undefined : this.memoryDigest(meta, model.contextWindow);
     const stream = this.opts.streamFn ?? streamSimple;
-    const agent = new Agent({
+    const agent = new QueuedAgent({
       initialState: {
         systemPrompt:
           typeof prompt === "function"
@@ -5972,6 +6037,9 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
         await this.refreshMcp(s);
         if (s.abortRequested || s.deleted || this.closed) break;
         if (s.meta.scratch && !this.scratchReady(s, [])) break;
+        // The user may have taken the follow-up back meanwhile (POLISH-244, codex round 1): with none left the turn ends
+        // the usual way at the loop's top, not with a `continue` pi refuses after a reply.
+        if (!s.agent.hasQueuedMessages()) continue;
         await s.agent.continue();
       }
     } catch (err) {
@@ -7301,6 +7369,8 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
   }
 
   private onAgentEvent(s: LiveSession, event: AgentEvent): void {
+    // Out of the agent's queue now (POLISH-244): `removeWaiting` cannot take it back any more.
+    if (event.type === "message_start") s.agent.taken(event.message);
     if (s.deleted) return;
     const id = s.meta.id;
     switch (event.type) {

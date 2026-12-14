@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 58;
+export const PROTOCOL_VERSION = 59;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -83,7 +83,8 @@ export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, Ca
 // read-only review session gets only its review tools at every run; a review on a local connection is held to local ones by
 // the daemon; `resume.reqId` and its `resumed` answer); 58 POLISH-243 (a reply cut by the reply length limit: `LengthCut`,
 // `ChatMessage.lengthCut` of the cut reply, `SessionMeta.lengthCut` of a turn that ended `done` on it, `lengthCut` of a
-// `taskReport` origin).
+// `taskReport` origin); 59 POLISH-244 (a waiting message taken back: `ChatMessage.waitingId` of a waiting user message,
+// `waiting.remove`, the `waitingRemoved` answer with `saveFailed`, error `waiting_gone`).
 
 /** Who made a root session (CLI-234): `cli`, the command line (`code-gremlin-daemon cli`). */
 export type SessionOrigin = "cli";
@@ -379,6 +380,12 @@ export type ErrorCode =
   | "image_invalid"
   /** `image.read` named no image of the session's messages (POLISH-176). params: { name } */
   | "image_not_found"
+  /**
+   * `waiting.remove` (protocol 59, POLISH-244) named no message the session still holds as waiting: the model already
+   * took it (it is in the transcript now, or its turn is under way with it), the session's turn ended, or the id is
+   * unknown. Nothing changed. params: { id, waitingId }
+   */
+  | "waiting_gone"
   /** An image of a message could not be saved in the session's images folder (POLISH-176). params: { path } */
   | "image_failed"
   /** `rename` carried an empty title. */
@@ -2265,6 +2272,12 @@ export type ChatMessage =
        * `image.read`. Absent when none.
        */
       images?: UserImage[];
+      /**
+       * Protocol 59 (POLISH-244): set only on a message of a waiting list (`snapshot.waiting`, the `waiting` event) that
+       * the user may take back with `waiting.remove`: the user's own message (no `origin`, no `source`) the model has not
+       * taken yet. Unique in the daemon's run; a restart forgets it. Absent: not removable (a parent's message, a report).
+       */
+      waitingId?: string;
     }
   | {
       role: "assistant";
@@ -2734,6 +2747,13 @@ export type ClientMessage =
    * `snapshot` sent without data. Answered by `image`. Errors: `unknown_session`, `image_not_found`.
    */
   | { t: "image.read"; reqId: string; id: string; name: string }
+  /**
+   * Takes back a waiting message of session `id` (protocol 59, POLISH-244) by its `ChatMessage.waitingId`: the model
+   * never reads it, the saved record drops it, the `waiting` event tells every client. Answered by `waitingRemoved` with
+   * the message's text and pictures once the session is saved without it. Errors: `unknown_session`, `waiting_gone` (the
+   * model took it, the turn ended, or the id is unknown: nothing changed).
+   */
+  | { t: "waiting.remove"; reqId: string; id: string; waitingId: string }
   /**
    * Stops the run, or takes the session out of the queue (`stopped`, `stop.reason` `user`). For a chip
    * the parent is notified.
@@ -3272,6 +3292,12 @@ export type ServerMessage =
   | { t: "drained"; reqId: string; ok: boolean }
   /** The answer to a `resume` with `reqId` (protocol 57, REL-241): this resume was taken, the session's new turn is queued. */
   | { t: "resumed"; reqId: string; id: string }
+  /**
+   * The answer to `waiting.remove` (protocol 59, POLISH-244): the message is out of the queue. Its `text` and its
+   * pictures with their data (`images`, absent when none), for the client to give back to the input field. `saveFailed`:
+   * the session could not be saved now (the message is still out of the queue; the next save of the session writes it).
+   */
+  | { t: "waitingRemoved"; reqId: string; id: string; waitingId: string; text: string; images?: PromptImage[]; saveFailed?: true }
   | { t: "branchStatus"; reqId: string; id: string; status: BranchStatus; /** Only for `withChips`. */ set?: BranchSetStatus }
   | {
       t: "merged";

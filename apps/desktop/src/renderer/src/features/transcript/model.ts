@@ -276,12 +276,20 @@ export type TranscriptItem =
   | { kind: "compactionFailed"; key: string; failure: CompactionFailureView }
   /** Something another feature draws in the column (the stand puts later tasks' blocks here). */
   | { kind: "custom"; key: string; node: ReactNode }
+  /** A removal of a waiting message the daemon refused (POLISH-244): a short line at the end for a few seconds. */
+  | { kind: "waitingRemoveNotice"; key: string; code: "taken" | "failed" }
   /**
    * A message the model has not read yet (POLISH-121): after everything else, muted, with «the model sees it
    * after the current reply». `item` is the message as it shows once read (a user message, a brief, a chip's report,
    * question or note), with its `source` (TALK-120).
    */
-  | { kind: "waiting"; key: string; item: Extract<TranscriptItem, { kind: "user" | "brief" | "taskReport" | "taskQuestion" | "taskNote" }> }
+  | {
+      kind: "waiting";
+      key: string;
+      item: Extract<TranscriptItem, { kind: "user" | "brief" | "taskReport" | "taskQuestion" | "taskNote" }>;
+      /** The user's own message the daemon lets them take back (POLISH-244, `ChatMessage.waitingId`): its «×». */
+      remove?: { sessionId: string; waitingId: string };
+    }
   /**
    * The session's model is loading (or its load failed) while the turn waits for the reply (CONN-140): «Загрузка
    * модели… 12 с» in place of the reply's caret. `since`: when the load started (the daemon's, else first seen).
@@ -1048,9 +1056,9 @@ export function withSessionError(items: TranscriptItem[], session: Pick<SessionM
 
 /**
  * Items that come after a turn without a turn of their own: chip reports, questions and notes, compaction strips
- * and lines, model changes, messages the model has not read yet (POLISH-121).
+ * and lines, model changes, messages the model has not read yet (POLISH-121) and a refused removal of one (POLISH-244).
  */
-const AFTER_TURN: readonly TranscriptItem["kind"][] = ["taskReport", "taskQuestion", "taskNote", "compaction", "compacting", "compactionFailed", "modelChange", "roleChange", "waiting"];
+const AFTER_TURN: readonly TranscriptItem["kind"][] = ["taskReport", "taskQuestion", "taskNote", "compaction", "compacting", "compactionFailed", "modelChange", "roleChange", "waiting", "waitingRemoveNotice"];
 
 /** Items up to the last turn's end: chip reports and compactions that came after it are left out. */
 export function turnEnd(items: readonly TranscriptItem[]): number {
@@ -1063,12 +1071,13 @@ export function turnEnd(items: readonly TranscriptItem[]): number {
  * The messages the model has not read yet (POLISH-121), after every other item. A daemon's «continue» is not
  * shown (it never waits); keyed by time and place, so the same message keeps its row while the list changes.
  */
-export function withWaiting(items: TranscriptItem[], waiting: TranscriptState["waiting"]): TranscriptItem[] {
+export function withWaiting(items: TranscriptItem[], waiting: TranscriptState["waiting"], sessionId?: string): TranscriptItem[] {
   if (!waiting || waiting.length === 0) return items;
   const out = [...items];
   waiting.forEach((m, i) => {
     if (m.role !== "user") return;
-    const key = `waiting-${m.timestamp}-${i}`;
+    // A removable one by its handle (POLISH-244, codex round 2): its row, and the «×» on its way, stay when an earlier one goes.
+    const key = m.waitingId !== undefined ? `waiting-id-${m.waitingId}` : `waiting-${m.timestamp}-${i}`;
     const origin = m.origin;
     const source = m.source ? { source: m.source } : {};
     const at = m.timestamp;
@@ -1076,7 +1085,11 @@ export function withWaiting(items: TranscriptItem[], waiting: TranscriptState["w
     else if (origin?.kind === "taskReport") out.push({ kind: "waiting", key, item: { kind: "taskReport", key: `${key}-m`, report: origin, at, ...source } });
     else if (origin?.kind === "taskQuestion") out.push({ kind: "waiting", key, item: { kind: "taskQuestion", key: `${key}-m`, question: origin, at, ...source } });
     else if (origin?.kind === "taskNote") out.push({ kind: "waiting", key, item: { kind: "taskNote", key: `${key}-m`, note: origin, at, ...source } });
-    else if (origin?.kind !== "resume") out.push({ kind: "waiting", key, item: { kind: "user", key: `${key}-m`, text: m.text, ...(m.images?.length ? { images: m.images } : {}) } });
+    else if (origin?.kind !== "resume") {
+      // Only the user's own words, and only with the daemon's handle (POLISH-244): a chip's parent's message has none.
+      const remove = sessionId !== undefined && m.waitingId !== undefined && !m.source ? { remove: { sessionId, waitingId: m.waitingId } } : {};
+      out.push({ kind: "waiting", key, item: { kind: "user", key: `${key}-m`, text: m.text, ...(m.images?.length ? { images: m.images } : {}) }, ...remove });
+    }
   });
   return out;
 }
@@ -1244,8 +1257,10 @@ function sameItem(a: TranscriptItem, b: TranscriptItem): boolean {
       return b.kind === "compactionFailed" && (a.failure === b.failure || JSON.stringify(a.failure) === JSON.stringify(b.failure));
     case "custom":
       return b.kind === "custom" && a.node === b.node;
+    case "waitingRemoveNotice":
+      return b.kind === "waitingRemoveNotice" && a.code === b.code;
     case "waiting":
-      return b.kind === "waiting" && sameItem(a.item, b.item);
+      return b.kind === "waiting" && sameItem(a.item, b.item) && a.remove?.sessionId === b.remove?.sessionId && a.remove?.waitingId === b.remove?.waitingId;
   }
 }
 

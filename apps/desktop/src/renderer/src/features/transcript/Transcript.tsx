@@ -36,6 +36,7 @@ import {
   type TranscriptItem,
 } from "./model";
 import { TranscriptView } from "./TranscriptView";
+import { removeNoticeOf, useRemoveNotices } from "./waitingRemove";
 import { groupSteps, type ShownItem } from "./steps";
 import { chapterItemIndex, chapterJumpDone, setActiveChapter, useChapterJump } from "@/features/chapters/jump";
 import { homeDir } from "@/features/composer/models";
@@ -78,6 +79,8 @@ export function Transcript({ sessionId }: TranscriptProps) {
   const session = useSession(sessionId);
   const current = transcript?.sessionId === sessionId ? transcript : null;
   const sessions = useSessions();
+  // A removal of a waiting message the daemon refused (POLISH-244): a short line at the end for a while.
+  const removeNotice = useRemoveNotices((st) => removeNoticeOf(st.notices, sessionId));
   const chip = !!session?.parentId;
   // A chat (POLISH-222): its HTML file writes are tool rows, the preview opens only its drawings.
   const chat = session?.chat === true;
@@ -133,11 +136,12 @@ export function Transcript({ sessionId }: TranscriptProps) {
         session,
       ), roleSwitchSupported && !wordsAsk ? session : undefined),
       session,
-    ), sent, false), connected ? modelLoad : undefined, busyTurn, current.streaming, loadSeen, current.messages), current.waiting), sent, true);
-    const next = wordsAsk ? withRoleSwitch(waited, session) : waited;
+    ), sent, false), connected ? modelLoad : undefined, busyTurn, current.streaming, loadSeen, current.messages), current.waiting, sessionId), sent, true);
+    const asked = wordsAsk ? withRoleSwitch(waited, session) : waited;
+    const next: TranscriptItem[] = removeNotice ? [...asked, { kind: "waitingRemoveNotice", key: `waiting-remove-${removeNotice.seq}`, code: removeNotice.code }] : asked;
     previous.current = reuseItems(previous.current, next);
     return previous.current;
-  }, [current, history, session, connected, modelLoad, busyTurn, loadSeen, roleSwitchSupported, sent]);
+  }, [current, history, session, connected, modelLoad, busyTurn, loadSeen, roleSwitchSupported, sent, removeNotice]);
   // Steps between two texts of the model as one block (POLISH-087); groups that did not change are kept.
   const folder = session?.cwd ?? null;
   const shownBefore = useRef<ShownItem[]>([]);

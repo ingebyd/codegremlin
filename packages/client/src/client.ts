@@ -53,7 +53,7 @@ import type {
   ChipProposal,
 } from "@code-gremlin/daemon/src/protocol.ts";
 import { PROTOCOL_VERSION } from "@code-gremlin/daemon/src/protocol.ts";
-import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
+import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
 import type {
   BackoffOptions,
   DeleteOptions,
@@ -86,6 +86,7 @@ import type {
   MemoryState,
   CanvasState,
   SessionImage,
+  RemovedWaiting,
 } from "./types.ts";
 
 /** WebSocket close code the daemon uses after `auth_failed` (policy violation). */
@@ -271,6 +272,7 @@ type Pending =
   | { kind: "memory.settings" | "memory.reindex"; seq: number; resolve: (r: MemoryState) => void; reject: (e: CommandError) => void }
   | { kind: "memory.file"; seq: number; resolve: (r: MemoryFileState) => void; reject: (e: CommandError) => void }
   | { kind: "image.read"; seq: number; resolve: (r: SessionImage) => void; reject: (e: CommandError) => void }
+  | { kind: "waiting.remove"; seq: number; sessionId: string; resolve: (r: RemovedWaiting) => void; reject: (e: CommandError) => void }
   | { kind: "web.settings"; seq: number; resolve: (r: WebSettings) => void; reject: (e: CommandError) => void }
   | { kind: "toolGroups.settings"; seq: number; resolve: (r: ToolGroupsSettings) => void; reject: (e: CommandError) => void }
   | { kind: "imageGen.settings"; seq: number; resolve: (r: ImageGenSettings) => void; reject: (e: CommandError) => void }
@@ -322,7 +324,7 @@ const EMPTY_STATE: ClientState = {
   canvasShow: null,
 };
 
-export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts };
+export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove };
 
 /** Key of a model of a connection in `ClientState.modelLoads` (CONN-120). */
 export function modelLoadKey(connectionId: string, modelId: string): string {
@@ -1024,6 +1026,11 @@ export class DaemonClient {
         if (p?.kind === "image.read") p.resolve({ name: msg.name, mimeType: msg.mimeType, data: msg.data });
         return;
       }
+      case "waitingRemoved": {
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "waiting.remove") p.resolve({ text: msg.text, images: msg.images ?? [] });
+        return;
+      }
       case "openRouterKey": {
         this.update({ compaction: { ...this.state.compaction, openRouterKey: msg.hasKey } });
         if (msg.reqId === undefined) return;
@@ -1541,6 +1548,7 @@ export class DaemonClient {
       case "memory.reindex":
       case "memory.file":
       case "image.read":
+      case "waiting.remove":
       case "web.settings":
       case "toolGroups.settings":
       case "imageGen.settings":
@@ -2321,6 +2329,23 @@ export class DaemonClient {
       }
       const sent = this.sendCommand({ t: "image.read", reqId: "", id, name }, (seq) => ({ kind: "image.read", seq, resolve, reject }));
       if (sent === null) reject(new CommandError("image.read", { code: "not_connected" }));
+    });
+  }
+
+  /**
+   * Takes back waiting message `waitingId` of session `id` (POLISH-244, its `ChatMessage.waitingId`): resolves with its
+   * text and pictures once the daemon took it out of the queue (the `waiting` event drops it from the list). Fails with
+   * `waiting_gone` when the model already took it (or the turn ended), `unknown_session`; a daemon before protocol 59:
+   * `unsupported_by_daemon`.
+   */
+  removeWaiting(id: string, waitingId: string): Promise<RemovedWaiting> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsWaitingRemove(this.state.protocol)) {
+        reject(new CommandError("waiting.remove", { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const sent = this.sendCommand({ t: "waiting.remove", reqId: "", id, waitingId }, (seq) => ({ kind: "waiting.remove", seq, sessionId: id, resolve, reject }));
+      if (sent === null) reject(new CommandError("waiting.remove", { code: "not_connected" }));
     });
   }
 

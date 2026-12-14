@@ -1,8 +1,11 @@
 // The transcript column (DESIGN-SPEC 5): 720 to 960 wide (POLISH-133) in the middle of the chat card, content at the
 // bottom while it is short, scrolls when it is long, and follows the bottom while the reply grows
 // unless the user scrolled up.
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
+import { X } from "lucide-react";
+import { useDaemonClient } from "@code-gremlin/client/react";
+import { Icon } from "@/ui/Icon";
 import { ChipsTable } from "@/features/chips/ChipsTable";
 import { CompactionFailed, CompactionRunning, CompactionStrip } from "@/features/compaction/CompactionStrip";
 import { BriefCard, ChipStopped, ParentNote, Resumed, TaskNote, TaskQuestion, TaskReport } from "@/features/chips/TranscriptParts";
@@ -37,6 +40,7 @@ import { TurnStatsLine } from "./TurnStatsLine";
 import { LengthCutLine } from "./LengthCutLine";
 import { splitQuote } from "./quote";
 import { SelectionLayer, type SelectionActions } from "./SelectionMenu";
+import { removeWaiting, type RemoveNotice } from "./waitingRemove";
 import s from "./Transcript.module.css";
 import m from "./SelectionMenu.module.css";
 
@@ -329,8 +333,10 @@ const Item = memo(function Item({ item, startedAt, endedAt }: { item: Transcript
       return <CompactionFailed failure={item.failure} />;
     case "custom":
       return <>{item.node}</>;
+    case "waitingRemoveNotice":
+      return <RemoveNoticeLine code={item.code} />;
     case "waiting":
-      return <Waiting item={item.item} />;
+      return <Waiting item={item.item} {...(item.remove ? { remove: item.remove } : {})} />;
     case "modelLoad":
       return <ModelLoadRow item={item} />;
     case "toolProgress":
@@ -338,13 +344,49 @@ const Item = memo(function Item({ item, startedAt, endedAt }: { item: Transcript
   }
 });
 
-/** A message the model has not read yet (POLISH-121): the message muted, with a note under it. */
-function Waiting({ item }: { item: Extract<TranscriptItem, { kind: "waiting" }>["item"] }) {
+type WaitingItem = Extract<TranscriptItem, { kind: "waiting" }>;
+
+/**
+ * A message the model has not read yet (POLISH-121): the message muted, with a note under it. The user's own one has a
+ * «×» on hover (POLISH-244) that takes it back at once, without a confirmation.
+ */
+function Waiting({ item, remove }: { item: WaitingItem["item"]; remove?: WaitingItem["remove"] }) {
   const { t } = useTranslation();
   return (
     <div className={s.waiting} data-waiting>
       <Item item={item} />
-      <div className={s.waitingNote}>{t("transcript.waiting")}</div>
+      <div className={s.waitingFoot}>
+        <div className={s.waitingNote}>{t("transcript.waiting")}</div>
+        {remove ? <WaitingRemoveButton sessionId={remove.sessionId} waitingId={remove.waitingId} /> : null}
+      </div>
+    </div>
+  );
+}
+
+function WaitingRemoveButton({ sessionId, waitingId }: { sessionId: string; waitingId: string }) {
+  const { t } = useTranslation();
+  const client = useDaemonClient();
+  // One request per message: a second click while the first is on its way does nothing.
+  const [busy, setBusy] = useState(false);
+  const label = t("waitingRemove.remove");
+  const onClick = () => {
+    if (busy) return;
+    setBusy(true);
+    void removeWaiting(client, sessionId, waitingId).finally(() => setBusy(false));
+  };
+  return (
+    <button type="button" className={s.waitingRemove} aria-label={label} title={label} disabled={busy} onClick={onClick} data-waiting-remove>
+      <Icon icon={X} size={13} />
+    </button>
+  );
+}
+
+/** The short line after a removal the daemon refused (POLISH-244): the message stays as sent. */
+function RemoveNoticeLine({ code }: { code: RemoveNotice["code"] }) {
+  const { t } = useTranslation();
+  return (
+    <div className={s.waitingRemoveNotice} data-waiting-remove-notice role="status">
+      {t(code === "taken" ? "waitingRemove.taken" : "waitingRemove.failed")}
     </div>
   );
 }
