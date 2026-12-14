@@ -29,6 +29,7 @@ import {
   type ToolResultTruncation,
   type TranscriptState,
   type TurnStats,
+  type LengthCut,
   type TurnSummary,
   type TurnChanges,
   type ChatHit,
@@ -145,6 +146,11 @@ export type TranscriptItem =
   | { kind: "stopped"; key: string }
   /** Under a finished turn's last reply (POLISH-083): «4,2 с · 38 т/с». */
   | { kind: "turnStats"; key: string; stats: TurnStats }
+  /**
+   * Under a reply the model ended at the reply length limit (POLISH-243): «Ответ упёрся в лимит длины (N токенов)»,
+   * the model's settings and, on the transcript's last reply, «Продолжить».
+   */
+  | { kind: "lengthCut"; key: string; cut: LengthCut }
   /** At the end of a turn that changed files (CHAT-101, DESIGN-SPEC 5.5 element 05): which ones, with +/-. */
   | { kind: "turnChanges"; key: string; changes: TurnChanges }
   /** «Запустил N чипов» and the table of the chips (DESIGN-SPEC 5.2): consecutive `start_task` calls. */
@@ -799,7 +805,7 @@ const RUN_END: readonly TranscriptItem["kind"][] = ["turnStats", "turnError", "s
 const AGENT_WORK: readonly TranscriptItem["kind"][] = ["text", "thinking", "tool", "script", "planUpdate", "summaryCall", "question", "chipProposal", "chips", "memoryNote", "chatFinds", "webSearch", "webFetch", "browserCall", "htmlFile"];
 
 /** Items that close a turn after its last reply: the plan and the summary go before them (the plan before the summary). */
-const TURN_TAIL: readonly TranscriptItem["kind"][] = ["turnSummary", "turnChanges", "turnStats", "turnError", "stopped", "chipStopped", "openError", "taskReport", "taskQuestion", "taskNote", "compaction", "compacting", "compactionFailed", "modelChange", "roleChange"];
+const TURN_TAIL: readonly TranscriptItem["kind"][] = ["turnSummary", "turnChanges", "lengthCut", "turnStats", "turnError", "stopped", "chipStopped", "openError", "taskReport", "taskQuestion", "taskNote", "compaction", "compacting", "compactionFailed", "modelChange", "roleChange"];
 
 /**
  * The turns' plans (CHAT-098): the `update_plan` calls leave the items, and each turn that set a plan gets its
@@ -1011,8 +1017,17 @@ function pushAssistant(
   if (stoppedChip) items.push({ kind: "chipStopped", key: `m${i}-stopped`, at: m.stop?.at ?? m.timestamp, ...(m.stop ? { stop: m.stop } : {}) });
   else if (m.error?.code === "aborted") items.push({ kind: "stopped", key: `m${i}-stopped` });
   else if (m.error) items.push({ kind: "turnError", key: `m${i}-error`, error: m.error });
-  // Only a turn that ended `done` has them; a failed or stopped reply never shows the line.
-  else if (m.turnStats) items.push({ kind: "turnStats", key: `m${i}-stats`, stats: m.turnStats });
+  else {
+    // A reply cut at the reply length limit (POLISH-243): the line right under it, before the turn's stats.
+    if (m.lengthCut) items.push({ kind: "lengthCut", key: lengthCutKey(i), cut: m.lengthCut });
+    // Only a turn that ended `done` has them; a failed or stopped reply never shows the line.
+    if (m.turnStats) items.push({ kind: "turnStats", key: `m${i}-stats`, stats: m.turnStats });
+  }
+}
+
+/** The key of the length cut line (POLISH-243) of the reply at `index` of the transcript. */
+export function lengthCutKey(index: number): string {
+  return `m${index}-cut`;
 }
 
 /**
@@ -1176,6 +1191,8 @@ function sameItem(a: TranscriptItem, b: TranscriptItem): boolean {
       return b.kind === "turnChanges" && (a.changes === b.changes || JSON.stringify(a.changes) === JSON.stringify(b.changes));
     case "turnStats":
       return b.kind === "turnStats" && (a.stats === b.stats || JSON.stringify(a.stats) === JSON.stringify(b.stats));
+    case "lengthCut":
+      return b.kind === "lengthCut" && a.cut.tokens === b.cut.tokens && a.cut.reasoning === b.cut.reasoning;
     case "chips":
       return b.kind === "chips" && a.chips.length === b.chips.length && a.chips.every((c, i) => c.key === b.chips[i]?.key && c.id === b.chips[i]?.id && c.title === b.chips[i]?.title);
     case "brief":

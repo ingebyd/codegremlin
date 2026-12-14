@@ -75,6 +75,7 @@ import { chat100En } from "./chat100";
 import { chat101En } from "./chat101";
 import { link105En } from "./link105";
 import { link107En } from "./link107";
+import { polish243En } from "./polish243";
 
 // English dictionary. Same keys as ru.ts except plural suffixes, which follow English rules
 // (_one, _other); the type below allows that by making the Russian-only suffixes optional.
@@ -162,6 +163,7 @@ export const en: PluralFree<Dictionary> = {
   ...chat101En,
   ...link105En,
   ...link107En,
+  ...polish243En,
   chat: {
     newSessionTitle: "New session",
   },

@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 57;
+export const PROTOCOL_VERSION = 58;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -81,7 +81,9 @@ export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, Ca
 // session runs only on a local connection, `cloud_needs_connection`; `drain` and its `drained` answer: an idle daemon stops
 // taking work until the asking socket closes, `daemon_draining`); 57 REL-241 (`create.review` and `SessionMeta.review`: a
 // read-only review session gets only its review tools at every run; a review on a local connection is held to local ones by
-// the daemon; `resume.reqId` and its `resumed` answer).
+// the daemon; `resume.reqId` and its `resumed` answer); 58 POLISH-243 (a reply cut by the reply length limit: `LengthCut`,
+// `ChatMessage.lengthCut` of the cut reply, `SessionMeta.lengthCut` of a turn that ended `done` on it, `lengthCut` of a
+// `taskReport` origin).
 
 /** Who made a root session (CLI-234): `cli`, the command line (`code-gremlin-daemon cli`). */
 export type SessionOrigin = "cli";
@@ -1350,6 +1352,11 @@ export interface SessionMeta {
   /** Who stopped the session and when; set only while status is `stopped` (absent: not known). */
   stop?: StopInfo;
   /**
+   * The last turn ended on a reply cut by the reply length limit (protocol 58, POLISH-243); set only while status is
+   * `done`. Saved with the session. Absent: the turn ended normally.
+   */
+  lengthCut?: LengthCut;
+  /**
    * Set only while status is `queued` and the session waits for its connection: a free run slot or the
    * model server coming back. Absent for a short wait of another kind (a merge, an aborted run settling).
    */
@@ -1977,6 +1984,20 @@ export interface TokenUsage {
  * one run: from the message that started it to the end of its last reply, every request to the model in it
  * (one after each tool call, follow-ups included). Only a turn that ended `done` with output has them.
  */
+/**
+ * A reply the model ended because it reached the reply length limit (POLISH-243): stop reason `length` that is not a
+ * context overflow (an overflow ends the turn with `context_overflow`). The turn ends `done`, but the reply is cut.
+ */
+export interface LengthCut {
+  /**
+   * Tokens of the cut reply: the server's count of its output, else the reply length the request asked for. Absent when
+   * neither is known.
+   */
+  tokens?: number;
+  /** The whole limit went to reasoning: the reply has thinking and no or almost no visible text, and no tool call. */
+  reasoning?: true;
+}
+
 export interface TurnStats {
   /** From the message that started the turn (its timestamp) to the end of the last reply, ms. */
   durationMs: number;
@@ -2067,6 +2088,8 @@ export type MessageOrigin =
       recap: string;
       /** Set when `status` is `error`. */
       error?: UserError;
+      /** With `status` `done` (protocol 58, POLISH-243): the turn ended on a reply cut by the reply length limit. */
+      lengthCut?: LengthCut;
       /**
        * The report of a subagent (protocol 52, CHIP-217), not of a chip: `title` is its name, `taskId` its id (no session
        * of that id is listed), `branch` null, `recap` its whole final reply. Status `done` or `error` only.
@@ -2262,6 +2285,11 @@ export type ChatMessage =
       turnStats?: TurnStats;
       /** The last reply of a turn that changed files in the session's git work tree (CHAT-101, protocol 14). */
       turnChanges?: TurnChanges;
+      /**
+       * The reply hit the reply length limit and ended the turn's step there (protocol 58, POLISH-243): the transcript
+       * shows a line under it. Saved with the transcript. Absent: not cut (or a daemon before protocol 58).
+       */
+      lengthCut?: LengthCut;
       timestamp: number;
     }
   | {

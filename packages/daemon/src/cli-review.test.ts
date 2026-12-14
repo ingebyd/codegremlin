@@ -550,7 +550,7 @@ describe("codex round 1", () => {
       { kind: "review", cwd: dir, target: "HEAD", timeoutSec: 10 },
       async (c) => {
         seen.push(c.timeoutSec);
-        return { code: 0, result: { sessionId: "s", outcome: "done", exitCode: 0, status: "done", role: "reviewer", model: { connectionId: "c", modelId: "m" }, text: JSON.stringify(VALID), changedFiles: [], chips: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 }, denials: [], errors: [] } };
+        return { code: 0, result: { sessionId: "s", outcome: "done", exitCode: 0, status: "done", role: "reviewer", model: { connectionId: "c", modelId: "m" }, text: JSON.stringify(VALID), changedFiles: [], chips: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 }, denials: [], errors: [], lengthCut: null } };
       },
       { out: () => {}, err: () => {}, now: () => (calls++ === 0 ? 0 : 2000) },
     );

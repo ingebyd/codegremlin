@@ -77,6 +77,7 @@ import { chat100Ru } from "./chat100";
 import { chat101Ru } from "./chat101";
 import { link105Ru } from "./link105";
 import { link107Ru } from "./link107";
+import { polish243Ru } from "./polish243";
 
 export const ru = {
   window: {
@@ -158,6 +159,7 @@ export const ru = {
   ...chat101Ru,
   ...link105Ru,
   ...link107Ru,
+  ...polish243Ru,
   chat: {
     newSessionTitle: "Новая сессия",
   },

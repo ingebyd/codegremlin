@@ -84,7 +84,7 @@ import { callLines, createMcpDescribeTool, findTool, MAX_DESCRIBED_DIRECT, MCP_D
 import { DEFAULT_CONTEXT_WINDOW, LOCAL_CONNECTION_ID, localModel } from "./models.ts";
 import { browserNavigateTarget, chatProtectedPaths, decide, type CallContext, type Decision } from "./permissions/policy.ts";
 import { isPermissionMode, PermissionRules } from "./permissions/store.ts";
-import { REASONING_LEVEL, type RunSettings } from "./profiles.ts";
+import { PI_MAX_TOKENS_CAP, REASONING_LEVEL, type RunSettings } from "./profiles.ts";
 import { MAX_PROMPT_IMAGE_BASE64, MAX_RESULT_IMAGE_BASE64, MAX_RESULT_IMAGES, MAX_RESULT_IMAGES_BASE64, MAX_SNAPSHOT_IMAGES_BASE64, type PromptImage } from "./protocol.ts";
 import type {
   ContextUsage,
@@ -135,6 +135,7 @@ import type {
   TokenUsage,
   TurnStats,
   TurnChanges,
+  LengthCut,
   ChangedFile,
   UserError,
   PermissionReason,
@@ -931,6 +932,8 @@ interface RunOutcome {
   turnRecap?: string;
   /** For `stopped`: who stopped the run, when known. */
   stop?: StopInfo;
+  /** For `done`: the turn ended on a reply cut by the reply length limit (POLISH-243). */
+  lengthCut?: LengthCut;
   /**
    * When the outcome was first applied: the `updatedAt` it sets, the same on disk and for the clients (POLISH-114,
    * the chat list's order after a restart).
@@ -988,6 +991,8 @@ type MarkedAssistantMessage = AssistantMessage & {
   turnStats?: TurnStats;
   /** The last reply of a turn that changed files: which ones (CHAT-101). */
   turnChanges?: TurnChanges;
+  /** A reply cut by the reply length limit (POLISH-243), marked when it ended. */
+  lengthCut?: LengthCut;
 };
 
 type TaskReportOrigin = Extract<MessageOrigin, { kind: "taskReport" }>;
@@ -2063,6 +2068,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     if (!reported) return;
     const origin: TaskReportOrigin = { kind: "taskReport", taskId: s.meta.id, title: link.name, status: status as "done" | "error", branch: null, recap: report, subagent: true };
     if (status === "error" && outcome.error) origin.error = outcome.error;
+    if (status === "done" && outcome.lengthCut) origin.lengthCut = outcome.lengthCut;
     this.deliverSubagentReport(parent, origin, web);
   }
 
@@ -2733,6 +2739,10 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
         meta.error = { code: "worktree_missing", params: { path: meta.cwd } };
         delete meta.stop;
       }
+      // A length cut (POLISH-243) of a turn that ended `done`: only a well-formed one.
+      const lengthCut = meta.status === "done" ? lengthCutOf(meta.lengthCut) : undefined;
+      if (lengthCut) meta.lengthCut = lengthCut;
+      else delete meta.lengthCut;
       // The role (ROLE-186): a known one for this kind of session, else (a record from before roles, an edited one) the
       // kind's base role. The model's window is checked once the session is back.
       const kind = sessionKindOf(meta);
@@ -4700,6 +4710,19 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     return swap;
   }
 
+  /**
+   * The reply length the session's requests ask for (POLISH-243): the profile's, else pi's default (the model's ceiling,
+   * at most `PI_MAX_TOKENS_CAP`). Undefined when the model names none, or pi changes it for reasoning.
+   */
+  private replyLimit(s: LiveSession): number | undefined {
+    const model = s.agent.state.model;
+    // With reasoning on, pi's Anthropic and Bedrock requests add the thinking budget to the reply length (codex round
+    // 1): the limit the request asked for is not known here.
+    if (s.run?.reasoning && (model.api === "anthropic-messages" || model.api === "bedrock-converse-stream")) return undefined;
+    if (s.run?.maxTokens !== undefined) return s.run.maxTokens;
+    return model.maxTokens > 0 ? Math.min(model.maxTokens, PI_MAX_TOKENS_CAP) : undefined;
+  }
+
   /** Tokens kept free for the model's reply when results are cut to the window (COMPACT-063). */
   private replyReserve(s: LiveSession, window: number): number {
     const model = s.agent.state.model;
@@ -5608,6 +5631,8 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     else s.meta.error = error;
     if (status === "stopped" && stop) s.meta.stop = stop;
     else delete s.meta.stop;
+    // A cut is the outcome of a finished turn (POLISH-243): any other status ends it.
+    delete s.meta.lengthCut;
     this.touch(s);
     // A subagent's run took its slot, or waits for one (CHIP-217): its parent's list says so. Its end comes from
     // `subagentEnded`.
@@ -5642,6 +5667,8 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     else meta.error = o.error;
     if (o.status === "stopped" && o.stop) meta.stop = o.stop;
     else delete meta.stop;
+    if (o.status === "done" && o.lengthCut) meta.lengthCut = o.lengthCut;
+    else delete meta.lengthCut;
     if (o.recap !== undefined) meta.recap = o.recap;
     o.at ??= Date.now();
     meta.updatedAt = o.at;
@@ -6086,6 +6113,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       recap,
     };
     if (status === "error" && outcome.error) origin.error = outcome.error;
+    if (status === "done" && outcome.lengthCut) origin.lengthCut = outcome.lengthCut;
     // A run the shutdown cut short is no result: the chip comes back `stopped` and reports when resumed.
     // (A stop the user asked for before the shutdown is still reported, saved for after the restart.)
     if (this.closed && status === "stopped" && outcome.stop?.reason !== "user") return;
@@ -6260,8 +6288,13 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     this.markTurnStats(s, lastAssistant);
     s.chapterAsk = this.chapterAskOf(s);
     // The recap is the turn's summary (CHAT-100), else the last reply, even when that reply has no text.
-    if (summary) return { status: "done", recap: makeRecap(summary.changed) };
-    return { status: "done", recap: lastAssistant ? makeRecap(assistantText(lastAssistant)) : "" };
+    const outcome: RunOutcome = summary
+      ? { status: "done", recap: makeRecap(summary.changed) }
+      : { status: "done", recap: lastAssistant ? makeRecap(assistantText(lastAssistant)) : "" };
+    // The turn ended on a reply cut by the length limit (POLISH-243): this run's, marked when it ended.
+    const cut = lastAssistant && s.agent.state.messages.lastIndexOf(lastAssistant) >= s.runStart ? lengthCutOf((lastAssistant as MarkedAssistantMessage).lengthCut) : undefined;
+    if (cut) outcome.lengthCut = cut;
+    return outcome;
   }
 
   /** The session's work tree as a git tree now (CHAT-101); none without a folder, out of git, or when git fails. */
@@ -7244,6 +7277,12 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     if (m.role === "assistant" && m.stopReason === "aborted" && s.abortRequested && s.stopRequest) {
       (m as MarkedAssistantMessage).stop = s.stopRequest;
     }
+    // A reply cut by the reply length limit (POLISH-243; an overflow came here as an error already): marked with its
+    // length, saved with the transcript.
+    if (m.role === "assistant" && m.stopReason === "length" && !(m as MarkedAssistantMessage).lengthCut) {
+      const cut = replyLengthCut(m, this.replyLimit(s));
+      if (cut) (m as MarkedAssistantMessage).lengthCut = cut;
+    }
     // Its MCP calls keep their server and tool (MCP-055): a name `mcp__a_b__c` does not tell them apart.
     if (m.role === "assistant" && s.mcp) {
       const refs: Record<string, McpToolRef> = {};
@@ -7582,9 +7621,53 @@ export function taskReportText(o: TaskReportOrigin): string {
           : "was stopped by the user";
   const lines = [`The task ${how}${o.branch ? `, branch ${o.branch}` : ""}.`];
   if (o.error) lines.push(`Error: ${o.error.code}${o.error.detail ? ` (${o.error.detail})` : ""}`);
+  if (o.lengthCut) lines.push(lengthCutText(o.lengthCut));
   const label = o.status === "deleted" ? "Last result" : "Result";
   lines.push(o.recap ? `${label}:\n${o.recap}` : "No result text.");
   return lines.join("\n");
+}
+
+/** Most visible characters of a cut reply that still count as «the whole limit went to reasoning» (POLISH-243). */
+export const REASONING_CUT_TEXT_MAX = 200;
+
+/**
+ * The length cut of reply `m` that stopped at `length` (POLISH-243): its tokens (the server's count of its output, else
+ * `limit`), and whether the limit went to reasoning (thinking, no tool call, at most `REASONING_CUT_TEXT_MAX` visible
+ * characters). Undefined for a reply with a tool call: the turn went on with it, nothing ended there.
+ */
+export function replyLengthCut(m: AssistantMessage, limit: number | undefined): LengthCut | undefined {
+  if (m.content.some((c) => c.type === "toolCall")) return undefined;
+  const cut: LengthCut = {};
+  const output = m.usage?.output;
+  const tokens = typeof output === "number" && Number.isSafeInteger(output) && output > 0 ? output : limit;
+  if (tokens !== undefined && Number.isSafeInteger(tokens) && tokens > 0) cut.tokens = tokens;
+  let text = "";
+  // A signed reasoning block counts without its text: some servers send none (codex round 2).
+  let thought = false;
+  for (const c of m.content) {
+    if (c.type === "text") text += c.text;
+    else if (c.type === "thinking" && (c.thinking.trim() || c.thinkingSignature)) thought = true;
+  }
+  if (thought && text.trim().length <= REASONING_CUT_TEXT_MAX) cut.reasoning = true;
+  return cut;
+}
+
+/** A saved length cut (POLISH-243) the client can read: records come from disk. */
+export function lengthCutOf(x: unknown): LengthCut | undefined {
+  if (!x || typeof x !== "object" || Array.isArray(x)) return undefined;
+  const c = x as { tokens?: unknown; reasoning?: unknown };
+  const cut: LengthCut = {};
+  if (typeof c.tokens === "number" && Number.isSafeInteger(c.tokens) && c.tokens > 0) cut.tokens = c.tokens;
+  if (c.reasoning === true) cut.reasoning = true;
+  return cut;
+}
+
+/** The line of a chip's report about a reply cut by the length limit (POLISH-243). Model-facing, so English. */
+export function lengthCutText(c: LengthCut): string {
+  const limit = c.tokens !== undefined ? ` (${c.tokens} tokens)` : "";
+  return c.reasoning
+    ? `The reply hit the reply length limit${limit}: the model spent the whole limit on reasoning, so the result below is cut or missing.`
+    : `The reply hit the reply length limit${limit}: the result below is cut mid-reply.`;
 }
 
 function stopInfo(reason: StopReasonCode): StopInfo {
@@ -7994,6 +8077,8 @@ export function toChatMessage(m: AgentMessage, llmUrl = ""): ChatMessage | null 
       if (stats) msg.turnStats = stats;
       const changes = turnChangesOf(marked.turnChanges);
       if (changes) msg.turnChanges = changes;
+      const cut = error || m.stopReason !== "length" ? undefined : lengthCutOf(marked.lengthCut);
+      if (cut) msg.lengthCut = cut;
       return msg;
     }
     case "toolResult": {
@@ -8369,6 +8454,7 @@ function subagentReportOf(s: LiveSession): string {
 export function subagentReportText(o: TaskReportOrigin): string {
   const lines = [o.status === "error" ? "The subagent failed." : "The subagent finished."];
   if (o.error) lines.push(`Error: ${o.error.code}${o.error.detail ? ` (${o.error.detail})` : ""}`);
+  if (o.lengthCut) lines.push(lengthCutText(o.lengthCut));
   lines.push(o.recap ? `Report:\n${o.recap}` : "No report text.");
   return lines.join("\n");
 }

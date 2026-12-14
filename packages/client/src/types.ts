@@ -192,6 +192,7 @@ export type {
   StopReasonCode,
   TokenUsage,
   TurnStats,
+  LengthCut,
   TurnChanges,
   UserError,
 } from "@code-gremlin/daemon/src/protocol.ts";

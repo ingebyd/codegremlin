@@ -32,7 +32,7 @@ describe("CLI-237: gremlin help agents", () => {
     for (const code of ["0 the turn ended done", "1 agent error", "2 bad arguments", "3 a request was denied", "4 timeout", "5 daemon not reachable", "130 interrupted"]) {
       expect(AGENTS_GUIDE).toContain(code);
     }
-    for (const field of ['"sessionId"', '"outcome"', '"exitCode"', '"text"', '"changedFiles"', '"chips"', '"usage"', '"denials"', '"errors"', '"findings"', '"severity"', '"binary"', "agentReason", "dangerous"]) {
+    for (const field of ['"sessionId"', '"outcome"', '"exitCode"', '"text"', '"changedFiles"', '"chips"', '"usage"', '"denials"', '"errors"', '"lengthCut"', '"findings"', '"severity"', '"binary"', "agentReason", "dangerous"]) {
       expect(AGENTS_GUIDE).toContain(field);
     }
     // `review` is there (CLI-236): no longer marked as coming.

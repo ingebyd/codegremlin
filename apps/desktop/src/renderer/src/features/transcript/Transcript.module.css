@@ -812,3 +812,37 @@ ul.list > .li::before {
 .imageCopyNote[role="alert"] {
   color: var(--error-text);
 }
+
+/*
+ * The line under a reply cut at the reply length limit (POLISH-243, no design): in the quiet look of «Остановлено»
+ * (13, text-3), then «Настройки модели» as an underlined link and, under the last reply, «Продолжить».
+ */
+.column > .lengthCut {
+  margin-top: 6px;
+}
+.lengthCut {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.lengthCutLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.lengthCutLink:hover {
+  color: var(--text-2);
+}
+.lengthCutLink:focus-visible {
+  border-radius: 4px;
+  outline: var(--focus-ring);
+}

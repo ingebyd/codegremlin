@@ -34,6 +34,7 @@ import { ScriptBlock } from "./ScriptBlock";
 import { ToolCallRow } from "./ToolCallRow";
 import { OpenError, Stopped, TurnError } from "./TurnError";
 import { TurnStatsLine } from "./TurnStatsLine";
+import { LengthCutLine } from "./LengthCutLine";
 import { splitQuote } from "./quote";
 import { SelectionLayer, type SelectionActions } from "./SelectionMenu";
 import s from "./Transcript.module.css";
@@ -256,6 +257,8 @@ const Item = memo(function Item({ item, startedAt, endedAt }: { item: Transcript
       return <Stopped />;
     case "turnStats":
       return <TurnStatsLine stats={item.stats} />;
+    case "lengthCut":
+      return <LengthCutLine cut={item.cut} itemKey={item.key} />;
     case "turnChanges":
       return <TurnChangesBlock changes={item.changes} />;
     case "chips":

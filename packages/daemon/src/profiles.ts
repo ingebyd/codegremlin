@@ -22,7 +22,7 @@ import type {
 } from "./protocol.ts";
 
 /** pi's own cap on `maxTokens` when a run sets none (`buildBaseOptions`). */
-const PI_MAX_TOKENS_CAP = 32000;
+export const PI_MAX_TOKENS_CAP = 32000;
 /** Upper bound of `contextWindow` and `maxTokens`: a typo, not a model. */
 const MAX_TOKENS_LIMIT = 100_000_000;
 /** Longest model id a profile takes. */

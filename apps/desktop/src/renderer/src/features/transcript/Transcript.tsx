@@ -32,6 +32,7 @@ import {
   withModelLoad,
   withWaiting,
   withSent,
+  lengthCutKey,
   type TranscriptItem,
 } from "./model";
 import { TranscriptView } from "./TranscriptView";
@@ -41,6 +42,7 @@ import { homeDir } from "@/features/composer/models";
 import { replyMessage } from "./quote";
 import type { SelectionActions } from "./SelectionMenu";
 import { TurnErrorContext, type TurnErrorActions } from "./TurnError";
+import { LengthCutContext, type LengthCutActions } from "./LengthCutLine";
 import { settingsActions } from "@/features/settings/settingsStore";
 import { useCanChangeModel } from "@/features/model-change/SessionModel";
 import { requestModelMenu, useModelChange } from "@/features/model-change/store";
@@ -250,6 +252,42 @@ export function Transcript({ sessionId }: TranscriptProps) {
     [lastKey, modelDown, canRetry, lastUser, client, sessionId, canChangeModel],
   );
 
+  // A reply cut at the reply length limit (POLISH-243): «Продолжить» under the transcript's last reply when it is the
+  // cut one, the model's profile from any cut line.
+  // Entries that start no reply (a compaction, a model or role change, a notice, codex round 1; a deleted chip's last
+  // result, which only joins the history of an idle parent, codex round 2) do not count.
+  const lastIndex =
+    current?.messages.findLastIndex(
+      (m) => (m.role === "user" && !(m.origin?.kind === "taskReport" && m.origin.status === "deleted")) || m.role === "assistant" || m.role === "toolResult",
+    ) ?? -1;
+  const lastMessage = current?.messages[lastIndex];
+  const continueKey = lastMessage?.role === "assistant" && lastMessage.lengthCut && !lastMessage.error ? lengthCutKey(lastIndex) : null;
+  // Sent from the line: no second send before the turn starts (released like a retry's).
+  const [continued, setContinued] = useState<string | null>(null);
+  useEffect(() => {
+    if (busy || !connected) setContinued(null);
+  }, [busy, connected]);
+  useEffect(() => {
+    if (promptErrors.some((e) => e.command === "prompt" && e.sessionId === sessionId)) setContinued(null);
+  }, [promptErrors, sessionId]);
+  const continuePrompt = t("lengthCut.continuePrompt");
+  const canContinue = connected && !busy && !changingModel && !changingRole && !current?.streaming && continueKey !== null && continued !== `${sessionId}:${continueKey}`;
+  const modelRef = session?.model;
+  const lengthCutActions = useMemo<LengthCutActions>(
+    () => ({
+      continueKey,
+      ...(canContinue
+        ? {
+            onContinue: () => {
+              if (sendPrompt(client, sessionId, continuePrompt, undefined, { restore: false })) setContinued(`${sessionId}:${continueKey}`);
+            },
+          }
+        : {}),
+      ...(modelRef ? { onOpenSettings: () => settingsActions.openProfile({ connectionId: modelRef.connectionId, modelId: modelRef.modelId }) } : {}),
+    }),
+    [continueKey, canContinue, client, sessionId, continuePrompt, modelRef],
+  );
+
   // A reply to selected text (POLISH-079): one message, the quote and the text, sent like the composer's.
   // A chip with that context (POLISH-080): only in a root session with a folder, on a daemon that has
   // `startChip` (protocol 4); a chip has no chips, a session without a folder no repository for one.
@@ -380,6 +418,7 @@ export function Transcript({ sessionId }: TranscriptProps) {
   return (
     <ChipDataContext.Provider value={chipData}>
       <TurnErrorContext.Provider value={actions}>
+        <LengthCutContext.Provider value={lengthCutActions}>
         <PermissionActionsContext.Provider value={permission}>
           <RoleSwitchActionsContext.Provider value={roleSwitch}>
           <QuestionActionsContext.Provider value={question}>
@@ -393,6 +432,7 @@ export function Transcript({ sessionId }: TranscriptProps) {
           </QuestionActionsContext.Provider>
           </RoleSwitchActionsContext.Provider>
         </PermissionActionsContext.Provider>
+        </LengthCutContext.Provider>
       </TurnErrorContext.Provider>
     </ChipDataContext.Provider>
   );

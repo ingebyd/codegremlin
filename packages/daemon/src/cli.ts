@@ -42,6 +42,7 @@ import type {
   ChatMessage,
   CompactionFallback,
   CompactionInfo,
+  LengthCut,
   Params,
   PermissionDecision,
   PermissionMode,
@@ -171,13 +172,17 @@ Scripts and agents (with --cwd, --session or --resume):
   Result: {"sessionId", "outcome": "done"|"error"|"bad_arguments"|"denied"|"timeout"|
     "daemon_unreachable"|"interrupted", "exitCode", "status", "role", "model": {"connectionId",
     "modelId"}, "text": last reply, "changedFiles": [{"path", "status", "added", "deleted"}],
-    "chips": [{"id", "title", "status", "branch", "recap"}], "usage": {"input", "output",
+    "chips": [{"id", "title", "status", "branch", "recap", "lengthCut"}], "usage": {"input", "output",
     "cacheRead", "cacheWrite", "totalTokens"}, "denials": [{"kind": "permission"|"question"|
     "roleSwitch", "sessionId", "requestId", "reason": "no_user"|"answer_deny", ...}],
-    "errors": [{"code", "params"?, "detail"?}]}
+    "errors": [{"code", "params"?, "detail"?}], "lengthCut": {"tokens"?, "reasoning"?}|null}
+  "lengthCut": the turn ended done on a reply cut by the reply length limit (tokens: its length;
+    reasoning: true when the whole limit went to reasoning); null when not cut. The CLI never continues
+    by itself: send "continue" with --session.
   Events: session {sessionId}, status {status}, text {delta}, thinking {delta}, tool {name, args},
-    toolResult {name, ok, text}, report {title, status, recap, subagent}, chip {id, title, status,
-    branch, recap}, changes {files}, denied {...denial}, error {code, params?, detail?}, result.
+    toolResult {name, ok, text}, report {title, status, recap, subagent, lengthCut}, chip {id, title,
+    status, branch, recap, lengthCut}, changes {files}, denied {...denial}, error {code, params?,
+    detail?}, lengthCut {tokens?, reasoning?}, result.
 
 Review (cli review): an in-place session in the reviewer role, mode ask (--mode takes only ask), with read-only
   tools (read, its skills, the memory to read): no commands, edits, memory writes, MCP or web; the CLI hands
@@ -484,7 +489,23 @@ export function formatSession(s: SessionMeta): string {
     line += `\n    answer: --reply ${s.id} --request ${s.roleSwitchRequest.id} yes|no`;
   }
   if (s.error) line += `\n${indent(formatError(s.error))}`;
+  if (s.status === "done" && s.lengthCut) line += `\n${indent(formatLengthCut(s.lengthCut, s.id))}`;
   return line;
+}
+
+/**
+ * A turn that ended on a reply cut by the reply length limit (POLISH-243): what happened and how to go on. The CLI never
+ * goes on by itself.
+ */
+export function formatLengthCut(cut: LengthCut, sessionId: string): string {
+  const limit = cut.tokens !== undefined ? ` (${cut.tokens} tokens)` : "";
+  const why = cut.reasoning ? ": the model spent the whole limit on reasoning" : "";
+  return `[cut] the reply hit the reply length limit${limit}${why}. Continue: gremlin --session ${sessionId} "continue"; or raise the reply length in the model's profile`;
+}
+
+/** « (cut by the length limit)» after a chip's status or report (POLISH-243); "" when not cut. */
+function cutMark(cut: LengthCut | undefined): string {
+  return cut ? " (cut by the length limit)" : "";
 }
 
 /** A permission request as the CLI prints it: tool, arguments, reasons by code, what «Всегда» would add. */
@@ -939,7 +960,7 @@ export async function runCli(
       } else if (FINAL.includes(chip.status) && (!before || !FINAL.includes(before.status))) {
         // Only a turn that started while we watched owes a report.
         if (before) awaitingReports.add(chip.id);
-        printer.line(`[task "${chip.title}" ${chip.status}]${chip.recap ? ` ${chip.recap.split("\n")[0]}` : ""}`);
+        printer.line(`[task "${chip.title}" ${chip.status}${cutMark(chip.status === "done" ? chip.lengthCut : undefined)}]${chip.recap ? ` ${chip.recap.split("\n")[0]}` : ""}`);
       }
     };
 
@@ -1136,6 +1157,13 @@ export async function runCli(
             return;
           }
           printer.line(`[${status}]${status === "done" ? "" : ` ${msg.session.title}`}`);
+          // The turn ended on a cut reply (POLISH-243): said, never continued by the CLI. Only this run's turn counts
+          // (codex round 1): a refused command never gets here.
+          report?.finished(msg.session);
+          if (status === "done" && msg.session.lengthCut) {
+            printer.line(formatLengthCut(msg.session.lengthCut, msg.session.id));
+            report?.event("lengthCut", { ...msg.session.lengthCut });
+          }
           lastSessionError = status === "error" ? (msg.session.error?.code ?? null) : null;
           if (status === "error" && msg.session.error) runError(msg.session.error, "error");
           // Chips still work, or a report is on its way: the session will run again.
@@ -1224,8 +1252,8 @@ export async function runCli(
           if (msg.message.role === "user" && msg.message.origin?.kind === "taskReport") {
             const r = msg.message.origin;
             // A subagent's report (CHIP-217) is not a chip's (REL-220).
-            printer.line(`[report] ${r.subagent ? "subagent" : "task"} "${r.title}" ${r.status}${r.recap ? `: ${r.recap.split("\n")[0]}` : ""}`);
-            report?.event("report", { title: r.title, status: r.status, recap: r.recap, subagent: r.subagent === true });
+            printer.line(`[report] ${r.subagent ? "subagent" : "task"} "${r.title}" ${r.status}${cutMark(r.lengthCut)}${r.recap ? `: ${r.recap.split("\n")[0]}` : ""}`);
+            report?.event("report", { title: r.title, status: r.status, recap: r.recap, subagent: r.subagent === true, lengthCut: r.lengthCut ?? null });
             return;
           }
           if (report) {

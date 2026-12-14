@@ -48,7 +48,7 @@ Options of a new session (--cwd only; with --session or --resume they are bad ar
   text for a human; put "--" before a task that starts with "-".
 
 Exit codes (with --json or --json-stream; --timeout exits 4 in human mode too)
-  0 the turn ended done (also after a denial, which is then listed in "denials")
+  0 the turn ended done (also after a denial; a reply cut at its length limit: "lengthCut")
   1 agent error
   2 bad arguments, also an unknown session, role, connection or model
   3 a request was denied (nobody answers) and the turn did not end done
@@ -63,18 +63,18 @@ Result object (--json; the last line of --json-stream, with "type": "result")
    "text": "the last reply of this run, or empty",
    "changedFiles": [{"path", "status": "added"|"modified"|"deleted", "added", "deleted",
                      "binary"?: true}],
-   "chips": [{"id", "title", "status", "branch": "..." | null, "recap"}],
+   "chips": [{"id", "title", "status", "branch": "..." | null, "recap", "lengthCut"}],
    "usage": {"input", "output", "cacheRead", "cacheWrite", "totalTokens"},
    "denials": [{"kind", "sessionId", "requestId", "reason": "no_user"|"answer_deny", ...}],
-   "errors": [{"code", "params"?, "detail"?}]}
+   "errors": [{"code", "params"?, "detail"?}], "lengthCut": {"tokens"?, "reasoning"?} | null}
   A denial adds by kind: permission {tool, args, dangerous, reasons: [{code, params}],
   subagent?}; question {question, options}; roleSwitch {from, to, agentReason}.
 
 Stream events (--json-stream: one JSON object per line, field "type")
   session {sessionId}  status {status}  text {delta}  thinking {delta}  tool {name, args}
-  toolResult {name, ok, text}  report {title, status, recap, subagent}
-  chip {id, title, status, branch, recap}  changes {files}  denied {...a denial}
-  error {code, params?, detail?}  result {...the result object}
+  toolResult {name, ok, text}  report {title, status, recap, subagent, lengthCut}
+  chip {id, title, status, branch, recap, lengthCut}  changes {files}  denied {...a denial}
+  error {code, params?, detail?}  lengthCut {tokens?, reasoning?}  result {...}
 
 Review answer (gremlin review: one JSON object on stdout, always)
   {"target": "...", "model": "..." | null, "findings": [{"severity": "high"|"medium"|"low",

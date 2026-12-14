@@ -60,7 +60,7 @@ describe("MachineReport", () => {
       { path: "a", status: "added", added: 3, deleted: 1 },
       { path: "b", status: "deleted", added: 1, deleted: 4 },
     ]);
-    expect(result.chips).toEqual([{ id: "c1", title: "Chip", status: "done", branch: "agent/c", recap: "did it" }]);
+    expect(result.chips).toEqual([{ id: "c1", title: "Chip", status: "done", branch: "agent/c", recap: "did it", lengthCut: null }]);
     expect(result.usage).toEqual({ input: 2, output: 3, cacheRead: 3, cacheWrite: 4, totalTokens: 12 });
     expect(result.errors).toEqual([{ code: "llm_error", detail: "x" }]);
     expect(result.outcome).toBe("error");
@@ -128,6 +128,52 @@ describe("runCli in machine mode", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  test("a reply cut by the length limit (POLISH-243): exit 0, lengthCut in --json, a lengthCut event in --json-stream, a line for people", async () => {
+    llm.reply(
+      { thinking: ["weighing it"], text: ["Sure"], length: true, usage: { output: 8192 } },
+      { text: ["Half of the ans"], length: true, usage: { output: 300 } },
+      { text: ["Done."] },
+    );
+    expect(await cli(["--cwd", ".", "--in-place", "--json", "go"])).toBe(0);
+    const r = result();
+    expect(r).toMatchObject({ outcome: "done", status: "done", text: "Sure", lengthCut: { tokens: 8192, reasoning: true } });
+    const id = r.sessionId!;
+    output = "";
+    expect(await cli(["--session", id, "--json-stream", "continue"])).toBe(0);
+    const stream = events();
+    expect(stream.filter((e) => e.type === "lengthCut")).toEqual([{ type: "lengthCut", tokens: 300 }]);
+    expect(stream.at(-1)).toMatchObject({ type: "result", lengthCut: { tokens: 300 } });
+    // A turn that ends normally has none, in a readable run too.
+    output = "";
+    expect(await cli(["--session", id, "--json", "continue"])).toBe(0);
+    expect(result().lengthCut).toBeNull();
+  });
+
+  test("a refused command keeps an earlier turn's cut out of its result (codex round 1)", async () => {
+    llm.reply({ text: ["Half"], length: true, usage: { output: 10 } });
+    expect(await cli(["--cwd", ".", "--in-place", "--json", "go"])).toBe(0);
+    const id = result().sessionId!;
+    output = "";
+    expect(await cli(["--resume", id, "--json"])).toBe(2);
+    expect(result()).toMatchObject({ errors: [{ code: "not_resumable" }], lengthCut: null });
+  });
+
+  test("a turn after the cut one clears it from the result (codex round 2)", () => {
+    const r = new MachineReport("json", () => {});
+    const meta = (status: SessionMeta["status"], extra: Partial<SessionMeta> = {}) => ({ id: "s", status, model: { connectionId: "c", modelId: "m" }, ...extra }) as SessionMeta;
+    r.finished(meta("done", { lengthCut: { tokens: 5 } }));
+    expect(r.result(0).lengthCut).toEqual({ tokens: 5 });
+    r.meta(meta("running", { lengthCut: { tokens: 5 } }));
+    expect(r.result(0).lengthCut).toBeNull();
+  });
+
+  test("a reply cut by the length limit in a readable run: the [cut] line says what and how to go on", async () => {
+    llm.reply({ thinking: ["weighing it"], length: true, usage: { output: 8192 } });
+    expect(await cli(["--cwd", ".", "--in-place", "go"])).toBe(0);
+    const id = manager.list()[0]!.id;
+    expect(output).toContain(`[cut] the reply hit the reply length limit (8192 tokens): the model spent the whole limit on reasoning. Continue: gremlin --session ${id} "continue"`);
+  });
+
   test("exit 0, --json: one result object with the final answer, usage, role and model; nothing else on stdout", async () => {
     llm.reply(
       { text: ["Looking."], toolCalls: [{ name: "read", args: { path: "a.txt" } }], usage: { input: 10, output: 5, totalTokens: 15 } },
@@ -151,6 +197,7 @@ describe("runCli in machine mode", () => {
       usage: { input: 30, output: 12, cacheRead: 3, cacheWrite: 0, totalTokens: 45 },
       denials: [],
       errors: [],
+      lengthCut: null,
     });
     // The control character reaches stdout escaped by JSON, not raw.
     expect(output).not.toContain("\x1b");

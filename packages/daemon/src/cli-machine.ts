@@ -1,7 +1,7 @@
 // Machine mode of the CLI (CLI-235): `--json` prints one result object at the end, `--json-stream` prints NDJSON
 // events as they come and the same result as its last line. The shapes are documented in the CLI help (cli.ts,
 // USAGE) and SPEC 10.1; change them only by adding fields.
-import type { ChangedFile, PermissionRequest, QuestionRequest, RoleId, RoleSwitchRequest, SessionMeta, SessionModelRef, SessionStatus, TokenUsage, TurnChanges, UserError } from "./protocol.ts";
+import type { ChangedFile, LengthCut, PermissionRequest, QuestionRequest, RoleId, RoleSwitchRequest, SessionMeta, SessionModelRef, SessionStatus, TokenUsage, TurnChanges, UserError } from "./protocol.ts";
 
 export type MachineFormat = "json" | "stream";
 
@@ -78,6 +78,8 @@ export interface ResultChip {
   status: SessionStatus;
   branch: string | null;
   recap: string;
+  /** Its turn ended `done` on a reply cut by the reply length limit (POLISH-243); null when not. */
+  lengthCut: LengthCut | null;
 }
 
 /** The final result object (`--json`, and the `result` event of `--json-stream`). */
@@ -102,6 +104,8 @@ export interface MachineResult {
   usage: TokenUsage;
   denials: Denial[];
   errors: ResultError[];
+  /** The session's turn ended `done` on a reply cut by the reply length limit (POLISH-243); null when not. */
+  lengthCut: LengthCut | null;
 }
 
 /**
@@ -119,6 +123,7 @@ export class MachineReport {
   role: RoleId | null = null;
   model: SessionModelRef | null = null;
   text = "";
+  lengthCut: LengthCut | null = null;
   readonly denials: Denial[] = [];
   readonly errors: ResultError[] = [];
   private readonly changes = new Map<string, ChangedFile>();
@@ -147,12 +152,19 @@ export class MachineReport {
     this.status = s.status;
     this.role = s.role ?? null;
     this.model = s.model ? { connectionId: s.model.connectionId, modelId: s.model.modelId } : null;
+    // Another turn started (a chip's report, codex round 2): the cut of the one before is no longer the result.
+    if (s.status !== "done") this.lengthCut = null;
+  }
+
+  /** The turn this run waited for ended `done` (POLISH-243): its length cut, null when not cut. */
+  finished(s: SessionMeta): void {
+    this.lengthCut = s.status === "done" && s.lengthCut ? { ...s.lengthCut } : null;
   }
 
   /** A chip of the session (its `session` event); a status change is a `chip` event. */
   chip(s: SessionMeta): void {
     const before = this.chips.get(s.id);
-    const chip: ResultChip = { id: s.id, title: s.title, status: s.status, branch: s.branch, recap: s.recap };
+    const chip: ResultChip = { id: s.id, title: s.title, status: s.status, branch: s.branch, recap: s.recap, lengthCut: s.status === "done" && s.lengthCut ? { ...s.lengthCut } : null };
     this.chips.set(s.id, chip);
     if (before?.status !== chip.status) this.event("chip", { ...chip });
   }
@@ -226,6 +238,7 @@ export class MachineReport {
       usage: { ...this.usage },
       denials: [...this.denials],
       errors: [...this.errors],
+      lengthCut: this.lengthCut,
     };
   }
 
