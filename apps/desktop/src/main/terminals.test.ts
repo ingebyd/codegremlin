@@ -58,11 +58,10 @@ beforeEach(() => {
       return pty;
     },
     folderOf: (id) => sessions.get(id) ?? null,
-    shell: () => "/bin/sh",
     // A known prompt: no inherited prompt hook or startup file may change it (the size test waits for it).
-    env: () => {
+    shell: () => {
       const { PROMPT_COMMAND: _hook, ENV: _startup, ...env } = terminalEnv();
-      return { ...env, PS1: "$ " };
+      return { file: "/bin/sh", args: ["-l"], env: { ...env, PS1: "$ " }, name: "sh" };
     },
     killAfterMs: 500,
   });
@@ -104,8 +103,7 @@ describe("start", () => {
         throw new Error("posix_spawnp failed.");
       },
       folderOf: () => folder,
-      shell: () => "/bin/sh",
-      env: () => ({}),
+      shell: () => ({ file: "/bin/sh", args: ["-l"], env: {}, name: "sh" }),
     });
     expect(m.open(new Owner(1), "s1", 80, 24)).toEqual({ ok: false, code: "spawn_failed", detail: "posix_spawnp failed." });
   });
@@ -175,6 +173,31 @@ describe("ending", () => {
     expect(owner.exits.has(kept)).toBe(false);
   });
 
+  test("closeSession waits for every shell of the session, also one already closing and one of another window (WIN-247)", async () => {
+    const a = new Owner(1);
+    const b = new Owner(2);
+    const closing = opened(manager.open(a, "s1", 80, 24));
+    const elsewhere = opened(manager.open(b, "s1", 80, 24));
+    const kept = opened(manager.open(a, "s2", 80, 24));
+    manager.close(a, closing);
+    await manager.closeSession("s1");
+    expect([a.exits.has(closing), b.exits.has(elsewhere), a.exits.has(kept)]).toEqual([true, true, false]);
+    expect(manager.size).toBe(1);
+    await manager.closeSession("none");
+  });
+
+  test("closeSession does not wait for ever; what node-pty keeps is released once the shell exited", async () => {
+    let exit!: (e: { exitCode: number }) => void;
+    const pty = { pid: 1, kill: () => {}, onData: () => ({ dispose() {} }), onExit: (l: typeof exit) => ((exit = l), { dispose() {} }) } as unknown as PtyLike;
+    const released: PtyLike[] = [];
+    const stuck = new TerminalManager({ spawn: () => pty, folderOf: () => folder, shell: () => ({ file: "/bin/sh", args: [], env: {}, name: "sh" }), release: (p) => void released.push(p) });
+    opened(stuck.open(new Owner(1), "s1", 80, 24));
+    await stuck.closeSession("s1", 20);
+    expect(released).toEqual([]);
+    exit({ exitCode: 0 });
+    expect(released).toEqual([pty]);
+  });
+
   test("quit: every shell ends, then no new one opens", async () => {
     const owner = new Owner(1);
     opened(manager.open(owner, "s1", 80, 24));
@@ -195,8 +218,10 @@ describe("ending", () => {
 });
 
 test("environment and shell: no Electron variables, a terminal type, a UTF-8 locale; $SHELL when it runs", () => {
-  const env = terminalEnv({ PATH: "/usr/bin", ELECTRON_RUN_AS_NODE: "1", ELECTRON_RENDERER_URL: "http://x" });
+  const env = terminalEnv({ PATH: "/usr/bin", ELECTRON_RUN_AS_NODE: "1", ELECTRON_RENDERER_URL: "http://x", GREMLIN_TOKEN: "secret", GREMLIN_PORT: "1" });
   expect(env).toEqual({ PATH: "/usr/bin", TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "CodeGremlin", LANG: "en_US.UTF-8" });
+  // It is the user's own shell: its settings stay.
+  expect(terminalEnv({ CDPATH: "/w", GREMLIN_HOME: "/h" })).toMatchObject({ CDPATH: "/w", GREMLIN_HOME: "/h" });
   expect(terminalEnv({ LANG: "ru_RU.UTF-8" }).LANG).toBe("ru_RU.UTF-8");
   expect(userShell({ SHELL: "/bin/sh" })).toBe("/bin/sh");
   expect(userShell({ SHELL: "/no/such/shell" })).not.toBe("/no/such/shell");
@@ -216,7 +241,7 @@ test("flow control: a shell that runs ahead of its screen pauses until the scree
     pause: () => void calls.push("pause"),
     resume: () => void calls.push("resume"),
   };
-  const m = new TerminalManager({ spawn: () => fakePty, folderOf: () => folder, shell: () => "/bin/sh", env: () => ({}) });
+  const m = new TerminalManager({ spawn: () => fakePty, folderOf: () => folder, shell: () => ({ file: "/bin/sh", args: ["-l"], env: {}, name: "sh" }) });
   const owner = new Owner(1);
   const other = new Owner(2);
   const id = opened(m.open(owner, "s1", 80, 24));

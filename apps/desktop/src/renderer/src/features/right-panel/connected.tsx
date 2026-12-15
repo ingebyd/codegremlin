@@ -18,7 +18,7 @@ import { settingsActions, useSettingsStore } from "@/features/settings/settingsS
 import { canCompact, compactSession } from "@/features/compaction/actions";
 import { useOpenSessionId } from "@/app/openSession";
 import { useModelCatalog } from "@/features/composer/catalog";
-import { projectKey, splitPath, tildify } from "@/features/sidebar/tree";
+import { splitPath, tildify } from "@/features/sidebar/tree";
 import { ContextBlock } from "./ContextBlock";
 import { ToolsBlock } from "./ToolsBlock";
 import { ToolGroupsBlock } from "./ToolGroupsBlock";
@@ -39,6 +39,7 @@ import { CanvasTab } from "@/features/canvas/CanvasTab";
 import { CanvasHeaderSlot } from "@/features/canvas/headerToolbar";
 import { BrowserTab, BrowserTabStrip } from "@/features/browser/BrowserTab";
 import { browserAvailable } from "@/features/browser/store";
+import { lastPart } from "@/paths";
 import { PANEL_WIDTH, panelActions, panelMaxWidth, panelWidth, usePanelStore, type PanelTabId } from "./panelStore";
 
 function useWindowWidth(): number {
@@ -214,7 +215,7 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
 
   const root = session ? session.repoRoot : null;
   const home = window.agent?.homeDir || undefined;
-  const project = root ? splitPath(projectKey(root)) : null;
+  const project = root ? splitPath(root) : null;
   // A chat (POLISH-113), open or new: «Среда» with the model, «Контекст» and «Инструменты»; no computer, folder,
   // branch, worktree, changes or terminal.
   const newChat = useSidebarStore((x) => x.mode === "chat");
@@ -353,5 +354,5 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
 
 /** «s_7f3a»: the worktree's own folder (`<GREMLIN_HOME>/worktrees/<repo>/<session-id>`), as on the design. */
 export function worktreeName(path: string): string {
-  return path.split("/").filter(Boolean).at(-1) ?? path;
+  return lastPart(path);
 }

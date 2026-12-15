@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile, open as openFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonError } from "./errors.ts";
@@ -38,6 +38,38 @@ async function open() {
 }
 
 describe("FileKeyStore", () => {
+  test("where file modes protect nothing (Windows): the access list is checked at the start, and set before the key is in the new file", async () => {
+    await mkdir(home, { mode: 0o755 });
+    const made: string[] = [];
+    const protect = async (file: string) => `${file} was open to others`;
+    const make = async (file: string, mode: number) => {
+      made.push(file);
+      return { file: await openFile(file, "wx", mode), open: null };
+    };
+    await writeFile(path, `{"keys":{"a":"k"}}`, { mode: 0o644 });
+    const { store, warnings } = await FileKeyStore.open(path, { fileModes: false, protect, make });
+    expect(warnings).toEqual([`${path} was open to others`]);
+    expect(await mode(path)).toBe(0o644);
+    await store.set("b", "sk-fake-2");
+    expect(made).toHaveLength(1);
+    expect(made[0]).toStartWith(path);
+    expect(await store.get("b")).toBe("sk-fake-2");
+  });
+
+  test("a file that cannot be closed (a FAT drive) still keeps the key, and the warning has no key in it", async () => {
+    const said: string[] = [];
+    const warn = console.warn;
+    console.warn = (line: string) => void said.push(line);
+    try {
+      const { store } = await FileKeyStore.open(path, { fileModes: false, protect: async () => null, make: async (file, mode) => ({ file: await openFile(file, "wx", mode), open: "is not protected: FAT" }) });
+      await store.set("a", "sk-fake-1");
+      expect(await store.get("a")).toBe("sk-fake-1");
+    } finally {
+      console.warn = warn;
+    }
+    expect(said).toEqual(["is not protected: FAT"]);
+  });
+
   test("no file: no keys; the first key makes the folder 0700 and the file 0600", async () => {
     const { store, warnings } = await open();
     expect(warnings).toEqual([]);

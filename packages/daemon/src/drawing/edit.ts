@@ -7,12 +7,13 @@
 // the change, like after `design_write`.
 import { randomBytes } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { chmod, open, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, open, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { Type } from "typebox";
 import { resolveDesignPath, type DesignPathError } from "../design-path.ts";
-import { textResult, throwIfAborted, withFileLock } from "../tools/common.ts";
+import { platform } from "../platform/index.ts";
+import { explainFileError, textResult, throwIfAborted, withFileLock } from "../tools/common.ts";
 import { editElement, insertHtml, removeElement, trimSelector, type AttrValue, type EditOutcome, type InsertPosition } from "./html-edit.ts";
 import type { AfterWriteResult, HtmlAfterWrite } from "./write.ts";
 
@@ -106,9 +107,10 @@ async function replaceFile(path: string, text: string, mode: number): Promise<vo
   try {
     await writeFile(temp, text, { encoding: "utf8", mode: 0o600, flag: "wx" });
     await chmod(temp, mode & 0o7777);
-    await rename(temp, path);
+    await platform.replaceFile(temp, path);
   } catch (err) {
     await unlink(temp).catch(() => {});
+    explainFileError(err, basename(path));
     throw err;
   }
 }

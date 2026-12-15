@@ -1,5 +1,5 @@
 // Rules of the Auto mode (allowlist, denylist) and project rules from «Всегда» (SPEC 7).
-import { basename, dirname } from "node:path";
+import { platform, type CommandRules } from "../platform/index.ts";
 import type { PermissionRule } from "../protocol.ts";
 
 /**
@@ -88,49 +88,61 @@ export const DEFAULT_DENY: readonly string[] = [
   "reboot",
   "npm publish",
   "pnpm publish",
+  // Tools of this system that change it (WIN-248).
+  ...platform.commands.deny,
 ];
 
-/** Folders of system programs: `/usr/bin/git` is `git`. */
-const SYSTEM_BIN = new Set(["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/sbin", "/usr/sbin"]);
-
 /** The name a rule sees for the program word: the base name of a system program, else as written. */
-export function programName(word: string): string {
-  return word.includes("/") && SYSTEM_BIN.has(dirname(word)) ? basename(word) : word;
-}
-
-/** Whether `word` names a program in a system folder (not a file the project could have written). */
-export function isSystemProgram(word: string): boolean {
-  return word.includes("/") && SYSTEM_BIN.has(dirname(word));
-}
+export const programName = (word: string, commands: CommandRules = platform.commands): string => commands.programName(word);
 
 export function patternWords(pattern: string): string[] {
   return pattern.trim().split(/\s+/).filter(Boolean);
 }
 
+/** The words of a pattern somebody typed as rules are kept: on Windows `GIT.EXE status` is `git status`. */
+export const keptPattern = (pattern: string, commands: CommandRules = platform.commands): string => commands.pattern(patternWords(pattern)).join(" ");
+
 /** A well-formed rule pattern: words without quotes or shell syntax. */
-export function isValidPattern(pattern: string): boolean {
-  const words = patternWords(pattern);
+export function isValidPattern(pattern: string, commands: CommandRules = platform.commands): boolean {
+  const words = commands.pattern(patternWords(pattern));
   return words.length > 0 && words.every((w) => !/[\s'"`$;&|<>()\\*?[\]{}]/.test(w));
 }
 
 /** Allowlist and project rules: `argv` starts with the pattern's words. */
-export function startsWith(argv: readonly string[], prefix: readonly string[]): boolean {
+export function startsWith(argv: readonly string[], prefix: readonly string[], commands: CommandRules = platform.commands): boolean {
   if (prefix.length === 0 || argv.length < prefix.length) return false;
   // Both sides by program name: a pattern may spell `/usr/bin/git` too.
-  if (programName(argv[0]!) !== programName(prefix[0]!)) return false;
-  for (let i = 1; i < prefix.length; i++) if (argv[i] !== prefix[i]) return false;
+  if (!commands.sameProgram(programName(argv[0]!, commands), programName(prefix[0]!, commands))) return false;
+  for (let i = 1; i < prefix.length; i++) if (!commands.sameWord(argv[i]!, prefix[i]!)) return false;
   return true;
 }
+
+/** Short options that take the rest of their word as a value, by program. */
+const VALUE_LETTERS: Record<string, string> = { grep: "ABCDdefmX", rg: "ABCEMTdefgjmrt", ls: "ITw", file: "FPem" };
 
 /**
  * Arguments that make an allowed program run other programs or write where it should not: such a
  * call is not "safe" even when its prefix is allowed.
  */
-export function hasUnsafeArgs(argv: readonly string[]): boolean {
-  const name = programName(argv[0] ?? "");
+export function hasUnsafeArgs(argv: readonly string[], commands: CommandRules = platform.commands): boolean {
+  const name = programName(argv[0] ?? "", commands);
   const args = argv.slice(1);
   /** A short option cluster (`-Rn`) holding one of `letters`. */
-  const short = (letters: string) => args.some((a) => /^-[A-Za-z]+$/.test(a) && [...a.slice(1)].some((c) => letters.includes(c)));
+  const short = (letters: string) =>
+    args.some((a) => {
+      if (/^-[A-Za-z]+$/.test(a)) return [...a.slice(1)].some((c) => letters.includes(c));
+      if (!/^-[^-]/.test(a)) return false;
+      // With digits or a value attached (`-R5`, `-Lg*.ts`): the letters up to the first that takes the rest as its value.
+      const taking = VALUE_LETTERS[name] ?? "";
+      for (const c of a.slice(1)) {
+        if (letters.includes(c)) return true;
+        if (taking.includes(c)) return false;
+      }
+      return false;
+    });
+  /** One of these long options, also cut short as GNU programs and git take it (`--outp=x`). */
+  const long = (...names: string[]) => args.some((a) => a.length > 3 && a.startsWith("--") && names.some((n) => n.startsWith(a.split("=")[0]!)));
+  if (commands.unsafeArgs(name, args)) return true;
   switch (name) {
     case "find":
       // Following symlinks (`-L`, `-follow`) walks folders outside the worktree the check never saw.
@@ -138,14 +150,14 @@ export function hasUnsafeArgs(argv: readonly string[]): boolean {
     case "rg":
       // `--pre` and `--hostname-bin` run a program; `-z` runs decompressors on what it finds.
       return (
-        args.some((a) => /^--(pre|hostname-bin|follow|search-zip)(=|$)/.test(a)) || short("Lz")
+        args.some((a) => /^--(pre|hostname-bin|follow|search-zip)(=|$)/.test(a)) || short("Lz") || long("--pre", "--hostname-bin", "--follow", "--search-zip")
       );
     case "grep":
-      return args.some((a) => a === "--dereference-recursive") || short("R");
+      return args.some((a) => a === "--dereference-recursive") || short("R") || long("--dereference-recursive");
     case "ls":
-      return short("L") || args.includes("--dereference");
+      return short("L") || args.includes("--dereference") || long("--dereference", "--dereference-command-line");
     case "git":
-      return args.some((a) => a === "--ext-diff" || a.startsWith("--output") || a === "-c" || a.startsWith("--exec"));
+      return args.some((a) => a === "--ext-diff" || a.startsWith("--output") || a === "-c" || a.startsWith("--exec")) || long("--ext-diff", "--output", "--exec");
     case "make": {
       // One goal at most: `make test deploy` also runs `deploy`.
       const goals = args.filter((a) => !a.startsWith("-") && !a.includes("="));
@@ -155,9 +167,9 @@ export function hasUnsafeArgs(argv: readonly string[]): boolean {
       return args.some((a) => /^--?(exec|toolexec)(=|$)/.test(a));
     // Options that read a list of more paths from a file: those paths were never checked.
     case "file":
-      return args.some((a) => a === "--files-from" || a.startsWith("--files-from=")) || short("f");
+      return args.some((a) => a === "--files-from" || a.startsWith("--files-from=")) || short("f") || long("--files-from");
     case "wc":
-      return args.some((a) => a.startsWith("--files0-from"));
+      return args.some((a) => a.startsWith("--files0-from")) || long("--files0-from");
     case "tree":
       // `-o file` writes its output to a file anywhere.
       return short("lo") || args.some((a) => a.startsWith("--fromfile"));
@@ -168,7 +180,7 @@ export function hasUnsafeArgs(argv: readonly string[]): boolean {
 
 /** Options of a program that take the next word as their value (so it is not the subcommand). */
 const VALUE_OPTIONS: Record<string, Set<string>> = {
-  git: new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"]),
+  git: new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--attr-source"]),
   npm: new Set(["--prefix", "-C", "--workspace", "-w"]),
   pnpm: new Set(["--dir", "-C", "--filter", "-F"]),
 };
@@ -183,12 +195,14 @@ const FLAG_ALIASES: Record<string, Record<string, string>> = {
  * Denylist: the program matches, each word of the pattern that is not a flag is the next positional
  * argument (`git push` matches `git -C x push`), and every flag of the pattern is present.
  */
-export function denyMatches(argv: readonly string[], pattern: readonly string[]): boolean {
+export function denyMatches(argv: readonly string[], pattern: readonly string[], commands: CommandRules = platform.commands): boolean {
   if (pattern.length === 0 || argv.length === 0) return false;
-  const name = programName(argv[0]!);
-  if (name !== programName(pattern[0]!)) return false;
+  const name = commands.dangerName(argv[0]!);
+  if (name !== commands.dangerName(pattern[0]!)) return false;
   const valueOpts = VALUE_OPTIONS[name] ?? new Set<string>();
   const aliases = FLAG_ALIASES[name] ?? {};
+  // GNU programs and git take a long option cut short: `rm --recur`, `git reset --har`.
+  const meant = (given: string, full: string) => given === full || (given.length > 2 && full.startsWith(given));
   const positionals: string[] = [];
   const shortFlags = new Set<string>();
   const longFlags = new Set<string>();
@@ -206,8 +220,7 @@ export function denyMatches(argv: readonly string[], pattern: readonly string[])
     const long = a.startsWith("--") ? a.split("=")[0]! : null;
     if (long !== null) {
       longFlags.add(long);
-      const alias = aliases[long];
-      if (alias) shortFlags.add(alias);
+      for (const [full, alias] of Object.entries(aliases)) if (full.startsWith("--") && meant(long, full)) shortFlags.add(alias);
       if (valueOpts.has(long) && !a.includes("=")) i++;
       continue;
     }
@@ -222,7 +235,7 @@ export function denyMatches(argv: readonly string[], pattern: readonly string[])
   let next = 0;
   for (const p of pattern.slice(1)) {
     if (p.startsWith("--")) {
-      if (!longFlags.has(p)) return false;
+      if (![...longFlags].some((l) => meant(l, p))) return false;
     } else if (p.startsWith("-")) {
       for (const c of p.slice(1)) if (!shortFlags.has(aliases[`-${c}`] ?? c)) return false;
     } else {
@@ -265,8 +278,8 @@ const WITH_SUBCOMMANDS = new Set([
  * The rule «Всегда» adds for a command: its program and subcommand (`bun test src/a.test.ts` gives
  * `bun test`, `npm run build` gives `npm run build`), never its file arguments.
  */
-export function commandRule(argv: readonly string[]): PermissionRule {
-  const words = [programName(argv[0]!)];
+export function commandRule(argv: readonly string[], commands: CommandRules = platform.commands): PermissionRule {
+  const words = [programName(argv[0]!, commands)];
   const sub = (w: string | undefined): boolean => w !== undefined && /^[A-Za-z][A-Za-z0-9:_-]*$/.test(w);
   if (WITH_SUBCOMMANDS.has(words[0]!) && sub(argv[1])) {
     words.push(argv[1]!);

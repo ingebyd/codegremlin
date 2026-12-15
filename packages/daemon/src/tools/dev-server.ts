@@ -57,7 +57,7 @@ export function createDevServerTool(manager: DevServerManager, sessionId: string
           case "start": {
             if (!args.command?.trim()) throw new DevServerError("start needs command");
             const dir = args.cwd ? resolvePath(cwd, args.cwd) : cwd;
-            const { server, reused } = await manager.start(sessionId, { command: args.command, cwd: dir, ...(args.port !== undefined ? { port: args.port } : {}) }, signal);
+            const { server, reused } = await manager.start(sessionId, { command: args.command, cwd: dir, project: cwd, ...(args.port !== undefined ? { port: args.port } : {}) }, signal);
             let text = `${reused ? "Already running" : "Started"}: ${server.id} at ${server.url}\n\`${server.command}\` in ${server.cwd}`;
             if (options.browser && server.url) text += `\n${browserHint(server.url)}`;
             return textResult(text, { servers: [server] });

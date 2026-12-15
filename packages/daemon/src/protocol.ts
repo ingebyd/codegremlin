@@ -398,6 +398,11 @@ export type ErrorCode =
   | "no_model"
   /** The session record could not be removed from disk; retry is possible. params: { id } */
   | "delete_failed"
+  /**
+   * A folder to remove (a worktree, a session's own folder) is held by an open file or a program running in it (Windows).
+   * Nothing was removed; retry is possible. params: { path }
+   */
+  | "folder_in_use"
   /** A finished run could not be saved to disk; `detail` has the reason. params: { id } */
   | "save_failed"
   /** The daemon is stopping and takes no new work. */
@@ -1817,6 +1822,8 @@ export interface DiscoveredServer {
 export interface LanScan {
   /** `cancelled`: ended early; `servers` is what it had found. */
   state: "running" | "done" | "cancelled";
+  /** With `cancelled` (WIN-245): not by the user, the search itself failed, such as the system not telling its networks. */
+  failed?: true;
   /** Addresses asked so far, of `total`. */
   checked: number;
   total: number;

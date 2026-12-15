@@ -7,21 +7,24 @@
 // is not blocked). A session with chips is deleted with `withChips` and the ids of the chips it named.
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { BranchStatus, SessionMeta } from "@code-gremlin/client";
+import type { BranchStatus, ClientError, SessionMeta } from "@code-gremlin/client";
 import { useDaemonClient, useSessions } from "@code-gremlin/client/react";
 import { getOpenSessionId, openSession } from "@/app/openSession";
 import { DeleteSessionDialog, type DeleteOption } from "@/features/sidebar/DeleteSessionDialog";
 import { tildify } from "@/features/sidebar/tree";
+import { pathSlash } from "@/paths";
 
 export interface ConnectedDeleteDialogProps {
   session: SessionMeta;
   /** The delete command is in flight. */
   pending: boolean;
+  /** The daemon's refusal of the last try. */
+  error?: ClientError | null;
   onConfirm(options: { removeWorktree?: boolean; removeBranch?: boolean; withChips?: boolean; chipIds?: string[]; removeScratch?: boolean }): void;
   onCancel(): void;
 }
 
-export function ConnectedDeleteDialog({ session, pending, onConfirm, onCancel }: ConnectedDeleteDialogProps) {
+export function ConnectedDeleteDialog({ session, pending, error, onConfirm, onCancel }: ConnectedDeleteDialogProps) {
   const { t } = useTranslation();
   const client = useDaemonClient();
   const sessions = useSessions();
@@ -92,6 +95,10 @@ export function ConnectedDeleteDialog({ session, pending, onConfirm, onCancel }:
     };
   }
 
+  // A folder a program holds (Windows): the session's own, or a chip's, whose refusal names the chip.
+  const heldBy = error?.code === "chip_delete_failed" && error.params?.code === "folder_in_use" ? chips.find((x) => x.id === error.params?.id) : undefined;
+  const heldFolder = error?.code === "folder_in_use" ? String(error.params?.path ?? session.cwd) : heldBy ? (heldBy.worktree ?? heldBy.cwd) : null;
+
   const body = isChip
     ? t("deleteDialog.chipBody", { parent: parent?.title ?? t("chips.unknown") })
     : chips.length > 0
@@ -110,6 +117,7 @@ export function ConnectedDeleteDialog({ session, pending, onConfirm, onCancel }:
       branch={branch}
       pending={pending}
       // A chip launched while the dialog is open brings a new check: chosen branches wait for it.
+      error={heldFolder ? t("deleteDialog.folderInUse", { path: tildify(heldFolder, home) }) : undefined}
       confirmDisabled={removeWorktree && removeBranch && checking}
       onConfirm={() =>
         onConfirm({
@@ -185,11 +193,11 @@ function useBranchStatuses(
 
 /** The folder that holds all the paths («~/.code-gremlin/worktrees/coding-agent»). */
 export function commonDir(paths: readonly string[]): string {
-  const split = paths.map((p) => p.split("/"));
+  const split = paths.map((p) => p.split(pathSlash()));
   const first = split[0] ?? [];
   let n = 0;
   while (n < first.length - 1 && split.every((parts) => parts.length - 1 > n && parts[n] === first[n])) n++;
-  return first.slice(0, n).join("/") || "/";
+  return first.slice(0, n).join(pathSlash()) || pathSlash();
 }
 
 /**

@@ -1,11 +1,15 @@
 import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { Type } from "typebox";
+import { platform } from "../platform/index.ts";
 import {
   MAX_OUTPUT_BYTES,
+  explainFileError,
+  fileOp,
   formatBytes,
   fullPathsNote,
+  statFile,
   toolPath,
   textResult,
   throwIfAborted,
@@ -37,9 +41,9 @@ export interface FileLine {
 /**
  * Lines of a file without their line breaks (LF or CRLF). Memory stays bounded: a line
  * longer than `maxLineBytes` is cut to its head (on a character boundary) while the rest of
- * it is skipped, so a huge single-line file does not get buffered whole.
+ * it is skipped, so a huge single-line file does not get buffered whole. `shown`: the path as an error names it.
  */
-export async function* readLines(path: string, maxLineBytes: number): AsyncGenerator<FileLine> {
+export async function* readLines(path: string, maxLineBytes: number, shown = path): AsyncGenerator<FileLine> {
   let parts: Buffer[] = [];
   let size = 0;
   let pending = false;
@@ -68,14 +72,20 @@ export async function* readLines(path: string, maxLineBytes: number): AsyncGener
     parts.push(kept);
     size += kept.length;
   };
-  for await (const chunk of createReadStream(path) as AsyncIterable<Buffer>) {
-    let from = 0;
-    for (let nl = chunk.indexOf(0x0a); nl !== -1; nl = chunk.indexOf(0x0a, from)) {
-      append(chunk.subarray(from, nl));
-      yield finish();
-      from = nl + 1;
+  try {
+    await platform.readable(path);
+    for await (const chunk of createReadStream(path) as AsyncIterable<Buffer>) {
+      let from = 0;
+      for (let nl = chunk.indexOf(0x0a); nl !== -1; nl = chunk.indexOf(0x0a, from)) {
+        append(chunk.subarray(from, nl));
+        yield finish();
+        from = nl + 1;
+      }
+      if (from < chunk.length) append(chunk.subarray(from));
     }
-    if (from < chunk.length) append(chunk.subarray(from));
+  } catch (err) {
+    explainFileError(err, shown);
+    throw err;
   }
   if (pending) yield finish();
 }
@@ -89,7 +99,7 @@ export function createReadTool(opts: ToolOptions): AgentTool<typeof parameters, 
     async execute(_id, { path, offset, limit }, signal) {
       throwIfAborted(signal);
       const abs = toolPath(opts, path);
-      const info = await stat(abs).catch(() => null);
+      const info = await statFile(abs, path);
       if (!info) throw new Error(`File not found: ${path}`);
       if (info.isDirectory()) throw new Error(`${path} is a directory, not a file`);
       // A FIFO or device would block the read and hold the run slot.
@@ -107,7 +117,7 @@ export function createReadTool(opts: ToolOptions): AgentTool<typeof parameters, 
       let full = false;
       let partialLine = false;
       let totalLines = 0;
-      for await (const { text: line, clipped } of readLines(abs, MAX_OUTPUT_BYTES)) {
+      for await (const { text: line, clipped } of readLines(abs, MAX_OUTPUT_BYTES, path)) {
         // The scan runs to the end to count lines: stop it when the run is stopped.
         throwIfAborted(signal);
         totalLines++;
@@ -176,7 +186,7 @@ export async function readRawText(
 ): Promise<string> {
   throwIfAborted(signal);
   const abs = toolPath(typeof where === "string" ? { cwd: where } : where, path);
-  const info = await stat(abs).catch(() => null);
+  const info = await statFile(abs, path);
   if (!info) throw new Error(`File not found: ${path}`);
   if (info.isDirectory()) throw new Error(`${path} is a directory, not a file`);
   if (!info.isFile()) throw new Error(`${path} is not a regular file`);
@@ -184,7 +194,8 @@ export async function readRawText(
   const whole = range.offset === undefined && range.limit === undefined;
   if (whole && info.size > maxBytes) throw tooBig();
   if (info.size > MAX_RAW_FILE_BYTES) throw new Error(`${path} is larger than ${formatBytes(MAX_RAW_FILE_BYTES)}: use bash to read parts of it`);
-  const bytes = await readFile(abs);
+  await platform.readable(abs);
+  const bytes = await fileOp(path, () => readFile(abs));
   throwIfAborted(signal);
   let text: string;
   try {

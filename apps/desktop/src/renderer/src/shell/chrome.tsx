@@ -23,7 +23,7 @@ export function TrafficLights() {
 
 /**
  * The traffic lights themselves, at their fixed point of the window (`TRAFFIC_LIGHTS` in
- * src/main/window.ts). Native in the app, so this draws them only in the stand, above everything
+ * src/main/platform.ts). Native in the app, so this draws them only in the stand, above everything
  * the page shows, as macOS does.
  */
 export function WindowLights() {

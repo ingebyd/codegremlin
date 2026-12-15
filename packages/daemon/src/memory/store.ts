@@ -3,9 +3,10 @@
 // argument never becomes a path. Writes are atomic (temp file in the same folder, fsync, rename) and synchronous: the
 // files are small, and a read-change-write never interleaves with another session's, so both keep their lines. Each
 // file has a size limit.
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
+import { platform } from "../platform/index.ts";
 import { gremlinHome } from "../store.ts";
 
 export const MEMORY_FILES = ["owner.md", "projects.md"] as const;
@@ -197,7 +198,7 @@ export class MemoryStore {
       } finally {
         closeSync(fd);
       }
-      renameSync(tmp, path);
+      platform.replaceFileSync(tmp, path);
     } catch (err) {
       try {
         unlinkSync(tmp);

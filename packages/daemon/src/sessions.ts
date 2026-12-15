@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { lstat, mkdir, realpath, rm } from "node:fs/promises";
+import { existsSync, lstatSync, mkdirSync } from "node:fs";
+import { lstat, mkdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
@@ -55,6 +55,7 @@ import {
 import { DEFAULT_THRESHOLD } from "./compaction/settings.ts";
 import { connectionLimit, connectionName, urlOf, type ConnectionConfig } from "./connections.ts";
 import { DaemonError, encodeUserError, isOwnError, llmError, toUserError } from "./errors.ts";
+import { platform, type ProcessJob } from "./platform/index.ts";
 import { QueuedAgent } from "./queued-agent.ts";
 import {
   addWorktree,
@@ -74,6 +75,7 @@ import {
   isDirectory,
   branchTip,
   mergeBranch,
+  removeFolder,
   removeWorktree,
   unmergedCommitsOf,
   workTreeChanges,
@@ -239,8 +241,11 @@ import {
 } from "./changes.ts";
 import { CHIP_TITLE_MAX_TOKENS, CHIP_TITLE_TIMEOUT_MS, chipBrief, chipTitleContext, cleanChipTitle, fallbackChipTitle } from "./chip-start.ts";
 
+const { paths } = platform;
+const realpath = paths.real;
+
 /** Tool factory contract shared with CORE-002 (`src/tools/index.ts`). */
-export type ToolsFactory = (opts: { cwd: string; canEdit?: () => boolean; fullPaths?: boolean }) => AgentTool<any>[];
+export type ToolsFactory = (opts: { cwd: string; canEdit?: () => boolean; fullPaths?: boolean; keepJob?: (job: ProcessJob) => void }) => AgentTool<any>[];
 
 /** What a turn's start got from its model wait (CONN-140): `settle` ends a «model loading» status at the first output. */
 export interface ModelWake {
@@ -533,7 +538,7 @@ export interface SessionManagerOptions {
    */
   mcpServerRevision?: (ctx: { cwd: string; parentCwd?: string; scratch?: boolean; chat?: boolean }, server: string) => Promise<{ scope: McpScope; revision: string } | null>;
   /** A session's worktree was removed (its delete): the MCP servers running there can stop. */
-  onWorktreeRemoved?: (path: string) => void;
+  onWorktreeRemoved?: (path: string) => void | Promise<void>;
   /** The compaction method of the next compaction (M6), asked each time. Default: the summary. */
   compactionMethod?: () => CompactionMethod;
   /** Context fill, percent of the window, at which a session compacts before a request (M6). Default 80. */
@@ -1446,7 +1451,10 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     const chat = !parent && input.chat === true;
     const scratch = !parent && !chat && input.scratch === true;
     // Blank checks only: the path and the text are used exactly as the user gave them.
-    const picked = parent ? parent.meta.cwd : scratch || chat ? "" : absolutePath(input.cwd);
+    const folder = parent ? parent.meta.cwd : scratch || chat ? "" : paths.canonical(absolutePath(input.cwd));
+    // Where the system has one spelling nothing awaits, so a session in the folder itself is registered at once.
+    const picked = typeof folder === "string" ? folder : await folder;
+    this.assertOpen();
     const prompt = typeof input.prompt === "string" ? input.prompt : "";
     if (!prompt.trim() && pictures.length === 0) throw new DaemonError("prompt_required");
     const modelId = typeof input.model === "string" ? input.model.trim() : "";
@@ -1540,7 +1548,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
           // HEAD may hold a symlink where the user has a real folder: the agent must stay inside its worktree.
           const real = await realpath(cwd);
           const realRoot = await realpath(root);
-          if (real !== realRoot && !real.startsWith(realRoot + sep)) {
+          if (!paths.inside(real, realRoot)) {
             throw new DaemonError("git_failed", undefined, `${cwd} leads out of the worktree (${real})`);
           }
           stillWanted();
@@ -1772,6 +1780,11 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     if (s.meta.scratch) ensureScratchFolder(s.meta.cwd);
   }
 
+  /** What the daemon runs in a folder it is about to remove stops first, where a running program keeps the folder (Windows). */
+  private async releaseFolder(path: string): Promise<void> {
+    if (platform.openFilesHoldFolders) await this.opts.onWorktreeRemoved?.(path);
+  }
+
   /** The own folder of session `id` without a folder (POLISH-078): `<scratchDir>/<id>`. */
   private scratchFolderOf(id: string): string {
     return join(this.scratchDir, id);
@@ -1831,6 +1844,8 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       return;
     }
     if (wasQueued) {
+      // A turn an outage cut may have left programs running (Windows, WIN-247).
+      void this.devServers.endJobs(id);
       // A `compact` the queued turn would have done goes with it.
       for (const w of s.compactWaiters.splice(0)) w.reject(new DaemonError("aborted"));
       this.dropQueuedCompaction(s);
@@ -2193,6 +2208,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     const id = s.meta.id;
     this.removeFromQueue(id);
     s.deleted = true;
+    void this.devServers.endJobs(id);
     s.toolProgress.reset();
     s.unsubscribe();
     this.sessions.delete(id);
@@ -2585,9 +2601,11 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
           if (owned) s.ownedRepo = { path: repo, tip: tipNow };
           if (removeTree && worktree) {
             // Without the repository the folder goes alone: only the daemon's own folder of this session.
-            if (repo || (await this.isOwnWorktreeFolder(worktree, id))) {
-              await removeWorktree(repo, worktree);
-              this.opts.onWorktreeRemoved?.(worktree);
+            const own = await this.isOwnWorktreeFolder(worktree, id);
+            if (repo || own) {
+              await this.releaseFolder(worktree);
+              await removeWorktree(repo, worktree, own);
+              void this.opts.onWorktreeRemoved?.(worktree);
             }
             else console.warn(`[sessions] not removing ${worktree}: not this session's folder under ${this.worktreesDir}`);
           }
@@ -2610,14 +2628,16 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
         else if (state === "other") throw new DaemonError("scratch_failed", { path: dir }, "not a folder of its own under the data folder");
         else if (state === "own") {
           try {
-            await rm(dir, { recursive: true, force: true });
+            await this.releaseFolder(dir);
+            await removeFolder(dir);
           } catch (err) {
+            if (err instanceof DaemonError) throw err;
             throw new DaemonError("delete_failed", { id }, err instanceof Error ? err.message : String(err));
           }
         }
         // Global MCP servers that ran in its folder stop with it, also when the folder is already gone; never
         // through a link put in its place (that would stop another folder's servers).
-        if (dir === this.scratchFolderOf(id) && state !== "other") this.opts.onWorktreeRemoved?.(dir);
+        if (dir === this.scratchFolderOf(id) && state !== "other") void this.opts.onWorktreeRemoved?.(dir);
       }
       // A deleted chat leaves the search at once, its pieces and vectors (MEM-129): before the record goes, so a
       // delete the index refused fails and can be tried again.
@@ -2923,7 +2943,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     // Any session's folder counts as live, a project session opened on a folder left in `scratch/` included; so
     // does a folder holding one (its rules may be kept under the repository around it, codex round 2 of POLISH-084).
     const live = [...this.sessions.values()].flatMap((x) => (x.meta.chat ? [] : [x.meta.repoRoot, x.meta.cwd, ...(x.project ? [x.project] : [])]));
-    const inUse = (project: string) => live.some((p) => p === project || p.startsWith(project + sep));
+    const inUse = (project: string) => live.some((p) => paths.inside(p, project));
     // The rules of chats that are gone (POLISH-113) too.
     const chats = new Set([...this.sessions.values()].filter((x) => x.meta.chat).map((x) => chatRulesKey(x.meta.id)));
     for (const { project } of this.permissions.state().projects) {
@@ -3063,7 +3083,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
    */
   async gitInit(cwd: string): Promise<{ cwd: string; commit: string }> {
     this.assertOpen();
-    const dir = absolutePath(cwd);
+    const dir = await paths.canonical(absolutePath(cwd));
     const commit = await this.withGit(() => initRepo(dir));
     return { cwd: dir, commit };
   }
@@ -3118,11 +3138,11 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     if (this.lockedTrees.size === 0 || folderless(s.meta)) return false;
     let real = s.meta.cwd;
     try {
-      real = realpathSync(s.meta.cwd);
+      real = paths.realSync(s.meta.cwd);
     } catch {
       // A folder gone: its run fails on its own.
     }
-    for (const top of this.lockedTrees.keys()) if (real === top || real.startsWith(top + sep)) return true;
+    for (const top of this.lockedTrees.keys()) if (paths.inside(real, top)) return true;
     return false;
   }
 
@@ -3155,11 +3175,11 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     const inside = (p: string) => {
       let real = p;
       try {
-        real = realpathSync(p);
+        real = paths.realSync(p);
       } catch {
         // A folder gone: compared as it is.
       }
-      return real === lock || real.startsWith(lock + sep);
+      return paths.inside(real, lock);
     };
     for (const other of this.sessions.values()) {
       if (other === s || other.deleted || folderless(other.meta)) continue;
@@ -4057,6 +4077,11 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     // A browser action without a window (BRW-157): it fails now, and no card asks for something that cannot happen.
     if (this.opts.browserTools === true && isBrowserTool(tool) && !s.mcp?.calls.has(tool) && !this.browser.hasHost()) {
       return { block: true, reason: NO_BROWSER_TEXT };
+    }
+    // The same for a command on a computer that cannot run one (Windows without Git, WIN-247).
+    if (!s.mcp?.calls.has(tool) && (tool === "bash" || (tool === "dev_server" && (ctx.args as { action?: unknown } | null)?.action === "start"))) {
+      const why = platform.commandsUnavailable();
+      if (why) return { block: true, reason: why };
     }
     if (s.meta.permissionMode === "bypass") return undefined;
     const call = await this.callContext(s, tool, ctx.args, ctx.toolCall.id, signal);
@@ -5313,7 +5338,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     // A chat (POLISH-222) has them with full paths only, `bash` in the user's home folder.
     let live: LiveSession | undefined;
     const canEdit = () => live?.editMode !== "write";
-    const tools = this.toolsFactory(meta.chat ? { cwd: this.home, fullPaths: true, canEdit } : { cwd: meta.cwd, canEdit });
+    const tools = this.toolsFactory({ ...(meta.chat ? { cwd: this.home, fullPaths: true } : { cwd: meta.cwd }), canEdit, keepJob: (job) => this.devServers.keepJob(meta.id, job) });
     // One level of nesting: chips never get the chip tools. A session without a folder has no repository for them.
     if (!isChip && !isSub && !folderless(meta) && this.opts.taskTools !== false) tools.push(...createTaskTools(this, meta.id));
     // Background subagents (CHIP-217): where chips are; a subagent's own result comes back to this session.
@@ -5722,6 +5747,8 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     // The first stop of the run is the cause (a shutdown right after the user's stop does not replace it).
     if (!s.abortRequested || !s.stopRequest) s.stopRequest = stop;
     s.abortRequested = true;
+    // What its earlier commands left running stops too, where the daemon can tell it (Windows, WIN-247).
+    void this.devServers.endJobs(s.meta.id);
     s.agent.clearAllQueues();
     s.agent.abort();
     s.cancelProbe?.();
@@ -7791,7 +7818,7 @@ function isStopInfo(v: unknown): v is StopInfo {
 function absolutePath(raw: unknown): string {
   const path = typeof raw === "string" ? raw : "";
   if (!path.trim()) throw new DaemonError("cwd_required");
-  return isAbsolute(path) ? path : `${process.cwd().replace(/\/+$/, "")}/${path}`;
+  return paths.resolve(process.cwd(), path);
 }
 
 /** The result of a call that did not run: the folder of a session without a folder was replaced. */

@@ -5,7 +5,7 @@
 // repair when it is not valid, and prints `{target, model, findings, summary}` on stdout (SPEC 10.1).
 import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { platform } from "./platform/index.ts";
 import { parseArgs } from "node:util";
 import { EXIT, jsonLine, outcomeOf, type MachineResult } from "./cli-machine.ts";
 import { git, gitEach, type GitResult } from "./git.ts";
@@ -95,7 +95,7 @@ export function parseReviewArgs(argv: string[], baseDir: string): { command: Rev
   if (target !== undefined && !target.trim()) throw new Error("review needs a commit or a range, not an empty word");
   const dir = values.cwd ?? ".";
   if (!dir.trim()) throw new Error("--cwd needs a folder");
-  const cwd = isAbsolute(dir) ? dir : `${baseDir.replace(/\/+$/, "")}/${dir}`;
+  const cwd = platform.paths.resolve(baseDir, dir);
   const command: ReviewCommand = { kind: "review", cwd };
   if (target !== undefined) command.target = target.trim();
   if (values.base !== undefined) {

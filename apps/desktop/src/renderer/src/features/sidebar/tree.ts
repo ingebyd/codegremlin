@@ -2,9 +2,10 @@
 // chips (sessions with a parent, one level deep, SPEC 5.2). Sessions without a folder (POLISH-078) share
 // one group of their own, «Без папки».
 import type { SessionMeta } from "@code-gremlin/client";
+import { folderKey, lastPart, trimFolder, withTilde } from "@/paths";
 
 export interface ProjectGroup {
-  /** `repoRoot` of its sessions without a trailing slash: the project key. `SCRATCH_GROUP` for the sessions without a folder. */
+  /** `repoRoot` of its sessions without a trailing slash: one project is one `folderKey` of it. `SCRATCH_GROUP` for the sessions without a folder. */
   root: string;
   /** Folder name, «code-gremlin». Empty for the sessions without a folder: the row says «Без папки». */
   name: string;
@@ -18,29 +19,22 @@ export interface ProjectGroup {
   chips: ReadonlyMap<string, readonly SessionMeta[]>;
 }
 
-/** Splits a POSIX path into its parent and its last segment, ignoring a trailing slash. */
+/** Splits a full path into its parent and its last segment, ignoring a trailing slash. */
 export function splitPath(path: string): { parent: string; name: string } {
-  const trimmed = path.length > 1 ? path.replace(/\/+$/, "") : path;
-  const at = trimmed.lastIndexOf("/");
-  if (at < 0) return { parent: "", name: trimmed };
-  return { parent: at === 0 ? "/" : trimmed.slice(0, at), name: trimmed.slice(at + 1) || trimmed };
+  const trimmed = trimFolder(path);
+  const name = lastPart(trimmed);
+  const parent = trimmed.slice(0, trimmed.length - name.length);
+  if (!parent) return { parent: "", name: trimmed };
+  return { parent: trimFolder(parent), name };
 }
 
 /** `path` with the home folder written as «~» (only a whole leading segment). */
 export function tildify(path: string, home: string | undefined): string {
-  if (!home) return path;
-  const h = home.replace(/\/+$/, "");
-  if (!h) return path;
-  if (path === h) return "~";
-  if (path.startsWith(`${h}/`)) return `~${path.slice(h.length)}`;
-  return path;
+  return withTilde(path, home);
 }
 
 /** Key of the group of the sessions without a folder: not a path, so no project can have it. */
 export const SCRATCH_GROUP = "scratch:";
-
-/** Project key: the folder path without a trailing slash, so «/w/p» and «/w/p/» are one project. */
-export const projectKey = (path: string) => (path.length > 1 ? path.replace(/\/+$/, "") : path);
 
 const byName = (a: ProjectGroup, b: ProjectGroup) => a.name.localeCompare(b.name) || a.root.localeCompare(b.root);
 
@@ -61,14 +55,15 @@ export function groupProjects(sessions: readonly SessionMeta[], home: string | u
   const groups = new Map<string, Building>();
   const roots = new Map<string, Building>();
   const group = (session: SessionMeta) => {
-    const key = session.scratch ? SCRATCH_GROUP : projectKey(session.repoRoot);
+    const key = session.scratch ? SCRATCH_GROUP : folderKey(session.repoRoot);
     let g = groups.get(key);
     if (!g) {
       if (session.scratch) {
         g = { root: key, name: "", location: "", scratch: true, sessions: [], chips: new Map() };
       } else {
-        const { parent, name } = splitPath(key);
-        g = { root: key, name, location: tildify(parent, home), sessions: [], chips: new Map() };
+        const root = trimFolder(session.repoRoot);
+        const { parent, name } = splitPath(root);
+        g = { root, name, location: tildify(parent, home), sessions: [], chips: new Map() };
       }
       groups.set(key, g);
     }
@@ -101,12 +96,12 @@ export function groupProjects(sessions: readonly SessionMeta[], home: string | u
   }
   const rank = new Map<string, number>();
   order.forEach((root, i) => {
-    const key = projectKey(root);
+    const key = folderKey(root);
     if (!rank.has(key)) rank.set(key, i);
   });
-  const placed = [...groups.values()].filter((g) => rank.has(g.root)).sort((a, b) => rank.get(a.root)! - rank.get(b.root)!);
+  const placed = [...groups.values()].filter((g) => rank.has(folderKey(g.root))).sort((a, b) => rank.get(folderKey(a.root))! - rank.get(folderKey(b.root))!);
   // The sessions without a folder after the projects, unless the user dragged them elsewhere.
-  const rest = [...groups.values()].filter((g) => !rank.has(g.root)).sort((a, b) => Number(!!a.scratch) - Number(!!b.scratch) || byName(a, b));
+  const rest = [...groups.values()].filter((g) => !rank.has(folderKey(g.root))).sort((a, b) => Number(!!a.scratch) - Number(!!b.scratch) || byName(a, b));
   return [...placed, ...rest];
 }
 
@@ -118,5 +113,5 @@ export function moveProject(shown: readonly string[], saved: readonly string[], 
   const without = shown.filter((r) => r !== root);
   const at = Math.max(0, Math.min(to, without.length));
   const next = [...without.slice(0, at), root, ...without.slice(at)];
-  return [...next, ...saved.filter((r) => !next.includes(r))];
+  return [...next, ...saved.filter((r) => !next.some((n) => folderKey(n) === folderKey(r)))];
 }

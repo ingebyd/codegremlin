@@ -138,6 +138,8 @@ export interface AgentApi {
    * unsubscribe.
    */
   onDaemonUpgrade(listener: (phase: DaemonUpgradePhase, status?: DaemonStatus) => void): () => void;
+  /** The system, when the page has to know: on Windows the window buttons lie over the page (WIN-245). Absent in an older preload. */
+  platform?: "macos" | "windows";
   /** The user's home folder, to show paths as «~/dev». */
   homeDir: string;
   /** The app's version (`app.getVersion()`); the daemon ships with the app, so it is the daemon's too (CONN-039). */
@@ -456,11 +458,12 @@ export type UpdateErrorCode =
   | "install_failed";
 
 /**
- * The updater's state (REL-129). `disabled`: a dev run, nothing is checked. `idle`: nothing to do;
+ * The updater's state (REL-129). `disabled`: a dev run, or a system without in-app updates yet
+ * (`system`: Windows, WIN-249); nothing is checked. `idle`: nothing to do;
  * `latest` is the newest release seen at the last check (`checkedAt`, ms).
  */
 export type UpdateState =
-  | { state: "disabled" }
+  | { state: "disabled"; reason?: "system" }
   | { state: "idle"; checkedAt?: number; latest?: string }
   | { state: "checking" }
   | { state: "downloading"; version: string; received: number; total: number }
@@ -473,11 +476,11 @@ export type UpdateInstallResult = { ok: true } | { ok: false; code: UpdateErrorC
 /**
  * The `gremlin` command of «Командная строка» (CLI-237): a shell wrapper in `~/.local/bin` that runs the packaged
  * daemon's CLI. `disabled`: a dev run (`dev`), or the app runs from a disk image or a translocated copy
- * (`transient`), whose path is gone later. `foreign`: a `gremlin` there is not ours, the app leaves it alone.
+ * (`transient`), whose path is gone later, or a system that has no such command yet (`system`: Windows, WIN-249). `foreign`: a `gremlin` there is not ours, the app leaves it alone.
  * `onPath`: whether `binDir` is on the PATH of the user's shell, null when the shell could not tell.
  */
 export type CliCommandState =
-  | { state: "disabled"; reason: "dev" | "transient" }
+  | { state: "disabled"; reason: "dev" | "transient" | "system" }
   | { state: "absent" | "foreign"; path: string; binDir: string; onPath: boolean | null; pathLine: string }
   | {
       state: "installed";
@@ -492,7 +495,7 @@ export type CliCommandState =
       current: boolean;
     };
 
-export type CliCommandErrorCode = "dev" | "transient" | "foreign" | "write_failed" | "remove_failed";
+export type CliCommandErrorCode = "dev" | "transient" | "system" | "foreign" | "write_failed" | "remove_failed";
 export type CliCommandResult = { ok: true } | { ok: false; code: CliCommandErrorCode; detail?: string };
 
 /** «Командная строка» (CLI-237): see `CliCommandState`. */
@@ -529,8 +532,12 @@ export type TerminalErrorCode =
   | "spawn_failed";
 
 export type TerminalOpenResult =
-  | { ok: true; id: string; shell: string; folder: string }
+  /** `gitMissing`: Windows without Git for Windows, so the shell is PowerShell and the agent cannot run commands (WIN-247). */
+  | { ok: true; id: string; shell: string; folder: string; gitMissing?: true }
   | { ok: false; code: TerminalErrorCode; detail?: string };
+
+/** Where Git for Windows is downloaded: the daemon's `GIT_FOR_WINDOWS_URL` (WIN-247), which its message names too. */
+export const GIT_DOWNLOAD_URL = "https://git-scm.com/downloads/win";
 
 /** Bounds main keeps a page to: the size of a terminal and of one input chunk. */
 export const TERMINAL_LIMITS = { cols: 1000, rows: 500, input: 1 << 20 } as const;
@@ -548,6 +555,8 @@ export interface TerminalApi {
   resize(id: string, cols: number, rows: number): void;
   /** Ends the shell (SIGHUP); its exit event follows. */
   close(id: string): void;
+  /** Ends every shell of a session, also one whose tab was just closed, and waits until they are gone (3 s at most). */
+  closeSession(sessionId: string): Promise<void>;
   /** Output of every shell of this window. Returns the unsubscribe. */
   onData(listener: (id: string, data: string) => void): () => void;
   /** A shell exited (the user typed `exit`, or it was closed). Returns the unsubscribe. */
@@ -584,6 +593,7 @@ export const IPC = {
   terminalAck: "terminal:ack",
   terminalResize: "terminal:resize",
   terminalClose: "terminal:close",
+  terminalCloseSession: "terminal:closeSession",
   /** Main to the window that owns the shell: `(id, data)` and `(id, exitCode)`. */
   terminalData: "terminal:data",
   terminalExit: "terminal:exit",
@@ -625,6 +635,12 @@ export const IPC = {
 /** Commands of `IPC.browserCommand`: `(command, tabId | url?, url?)`. */
 export const BROWSER_COMMANDS = ["new", "close", "select", "navigate", "back", "forward", "reload", "stop", "external", "open"] as const;
 export type BrowserCommand = (typeof BROWSER_COMMANDS)[number];
+
+/**
+ * Height of the window buttons on Windows, CSS px (src/main/platform.ts). The strip the page leaves for them is 1 more
+ * (`--titlebar-h`, styles/tokens.css), so they do not lie on the edge of the card under it.
+ */
+export const WINDOWS_TITLEBAR_HEIGHT = 32;
 
 /** Command-line switch that hands the home folder to the sandboxed preload. */
 export const HOME_DIR_ARG = "--agent-home-dir=";

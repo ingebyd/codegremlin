@@ -48,7 +48,8 @@ sidebar installs it and restarts the app. The app must run from a folder you can
 Applications, not from the disk image.
 
 The data folder is `~/.code-gremlin` (override with `GREMLIN_HOME`): connections, settings and
-sessions. API keys are kept in `~/.code-gremlin/secrets.json` with mode 0600, not encrypted.
+sessions. API keys are kept in `~/.code-gremlin/secrets.json` with mode 0600, not encrypted. On Windows an
+access list keeps the data folder to you, the system and administrators.
 
 ## Build from source
 
@@ -58,6 +59,7 @@ You need [pnpm](https://pnpm.io), [Node.js](https://nodejs.org) and [Bun](https:
 pnpm install
 pnpm dev              # the desktop app in development mode, it starts its own daemon
 pnpm package          # Code Gremlin.app in apps/desktop/dist, signed if a Developer ID is in the keychain
+pnpm package:win      # an unpacked Windows x64 folder, apps/desktop/dist/win/win-unpacked (no installer yet)
 ```
 
 Checks:

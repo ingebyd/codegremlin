@@ -1,9 +1,10 @@
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { Type } from "typebox";
 import { lintAfterWrite } from "../html-lint.ts";
 import type { HtmlLintSummary } from "../html-lint.ts";
-import { fullPathsNote, textResult, toolPath, throwIfAborted, withFileLock, type ToolOptions } from "./common.ts";
+import { platform } from "../platform/index.ts";
+import { fileOp, fullPathsNote, statFile, textResult, toolPath, throwIfAborted, withFileLock, type ToolOptions } from "./common.ts";
 
 const parameters = Type.Object({
   path: Type.String({ description: "File path" }),
@@ -32,17 +33,30 @@ export interface EditResult {
  * Replace the single occurrence of `oldText` in `content` (SPEC 6.3).
  * 1. Exact search.
  * 2. Otherwise line by line, ignoring indentation and runs of whitespace.
- * Throws when there is no match or more than one.
+ * Throws when there is no match or more than one. `read` shows no line endings, so in a file with CRLF both searches ignore
+ * them, and every line the edit does not change keeps its own.
  */
 export function applyEdit(content: string, oldText: string, newText: string): EditResult {
   if (oldText.length === 0) throw new Error("old must not be empty");
   if (oldText === newText) throw new Error("old and new are identical, nothing to change");
 
+  if (content.includes("\r\n") && lfOnly(oldText) !== lfOnly(newText)) {
+    const flat = lfOnly(content);
+    const wanted = lfOnly(oldText);
+    const found = findAll(flat, wanted);
+    if (found.length > 1) throw ambiguous(found.length);
+    if (found.length === 0) return applyFuzzy(content, oldText, newText);
+    const at = found[0]!;
+    const begin = withBreaks(content, at);
+    const end = withBreaks(content, at + wanted.length);
+    return { content: replaceKeepingBreaks(content, begin, end, newText), match: "exact", line: lineAt(flat, at) };
+  }
+
   const exact = findAll(content, oldText);
   if (exact.length > 1) throw ambiguous(exact.length);
   if (exact.length === 1) {
     const at = exact[0]!;
-    // Models write LF: in a file that uses only CRLF, new lines get CRLF too.
+    // Only the line endings differ between old and new here, or the file has no CRLF.
     const crlfOnly = content.includes("\r\n") && !/(^|[^\r])\n/.test(content);
     const replacement = crlfOnly ? newText.replace(/\r?\n/g, "\r\n") : newText;
     return {
@@ -52,6 +66,81 @@ export function applyEdit(content: string, oldText: string, newText: string): Ed
     };
   }
   return applyFuzzy(content, oldText, newText);
+}
+
+const lfOnly = (text: string) => text.replace(/\r\n/g, "\n");
+
+/** The index in `content` of index `at` in `lfOnly(content)`. */
+function withBreaks(content: string, at: number): number {
+  let index = at;
+  for (let i = content.indexOf("\r\n"); i !== -1 && i < index; i = content.indexOf("\r\n", i + 2)) index++;
+  return index;
+}
+
+/**
+ * `content` with `begin`..`end` replaced by `text`. In a file with both kinds of line ends every line `text` repeats
+ * keeps its own, a changed line that of the line it replaces, and a line added ends as the one after it.
+ */
+function replaceKeepingBreaks(content: string, begin: number, end: number, text: string): string {
+  const region = content.slice(begin, end);
+  const before = lfOnly(region).split("\n");
+  const after = lfOnly(text).split("\n");
+  /** The line breaks of the region: the one after line i of `before`. */
+  const breaks = region.match(/\r?\n/g) ?? [];
+  let lineEnd = content.indexOf("\n", end);
+  if (lineEnd === -1) lineEnd = content.lastIndexOf("\n");
+  // What follows the region ends like this: for lines added at its end.
+  let next = content[lineEnd - 1] === "\r" ? "\r\n" : "\n";
+  const pairs = pairLines(before, after);
+  const ends: string[] = [];
+  for (let j = after.length - 2; j >= 0; j--) ends[j] = next = breaks[pairs[j]!] ?? next;
+  // The region's last line ends after it: a line kept from the middle brings its own end there.
+  const rest = content.slice(end);
+  const own = breaks[pairs[after.length - 1]!];
+  const tail = own ? rest.replace(/^\r?\n/, own) : rest;
+  return content.slice(0, begin) + after.map((line, j) => line + (ends[j] ?? "")).join("") + tail;
+}
+
+/** Cells of the table `pairLines` fills at most; larger changes are paired in order. */
+const MAX_PAIR_CELLS = 4_000_000;
+
+/** For each line of `after` the line of `before` it is, or the one it replaces; -1: added. */
+function pairLines(before: string[], after: string[]): number[] {
+  const pairs = after.map(() => -1);
+  let head = 0;
+  while (head < before.length && head < after.length && before[head] === after[head]) pairs[head] = head++;
+  let b = before.length;
+  let a = after.length;
+  while (b > head && a > head && before[b - 1] === after[a - 1]) pairs[--a] = --b;
+  const n = b - head;
+  const m = a - head;
+  if (n * m <= MAX_PAIR_CELLS) {
+    // The longest common run of lines, from the end.
+    const w = m + 1;
+    const len = new Uint32Array((n + 1) * w);
+    for (let i = n - 1; i >= 0; i--)
+      for (let j = m - 1; j >= 0; j--)
+        len[i * w + j] = before[head + i] === after[head + j] ? len[(i + 1) * w + j + 1]! + 1 : Math.max(len[(i + 1) * w + j]!, len[i * w + j + 1]!);
+    for (let i = 0, j = 0; i < n && j < m; ) {
+      if (before[head + i] === after[head + j]) pairs[head + j++] = head + i++;
+      else if (len[(i + 1) * w + j]! >= len[i * w + j + 1]!) i++;
+      else j++;
+    }
+  }
+  // Between two repeated lines the changed ones replace the old ones in order.
+  let old = 0;
+  for (let j = 0; j < after.length; j++) {
+    if (pairs[j] !== -1) {
+      old = pairs[j]! + 1;
+      continue;
+    }
+    let until = j + 1;
+    while (until < after.length && pairs[until] === -1) until++;
+    const limit = until < after.length ? pairs[until]! : before.length;
+    for (; j < until; j++) if (old < limit) pairs[j] = old++;
+    j--;
+  }
+  return pairs;
 }
 
 function applyFuzzy(content: string, oldText: string, newText: string): EditResult {
@@ -115,7 +204,7 @@ function applyFuzzy(content: string, oldText: string, newText: string): EditResu
   // `new` asks for a final line break where the file had none.
   if (reindented.length > 0 && newText.endsWith("\n") && end === content.length) replacement += eol;
   return {
-    content: content.slice(0, begin) + replacement + content.slice(end),
+    content: content.includes("\r\n") ? replaceKeepingBreaks(content, begin, end, replacement) : content.slice(0, begin) + replacement + content.slice(end),
     match: "fuzzy",
     line: first + 1,
   };
@@ -204,7 +293,7 @@ export function createEditTool(opts: ToolOptions): AgentTool<typeof parameters, 
     async execute(_id, params, signal) {
       throwIfAborted(signal);
       const abs = toolPath(opts, params.path);
-      const info = await stat(abs).catch(() => null);
+      const info = await statFile(abs, params.path);
       if (!info) throw new Error(`File not found: ${params.path}`);
       if (info.isDirectory()) throw new Error(`${params.path} is a directory, not a file`);
       // A FIFO or device would block the read while holding the lock and the run slot.
@@ -214,7 +303,8 @@ export function createEditTool(opts: ToolOptions): AgentTool<typeof parameters, 
       const { match, line, content } = await withFileLock(abs, async () => {
         // The lock may have been held by another session while this run was stopped.
         throwIfAborted(signal);
-        const bytes = await readFile(abs);
+        await platform.readable(abs);
+        const bytes = await fileOp(params.path, () => readFile(abs));
         let text: string;
         try {
           // ignoreBOM keeps a leading BOM in the text, so it is written back unchanged.
@@ -224,10 +314,12 @@ export function createEditTool(opts: ToolOptions): AgentTool<typeof parameters, 
           throw new Error(`${params.path} is not valid UTF-8 text; use write or bash to change it`);
         }
         const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
-        const result = applyEdit(text.slice(bom.length), params.old, params.new);
+        // `read` shows the BOM as a character of the first line: one copied into `old` and `new` is the file's own.
+        const plain = (t: string) => (bom && t.startsWith(bom) ? t.slice(bom.length) : t);
+        const result = applyEdit(text.slice(bom.length), plain(params.old), plain(params.new));
         // The lock may have been held by another session while this run was stopped.
         throwIfAborted(signal);
-        await writeFile(abs, bom + result.content, "utf8");
+        await fileOp(params.path, () => platform.writeFile(abs, bom + result.content));
         return result;
       }, signal);
       const how = match === "exact" ? "" : " (matched ignoring whitespace)";

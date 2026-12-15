@@ -6,9 +6,10 @@
 //
 //   bun scripts/third-party-notices.ts           write THIRD_PARTY_NOTICES (`pnpm notices` builds first)
 //   bun scripts/third-party-notices.ts --check   stop with an error if the committed file is out of date
+//   ... --daemon=win-x64                         with the daemon built for that target instead of arm64 (WIN-245)
 //
 // Sources, all made by a build:
-//   - packages/daemon/dist/arm64/bundled-inputs.json: the files `Bun.build` compiled into the daemon
+//   - packages/daemon/dist/arm64/bundled-inputs.json (or the target of --daemon): the files `Bun.build` compiled into the daemon
 //     (packages/daemon/scripts/compile.ts, from the bundler's metafile);
 //   - apps/desktop/out/inputs/{main,preload,renderer}.json: the modules electron-vite bundled
 //     (apps/desktop/electron.vite.config.ts, plugin bundledInputs);
@@ -29,6 +30,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 const ROOT = resolve(import.meta.dir, "..");
 const OUT = join(ROOT, "THIRD_PARTY_NOTICES");
 const DESKTOP = join(ROOT, "apps/desktop");
+const DAEMON_TARGET = process.argv.find((a) => a.startsWith("--daemon="))?.slice("--daemon=".length) || "arm64";
 
 /** Covered by the root LICENSE. */
 const OWN = new Set(["@code-gremlin/daemon", "@code-gremlin/client", "@code-gremlin/desktop"]);
@@ -201,7 +203,7 @@ function addFiles(files: string[], part: Part) {
 
 // ---------------------------------------------------------------- collect
 
-addFiles(inputs(join(ROOT, "packages/daemon/dist/arm64/bundled-inputs.json"), "`pnpm --filter @code-gremlin/daemon compile`"), "daemon");
+addFiles(inputs(join(ROOT, "packages/daemon/dist", DAEMON_TARGET, "bundled-inputs.json"), `\`pnpm --filter @code-gremlin/daemon compile ${DAEMON_TARGET}\``), "daemon");
 for (const name of ["main", "preload", "renderer"])
   addFiles(inputs(join(DESKTOP, "out/inputs", `${name}.json`), "`pnpm --filter @code-gremlin/desktop build`"), "app");
 

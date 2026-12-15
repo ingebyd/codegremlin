@@ -1,0 +1,48 @@
+# Windows x64 build (WIN-245), made on the Mac by `pnpm package:win`: an unpacked folder, dist/win/win-unpacked. No
+# installer, updates or signature yet (WIN-249). The macOS build has its own file, electron-builder.yml; what is said
+# there about the files holds here.
+appId: dev.codegremlin.app
+# The version of the Windows app, apart from the macOS one (`version` in package.json): this is its only place. The
+# packed package.json gets it, so the app reports it, and packages/daemon/scripts/compile.ts builds it into the daemon.
+extraMetadata:
+  version: 0.1.0
+productName: Code Gremlin
+directories:
+  output: dist/win
+  buildResources: build
+files:
+  - out/**/*
+  - "!out/inputs/**"
+  - package.json
+  - "!**/node_modules/**"
+  # node-pty with its win32-x64 prebuild (debug symbols left out) and the licenses of winpty and the Windows console
+  # host it carries.
+  - from: node_modules/node-pty
+    to: node_modules/node-pty
+    filter:
+      - package.json
+      - LICENSE
+      - deps/winpty/LICENSE
+      - third_party/**/LICENSE*
+      - lib/**/*.js
+      - "!lib/**/*.test.js"
+      - prebuilds/win32-x64/**
+      - "!**/*.pdb"
+asarUnpack:
+  - node_modules/node-pty/prebuilds/**
+extraResources:
+  - from: ../../packages/daemon/dist/win-x64/code-gremlin-daemon.exe
+    to: daemon/code-gremlin-daemon.exe
+  - from: ../../THIRD_PARTY_NOTICES
+    to: THIRD_PARTY_NOTICES
+  - from: ../../LICENSE
+    to: LICENSE
+  - from: node_modules/electron/dist/LICENSES.chromium.html
+    to: LICENSES.chromium.html
+npmRebuild: false
+afterPack: scripts/after-pack-win.cjs
+win:
+  target:
+    - target: dir
+      arch: [x64]
+  icon: build/icon.ico

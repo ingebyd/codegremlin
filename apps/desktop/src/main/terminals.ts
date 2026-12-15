@@ -1,5 +1,5 @@
 // The «Терминал» tab (PANEL-094, DESIGN-SPEC 8.3): the user's own shells in a session's folder. Each is a
-// pty in main running `$SHELL` (zsh when unset) as a login shell; the window that opened it gets its output
+// pty in main running `$SHELL` (zsh when unset) as a login shell, on Windows Git Bash (platform.ts); the window that opened it gets its output
 // and is the only one that may type into it, resize or close it. The agent never sees these shells.
 //
 // A shell ends when its tab is closed, when its window is closed or reloads, when its session is deleted
@@ -8,6 +8,7 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, isAbsolute } from "node:path";
+import { programEnv } from "@code-gremlin/client/node";
 import { IPC, TERMINAL_LIMITS, type TerminalOpenResult } from "../shared/api";
 
 /** The parts of a node-pty `IPty` the manager uses. */
@@ -43,11 +44,26 @@ export interface TerminalManagerDeps {
   spawn: SpawnPty;
   /** The folder of a session (its `cwd`), or null when main does not know the session. */
   folderOf(sessionId: string): string | null;
-  /** The shell to run: an absolute path. */
-  shell(): string;
-  env(): Record<string, string>;
-  /** After SIGHUP, how long a shell has before SIGKILL. */
+  /** The shell to run in `folder`. */
+  shell(folder: string): TerminalShell;
+  /** Asks a shell to end (`force`: it did not). Default: `signalShell`. */
+  end?(pty: PtyLike, force: boolean): void;
+  /** A shell exited. */
+  release?(pty: PtyLike): void;
+  /** After it was asked to end, how long a shell has before `force`. */
   killAfterMs?: number;
+}
+
+export interface TerminalShell {
+  /** An absolute path. */
+  file: string;
+  args: string[];
+  env: Record<string, string>;
+  /** What its tab is called. */
+  name: string;
+  gitMissing?: true;
+  /** The folder `file` starts in (default: the session's). */
+  cwd?: string;
 }
 
 interface Shell {
@@ -87,10 +103,10 @@ export class TerminalManager {
     if (!isAbsolute(folder) || !isDirectory(folder)) return { ok: false, code: "folder_missing", detail: folder };
     const c = clampSize(cols, TERMINAL_LIMITS.cols) ?? 80;
     const r = clampSize(rows, TERMINAL_LIMITS.rows) ?? 24;
-    const shellPath = this.deps.shell();
+    const { file, args, env, name, gitMissing, cwd = folder } = this.deps.shell(folder);
     let pty: PtyLike;
     try {
-      pty = this.deps.spawn(shellPath, ["-l"], { name: "xterm-256color", cwd: folder, cols: c, rows: r, env: this.deps.env() });
+      pty = this.deps.spawn(file, args, { name: "xterm-256color", cwd, cols: c, rows: r, env });
     } catch (err) {
       return { ok: false, code: "spawn_failed", detail: err instanceof Error ? err.message : String(err) };
     }
@@ -111,10 +127,15 @@ export class TerminalManager {
       shell.exited = true;
       if (shell.killTimer) clearTimeout(shell.killTimer);
       this.shells.delete(id);
+      try {
+        this.deps.release?.(pty);
+      } catch {
+        // Nothing of it is left.
+      }
       if (!owner.isDestroyed()) owner.send(IPC.terminalExit, id, exitCode);
       resolveExit();
     });
-    return { ok: true, id, shell: basename(shellPath), folder };
+    return { ok: true, id, shell: name, folder, ...(gitMissing ? { gitMissing } : {}) };
   }
 
   /** A shell of `owner`, or none: a window never reaches another window's shells. */
@@ -168,6 +189,15 @@ export class TerminalManager {
     for (const shell of this.shells.values()) if (!sessionIds.has(shell.sessionId)) this.kill(shell);
   }
 
+  /** The session is about to be deleted: its shells end, in every window, also those whose tab is closed already. Resolves once they have exited, or after `waitMs`. */
+  async closeSession(sessionId: unknown, waitMs = 3000): Promise<void> {
+    const all = [...this.shells.values()].filter((s) => s.sessionId === sessionId);
+    for (const shell of all) this.kill(shell);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.all(all.map((s) => s.exitPromise)), new Promise((r) => (timer = setTimeout(r, waitMs)))]);
+    clearTimeout(timer);
+  }
+
   /** The app quits: every shell ends, and no new one opens. Resolves once they have exited. */
   closeAll(): Promise<void> {
     this.closed = true;
@@ -180,22 +210,25 @@ export class TerminalManager {
     return this.shells.size;
   }
 
-  /** SIGHUP, as a closed terminal does (the shell passes it to its jobs); SIGKILL if it is still there later. */
   private kill(shell: Shell): void {
     if (shell.exited || shell.killTimer) return;
-    signal(shell, "SIGHUP");
-    shell.killTimer = setTimeout(() => signal(shell, "SIGKILL"), this.deps.killAfterMs ?? 2000);
+    const end = (force: boolean) => {
+      if (shell.exited) return;
+      try {
+        (this.deps.end ?? signalShell)(shell.pty, force);
+      } catch {
+        // Already gone.
+      }
+    };
+    end(false);
+    shell.killTimer = setTimeout(() => end(true), this.deps.killAfterMs ?? 2000);
     shell.killTimer.unref?.();
   }
 }
 
-function signal(shell: Shell, sig: string): void {
-  if (shell.exited) return;
-  try {
-    shell.pty.kill(sig);
-  } catch {
-    // Already gone.
-  }
+/** SIGHUP, as a closed terminal does (the shell passes it to its jobs); SIGKILL if it is still there later. */
+export function signalShell(pty: PtyLike, force: boolean): void {
+  pty.kill(force ? "SIGKILL" : "SIGHUP");
 }
 
 function isDirectory(path: string): boolean {
@@ -230,14 +263,20 @@ function safeAccountShell(): string | undefined {
   }
 }
 
+/** The user's shell as a login shell. */
+export function loginShell(): TerminalShell {
+  const file = userShell();
+  return { file, args: ["-l"], env: terminalEnv(), name: basename(file) };
+}
+
 /**
- * Environment of a shell: the app's own, without Electron's variables, with a terminal type and colors, and
+ * Environment of a shell: the app's own, without Electron's variables and the daemon's (its token), with a terminal type and colors, and
  * a UTF-8 locale when the app was started from Finder without one.
  */
 export function terminalEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(env)) {
-    if (v === undefined || k.startsWith("ELECTRON_")) continue;
+  for (const [k, v] of Object.entries(programEnv(env))) {
+    if (k.startsWith("ELECTRON_")) continue;
     out[k] = v;
   }
   out.TERM = "xterm-256color";

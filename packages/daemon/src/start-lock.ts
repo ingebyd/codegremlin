@@ -11,12 +11,12 @@
 // a process that started after the lock was written (REL-240: its holder died and the pid went to another process; every
 // holder writes or is handed the lock only once it runs, so its start is never later than the write).
 // Node APIs only: Electron main uses it too.
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { link, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { link, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { uptime } from "node:os";
 import { join } from "node:path";
+import { platform } from "./platform/index.ts";
 
 export const START_LOCK = "daemon-start.lock";
 /** Held for a moment while one process removes a stale lock, so two never remove each other's fresh one. */
@@ -37,6 +37,18 @@ function alive(pid: number): boolean {
     return true;
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** `create`; in a folder the user may not write to (a wrong access list on Windows) once more after that is repaired. */
+async function createFirst(home: string, path: string, text: string): Promise<boolean> {
+  try {
+    return await create(path, text);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "EPERM" && code !== "EACCES") throw err;
+    await platform.regainFolder(home);
+    return await create(path, text);
   }
 }
 
@@ -67,31 +79,15 @@ async function held(path: string, holder: number, signal?: AbortSignal): Promise
   if (holder <= 0 || !alive(holder)) return false;
   const written = await stat(path).then((s) => s.mtimeMs, () => 0);
   if (written < Date.now() - uptime() * 1000) return false;
-  // Started after the write: the pid is another process's now. Unknown (no ps): held, as before REL-240. A pid reused
-  // within the same second as the write is not told apart (`ps` gives the start to the second).
+  // Started after the write: the pid is another process's now. Unknown: held, as before REL-240. A pid reused
+  // within the same second as the write is not told apart (the start is known to the second).
   const started = await processStartedAt(holder, signal);
   return started === null || started <= written;
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/**
- * When process `pid` started, in ms (whole seconds, rounded down), from `ps -o lstart`, asked in UTC and the C locale so
- * the zone of this process does not matter. Null when that cannot be told.
- */
+/** When process `pid` started, in ms (whole seconds, rounded down); null when that cannot be told. */
 export function processStartedAt(pid: number, signal?: AbortSignal): Promise<number | null> {
-  return new Promise((resolve) => {
-    // `signal` (REL-241, codex round 2): a caller that stopped waiting stops `ps` too, so its process can end.
-    execFile("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, timeout: 5000, ...(signal ? { signal } : {}) }, (err, stdout) => {
-      if (err) return resolve(null);
-      // "Sun Dec 13 20:06:10 2026"
-      const [, mon, day, time, year] = String(stdout).trim().split(/\s+/);
-      const [h, m, s] = (time ?? "").split(":").map(Number);
-      const month = MONTHS.indexOf(mon ?? "");
-      const at = Date.UTC(Number(year), month, Number(day), h!, m!, s!);
-      resolve(month < 0 || !Number.isFinite(at) ? null : at);
-    });
-  });
+  return platform.processStartedAt(pid, signal);
 }
 
 /** A file with `text` next to `path`, under a name of its own. */
@@ -139,7 +135,7 @@ async function removeStale(home: string, path: string, signal?: AbortSignal): Pr
 async function replace(path: string, pid: number): Promise<void> {
   const tmp = await aside(path, String(pid));
   try {
-    await rename(tmp, path);
+    await platform.replaceFile(tmp, path);
   } catch (err) {
     await unlink(tmp).catch(() => {});
     throw err;
@@ -154,7 +150,7 @@ export async function takeStartLock(home: string, pid: number = process.pid, sig
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, START_LOCK);
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (await create(path, String(pid))) return ownLock(path, pid);
+    if (await createFirst(home, path, String(pid))) return ownLock(path, pid);
     const holder = await holderOf(path);
     if (holder === null) continue;
     // Stopped (the caller's --timeout or Ctrl+C): a holder not told apart counts as live, nothing is removed.

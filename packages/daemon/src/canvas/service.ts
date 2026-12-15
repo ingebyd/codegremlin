@@ -9,10 +9,11 @@
 // `canvasChanged` with the new canvas.
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Dirent } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { realDrawingsRoot, resolveCanvasPath, resolveDesignPath, type CanvasPathError } from "../design-path.ts";
 import { DaemonError } from "../errors.ts";
+import { platform } from "../platform/index.ts";
 import type { ServerMessage } from "../protocol.ts";
 import {
   CANVAS_MAX_BYTES,
@@ -27,6 +28,9 @@ import {
   type CanvasFileInfo,
 } from "./format.ts";
 import { applyCanvasOps } from "./ops.ts";
+
+const { paths } = platform;
+const realpath = paths.real;
 
 /** A canvas as a client gets it: its path relative to the root (`/` between parts), its version, the canvas. */
 export interface CanvasState {
@@ -186,10 +190,12 @@ export class CanvasService {
     if (f.split(/[\\/]/).includes("..")) throw refused();
     if (isAbsolute(f)) {
       const { root, realRoot } = await this.root(sessionId);
-      const base = [realRoot, resolve(root)].find((r) => f.startsWith(r + sep));
+      const abs = paths.resolve(realRoot, f);
+      const base = [realRoot, resolve(root)].find((r) => paths.insideAsWritten(abs, r));
       if (!base) throw refused();
-      f = relative(base, f).split(sep).join("/");
+      f = relative(base, abs);
     }
+    f = paths.slashes(f);
     while (f.startsWith("./")) f = f.slice(2);
     if (!isFramePath(f)) throw refused();
     return f;
@@ -254,7 +260,7 @@ async function missingInside(root: string, strict: boolean, file: string): Promi
   if (await lstat(asked).catch(() => null)) return false;
   for (let dir = dirname(asked); ; dir = dirname(dir)) {
     const real = await realpath(dir).catch(() => null);
-    if (real) return real === realRoot || real.startsWith(realRoot + sep);
+    if (real) return paths.inside(real, realRoot);
     // There but not resolvable: a dangling link on the way.
     if (await lstat(dir).catch(() => null)) return false;
     if (dir === realRoot || dirname(dir) === dir) return false;
@@ -346,7 +352,7 @@ export async function writeCanvasFile(path: string, text: string): Promise<void>
       await fh.close().catch(() => undefined);
     }
     if ((await realpath(dirname(path)).catch(() => null)) !== dirname(path)) throw pathError("outside");
-    await rename(tmp, path);
+    await platform.replaceFile(tmp, path);
     made = false;
   } catch (err) {
     if (made) await rm(tmp, { force: true }).catch(() => undefined);

@@ -13,6 +13,7 @@ import { join } from "node:path";
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { ImageContent, TextContent } from "@mariozechner/pi-ai";
 import { DaemonError } from "./errors.ts";
+import { platform } from "./platform/index.ts";
 import { MAX_PROMPT_IMAGE_BASE64, MAX_PROMPT_IMAGES, PROMPT_IMAGE_TYPES, type PromptImage, type UserImage } from "./protocol.ts";
 
 /** Folder of the images of sessions other than chats, under `GREMLIN_HOME`. */
@@ -113,7 +114,7 @@ export function imageFileName(name: string, mimeType: string): string {
   const dot = stem.lastIndexOf(".");
   if (dot > 0) stem = stem.slice(0, dot);
   stem = stem.trim() || "image";
-  return `${stem.slice(0, MAX_IMAGE_NAME - ext.length).trimEnd()}${ext}`;
+  return platform.paths.fileName(`${stem.slice(0, MAX_IMAGE_NAME - ext.length).trimEnd()}${ext}`);
 }
 
 /** `name` or the first `<stem>-<n><ext>` that is not in `taken`. */

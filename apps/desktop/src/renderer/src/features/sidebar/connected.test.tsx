@@ -38,6 +38,8 @@ class FakeDaemon {
   sockets: FakeSocket[] = [];
   failRename = false;
   failDelete = false;
+  /** The folder a failed delete names as held. */
+  heldFolder = "";
   /** Answer `open` with this error code instead of a snapshot. */
   refuseOpen: string | null = null;
   /** Transcript `open` answers with. */
@@ -67,7 +69,7 @@ class FakeDaemon {
       if (this.failRename) sock.emit({ t: "error", reqId: msg.reqId, code: "save_failed", params: { id: msg.id } });
     } else if (msg.t === "delete") {
       if (this.failDelete) {
-        sock.emit({ t: "error", reqId: msg.reqId, code: "delete_failed", params: { id: msg.id } });
+        sock.emit({ t: "error", reqId: msg.reqId, code: this.heldFolder ? "folder_in_use" : "delete_failed", params: this.heldFolder ? { path: this.heldFolder } : { id: msg.id } });
         return;
       }
       if (this.holdDelete) {
@@ -269,6 +271,20 @@ test("a failed delete keeps the dialog and lands in the client's errors", async 
   await waitFor(() => expect(client.getState().errors).toMatchObject([{ error: { code: "delete_failed" }, command: "delete", sessionId: "s1" }]));
   expect(screen.getByRole("dialog")).toBeTruthy();
   expect((within(screen.getByRole("dialog")).getByRole("button", { name: "Отмена" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("a folder another program holds: the dialog says which, until the next try", async () => {
+  const daemon = new FakeDaemon([meta("s1", "Сессия", `${HOME}/p`)]);
+  daemon.failDelete = true;
+  daemon.heldFolder = `${HOME}/w/s1`;
+  mount(daemon);
+  fireEvent.click(await screen.findByRole("button", { name: "Действия с сессией «Сессия»" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Удалить/ }));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Удалить" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("Папка занята другой программой: ~/w/s1");
+  daemon.failDelete = false;
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Удалить" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
 test("show in Finder reveals the session folder", async () => {

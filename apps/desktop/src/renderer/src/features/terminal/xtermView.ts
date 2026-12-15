@@ -61,6 +61,7 @@ export interface TerminalViewEvents {
 
 export function createTerminalView({ onInput, onResize }: TerminalViewEvents): TerminalView {
   const mono = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim() || "monospace";
+  const windows = window.agent?.platform === "windows";
   const term = new Terminal({
     fontFamily: mono,
     fontSize: 12,
@@ -70,7 +71,20 @@ export function createTerminalView({ onInput, onResize }: TerminalViewEvents): T
     allowProposedApi: false,
     macOptionClickForcesSelection: true,
     theme: themeFromTokens(),
+    // The Windows console wraps and redraws lines by itself: xterm follows it. Any build of Windows 11 will do.
+    ...(windows ? { windowsPty: { backend: "conpty" as const, buildNumber: 22000 } } : {}),
   });
+  // Ctrl+C copies a selection and Ctrl+V pastes, as in the terminals of Windows; on macOS those are ⌘C and ⌘V.
+  if (windows) {
+    term.attachCustomKeyEventHandler((e) => {
+      if (!e.ctrlKey || e.altKey || e.metaKey) return true;
+      if (e.code === "KeyV") return false;
+      if (e.code !== "KeyC" || !term.hasSelection()) return true;
+      // After the page copied it: the next Ctrl+C interrupts again.
+      if (e.type === "keydown") setTimeout(() => term.clearSelection());
+      return false;
+    });
+  }
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
   term.onData(onInput);

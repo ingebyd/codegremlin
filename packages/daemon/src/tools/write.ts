@@ -1,10 +1,11 @@
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { Type } from "typebox";
 import { lintAfterWrite } from "../html-lint.ts";
 import type { HtmlLintSummary } from "../html-lint.ts";
-import { fullPathsNote, textResult, toolPath, throwIfAborted, withFileLock, type ToolOptions } from "./common.ts";
+import { platform } from "../platform/index.ts";
+import { fileOp, fullPathsNote, statFile, textResult, toolPath, throwIfAborted, withFileLock, type ToolOptions } from "./common.ts";
 
 const parameters = Type.Object({
   path: Type.String({ description: "File path" }),
@@ -33,11 +34,11 @@ export function createWriteTool(opts: ToolOptions): AgentTool<typeof parameters,
         // The lock may have been held by another session while this run was stopped.
         throwIfAborted(signal);
         // A FIFO without a reader would block the write while holding the lock and the run slot.
-        const info = await stat(abs).catch(() => null);
+        const info = await statFile(abs, path);
         if (info && !info.isFile()) throw new Error(`${path} is not a regular file`);
-        await mkdir(dirname(abs), { recursive: true });
+        await fileOp(path, () => mkdir(dirname(abs), { recursive: true }));
         throwIfAborted(signal);
-        await writeFile(abs, content, "utf8");
+        await fileOp(path, () => platform.writeFile(abs, content));
       }, signal);
       const bytes = Buffer.byteLength(content, "utf8");
       // Without `edit` (the `write` edit mode) the fix is another `write` of the whole file (DES-150).

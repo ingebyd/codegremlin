@@ -3,11 +3,12 @@
 // the stand renders with fixtures.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { DeleteOptions, SessionMeta } from "@code-gremlin/client";
+import { CommandError, type ClientError, type DeleteOptions, type SessionMeta } from "@code-gremlin/client";
 import { useConnection, useDaemonClient, useDaemonState, useModels, useSessions } from "@code-gremlin/client/react";
 import { getOpenSessionId, openNewSessionIn, openSession, useOpenSessionId } from "@/app/openSession";
 import { ChatHeader } from "@/features/chat-header/ChatHeader";
 import { setRunError, useWatchRunErrors } from "@/features/chat-header/runErrors";
+import { terminalActions } from "@/features/terminal/store";
 import { canCompact, compactSession } from "@/features/compaction/actions";
 import { connectionName } from "@/features/composer/connection";
 import { sessionDraftOf, setSessionDraft, useSessionDrafts } from "@/features/composer/draft";
@@ -314,6 +315,8 @@ export function SessionPopovers() {
   const menu = useSidebarStore((x) => x.menu);
   const deletingId = useSidebarStore((x) => x.deletingId);
   const [pending, setPending] = useState(false);
+  /** Why the last delete failed, for its dialog. */
+  const [deleteError, setDeleteError] = useState<{ id: string; error: ClientError } | null>(null);
   const menuSession = menu && sessions.find((x) => x.id === menu.sessionId);
   const deleting = deletingId ? sessions.find((x) => x.id === deletingId) : undefined;
 
@@ -353,18 +356,22 @@ export function SessionPopovers() {
     const chipIds = sessions.filter((x) => x.parentId === id).map((x) => x.id);
     const wasOpen = getOpenSessionId();
     setPending(true);
+    setDeleteError(null);
     // The draft goes at the confirmation, so a window closed before the answer does not keep it;
     // a failed delete puts it back.
     const draft = sessionDraftOf(useSessionDrafts.getState().drafts, id);
     setSessionDraft(id, "");
     try {
       // The dialog's options (CHIP-026): worktree, branch, and the chips it named.
+      // Windows removes no folder that a program has open, and the session's shells are in it (WIN-247).
+      if (window.agent?.platform === "windows") await terminalActions.closeSession(id);
       await client.delete(id, options);
       leaveDeleted(deleting, chipIds, wasOpen);
       sidebarActions.endDelete();
     } catch (err) {
       setSessionDraft(id, draft);
       // The dialog stays open for another try; the failure goes to the client's error list.
+      if (err instanceof CommandError) setDeleteError({ id, error: err.error });
       client.reportError(err, id);
     } finally {
       setPending(false);
@@ -388,7 +395,7 @@ export function SessionPopovers() {
         />
       )}
       {deleting && (
-        <ConnectedDeleteDialog key={deleting.id} session={deleting} pending={pending} onConfirm={(o) => void onConfirmDelete(o)} onCancel={sidebarActions.endDelete} />
+        <ConnectedDeleteDialog key={deleting.id} session={deleting} pending={pending} error={deleteError?.id === deleting.id ? deleteError.error : null} onConfirm={(o) => void onConfirmDelete(o)} onCancel={sidebarActions.endDelete} />
       )}
     </>
   );

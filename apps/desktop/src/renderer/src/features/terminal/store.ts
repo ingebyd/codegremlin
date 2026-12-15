@@ -12,6 +12,8 @@ export interface ShellTab {
   shell: string;
   /** Where it started: the session's folder. */
   folder: string;
+  /** It is PowerShell because Git for Windows is missing (WIN-247). */
+  gitMissing?: true;
 }
 
 export interface SessionShells {
@@ -146,7 +148,7 @@ export const terminalActions = {
     const pending = early.get(id);
     early.delete(id);
     if (pending) view.write(pending, () => api.ack(id, pending.length));
-    patch(sessionId, (cur) => ({ opening: false, error: null, tabs: [...cur.tabs, { id, shell: r.shell, folder: r.folder }], active: id }));
+    patch(sessionId, (cur) => ({ opening: false, error: null, tabs: [...cur.tabs, { id, shell: r.shell, folder: r.folder, ...(r.gitMissing ? { gitMissing: r.gitMissing } : {}) }], active: id }));
   },
   select(sessionId: string, id: string) {
     patch(sessionId, () => ({ active: id }));
@@ -155,6 +157,11 @@ export const terminalActions = {
   close(id: string) {
     window.agent?.terminal.close(id);
     drop(id);
+  },
+  /** Ends every shell of a session and waits until they are gone: on Windows they hold its folder. Their tabs go as they exit. */
+  async closeSession(sessionId: string): Promise<void> {
+    // A shell still opening is main's already: it got that request first.
+    await window.agent?.terminal.closeSession(sessionId);
   },
   /** The theme changed: every screen takes the new colors. */
   retheme() {

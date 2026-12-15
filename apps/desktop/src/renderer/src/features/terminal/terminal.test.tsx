@@ -13,7 +13,7 @@ import { FakeDaemon, session, settle } from "@/features/composer/fakeDaemon.test
 import { usePanelStore } from "@/features/right-panel/panelStore";
 import { createI18n } from "@/i18n";
 import type { AgentApi, TerminalApi, TerminalOpenResult } from "../../../../shared/api";
-import { resetTerminals } from "./store";
+import { resetTerminals, terminalActions } from "./store";
 
 interface FakeView {
   written: string;
@@ -62,6 +62,8 @@ class FakeMain implements TerminalApi {
   writes: [string, string][] = [];
   acks: [string, number][] = [];
   closed: string[] = [];
+  /** Sessions whose shells are to end, and the answer to each. */
+  closedSessions: { id: string; gone: () => void }[] = [];
   next: TerminalOpenResult | null = null;
   private dataL = new Set<(id: string, d: string) => void>();
   private exitL = new Set<(id: string, c: number) => void>();
@@ -84,6 +86,9 @@ class FakeMain implements TerminalApi {
   resize() {}
   close(id: string) {
     this.closed.push(id);
+  }
+  closeSession(id: string) {
+    return new Promise<void>((gone) => void this.closedSessions.push({ id, gone }));
   }
   onData(l: (id: string, d: string) => void) {
     this.dataL.add(l);
@@ -193,6 +198,24 @@ test("a shell that exits drops its tab; with none left the tab says so and does 
   fireEvent.click(screen.getByRole("tab", { name: "Среда" }));
   await openTerminalTab();
   expect(main.opened).toHaveLength(1);
+});
+
+test("closeSession: main ends the shells of the session, also one whose tab is closed or still opening; it waits for main's answer (WIN-247)", async () => {
+  await mount(new FakeDaemon({ sessions: [session()] }));
+  await openTerminalTab();
+  await act(async () => terminalActions.open("s1"));
+  let done = false;
+  let closing!: Promise<void>;
+  await act(async () => {
+    closing = terminalActions.closeSession("s1").then(() => void (done = true));
+  });
+  expect(main.closedSessions.map((s) => s.id)).toEqual(["s1"]);
+  await main.exit("t1");
+  await main.exit("t2");
+  expect(done).toBe(false);
+  main.closedSessions[0]!.gone();
+  await closing;
+  expect(shellTabs()).toEqual([]);
 });
 
 test("shells keep running across tabs: back on «Терминал» the same screen, no new shell", async () => {

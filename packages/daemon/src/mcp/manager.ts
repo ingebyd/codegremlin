@@ -1,18 +1,23 @@
 // MCP servers of the daemon (MCP-047): the global list, the projects' `.mcp.json` with approvals, one
 // running instance per server and folder, statuses for clients, and the API later tasks build on
 // (`sessionTools` and `callTool` for the model in MCP-048 and Code Mode in MCP-050).
+import { programEnv } from "../platform/command-env.ts";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DaemonError, toUserError } from "../errors.ts";
 import { findRepo, isDirectory, repoTopLevel } from "../git.ts";
+import { platform } from "../platform/index.ts";
 import type { McpScope, McpServerInfo, McpServerState, McpToolInfo, UserError } from "../protocol.ts";
 import { PROJECT_FILE, availableIn, entryKey, entryVariables, expandEntry, parseProjectFile, type McpServerConfig, type ProjectEntry } from "./config.ts";
 import { McpInstance, type CallToolResult, type InstanceOptions, type ResolvedServer } from "./instance.ts";
 import { McpOAuth, type DeviceFlowSpec, type DeviceLoginStart, type LoginHooks, type McpLoginResult, type McpOAuthOptions, type OAuthTarget } from "./oauth.ts";
 import type { McpRegistry } from "./registry.ts";
+
+const { paths } = platform;
+const realpath = paths.real;
 
 export type { CallToolResult, McpLoginResult };
 
@@ -104,7 +109,7 @@ export interface McpManagerOptions {
   instance?: InstanceOptions;
   /** cwd of a global stdio server asked without a folder (`mcp.tools` from the settings). Default: the home folder. */
   fallbackCwd?: string;
-  /** Environment for `${VAR}` in `.mcp.json` entries. Default: the daemon's (`process.env`). */
+  /** Environment for `${VAR}` in `.mcp.json` entries. Default: the daemon's (`process.env`); never the daemon's own variables (its token). */
   env?: Record<string, string | undefined>;
   /** A stdio instance unused for this long stops, unless `folderBusy` says a session works there. Default 10 minutes; 0: never. */
   idleMs?: number;
@@ -244,7 +249,7 @@ export class McpManager {
    */
   async stopFolder(path: string): Promise<void> {
     const real = await realpath(path).catch(async () => join(await realpath(dirname(path)).catch(() => dirname(path)), basename(path)));
-    const under = (root: string | null) => root !== null && [path, real].some((p) => root === p || root.startsWith(`${p.replace(/\/+$/, "")}/`));
+    const under = (root: string | null) => root !== null && [path, real].some((p) => paths.inside(root, p));
     await this.stopWhere((r) => under(r.instance.spec.root));
   }
 
@@ -269,7 +274,7 @@ export class McpManager {
   private urlOf(e: { name: string; scope: McpScope; config: McpServerConfig }): string | undefined {
     if (e.scope !== "project" || !e.config.url) return e.config.url;
     try {
-      return expandEntry(e.name, e.config, this.opts.env ?? process.env).config.url;
+      return expandEntry(e.name, e.config, programEnv(this.opts.env)).config.url;
     } catch {
       return e.config.url;
     }
@@ -556,7 +561,7 @@ export class McpManager {
     const rawConfig = config;
     let expanded: string[] = [];
     if (scope === "project") {
-      const e = expandEntry(name, config, this.opts.env ?? process.env);
+      const e = expandEntry(name, config, programEnv(this.opts.env));
       config = e.config;
       expanded = e.values;
     }

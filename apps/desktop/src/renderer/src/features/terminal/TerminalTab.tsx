@@ -8,10 +8,10 @@ import { useTranslation } from "react-i18next";
 import type { SessionMeta } from "@code-gremlin/client";
 import { Icon } from "@/ui";
 import { HeaderTabStrip } from "@/features/right-panel/HeaderTabStrip";
+import { lastPart } from "@/paths";
+import { GitMissing } from "./GitMissing";
 import { terminalActions, terminalView, useSessionShells } from "./store";
 import s from "./Terminal.module.css";
-
-const lastPart = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
 
 export function TerminalTab({ session }: { session: SessionMeta }) {
   const { t } = useTranslation();
@@ -53,6 +53,7 @@ export function TerminalTab({ session }: { session: SessionMeta }) {
   const error = shells.error;
   return (
     <div className={s.root} role="tabpanel">
+      {shells.tabs.some((tab) => tab.id === active && tab.gitMissing) && <GitMissing />}
       <div className={s.screenWrap}>
         {active ? (
           // The shell owns its keys: ↵ and esc there never answer a permission card (xterm's input is an empty textarea).

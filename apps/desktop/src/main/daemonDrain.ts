@@ -10,7 +10,8 @@
 //   twice a second apart. A CLI keeps its connection open while its `create` is being made and while its turn runs, so
 //   a CLI with work under way is seen; a create whose CLI already left (an older CLI that gave up on its --timeout) is
 //   git making a worktree, so its git process is seen. Not seen: the moments between two git commands of one create,
-//   which the second look a second later is for.
+//   which the second look a second later is for. On Windows there is no such daemon (its first version has `drain`), and no
+//   `lsof` or `ps`: both answer null there, "cannot tell", and the daemon is left alone.
 import { execFile } from "node:child_process";
 import { compareProtocol, supportsDrain } from "@code-gremlin/client";
 

@@ -2,7 +2,7 @@
 // (the root main's own daemon connection knows for the session, never one the page names). The frame gets a URL of a
 // snapshot (`previewScheme.ts`); the browser gets a snapshot in a private folder of the app's own snapshots folder.
 import { lstat, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { IPC, type HtmlPreviewRead, type HtmlPreviewStat } from "../shared/api";
@@ -80,7 +80,7 @@ export async function pruneSnapshots(tempDir: string, ttl = SNAPSHOT_TTL_MS, now
 }
 
 /** The last part of a path, as a file name of the browser's snapshot. */
-const baseName = (path: string) => path.split("/").pop() || "page.html";
+const baseName = (path: string) => basename(path) || "page.html";
 
 /** The handlers, apart from `ipcMain`, for the tests. `owner` names the window asking. */
 export function htmlPreviewHandlers(deps: HtmlPreviewDeps) {

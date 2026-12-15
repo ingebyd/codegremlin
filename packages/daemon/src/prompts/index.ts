@@ -16,6 +16,7 @@ import memoryDoc from "./groups/memory.md" with { type: "text" };
 import tasksDoc from "./groups/tasks.md" with { type: "text" };
 import webDoc from "./groups/web.md" with { type: "text" };
 import imageGenDoc from "./groups/image_gen.md" with { type: "text" };
+import { platform } from "../platform/index.ts";
 import type { ToolGroupName } from "../protocol.ts";
 
 /**
@@ -47,8 +48,10 @@ export const CODE_MODE_PROMPT_PATH = join(import.meta.dir, "script.md");
 
 export interface PromptVars {
   cwd: string;
-  /** Default: `process.platform` (`darwin` on macOS). */
+  /** Default: the platform's (`darwin` on macOS). */
   platform?: string;
+  /** What `bash` is, where the platform's name does not say it (Windows, WIN-247). Default: the platform's; null: its line goes. */
+  shell?: string | null;
   /** The session is a chip (CHIP-023): keeps `{{#chip}}` sections, drops `{{#root}}` ones. Default false. */
   isChip?: boolean;
   /**
@@ -128,7 +131,9 @@ export function renderPrompt(template: string, vars: PromptVars): string {
   ]);
   const section = (kinds: string) => new RegExp(`\\{\\{#(${kinds})\\}\\}\\n?([\\s\\S]*?)\\{\\{\\/\\1\\}\\}\\n?`, "g");
   const pick = (_m: string, kind: string, body: string) => (keep.has(kind) ? body : "");
+  const shell = vars.shell === undefined ? platform.prompt.shell : vars.shell;
   const sections = template
+    .replace(/^- Shell of .*\{\{shell\}\}\n/m, (line) => (shell ? line : ""))
     .replace(section("root|chip|scratch|subagent"), pick)
     .replace(section("main"), pick)
     .replace(section("edit|write"), pick)
@@ -141,8 +146,9 @@ export function renderPrompt(template: string, vars: PromptVars): string {
     // The documents' line goes whole when there are none (no blank line left behind).
     .replace(/\{\{groupDocs\}\}\n?/g, vars.groupDocs ? "{{groupDocs}}\n" : "");
   const values: Record<string, string> = {
+    shell: shell ?? "",
     cwd: vars.cwd,
-    platform: vars.platform ?? process.platform,
+    platform: vars.platform ?? platform.prompt.system,
     home: vars.home ?? homedir(),
     memory: vars.memory?.trim() ?? "",
     groups: vars.groups?.trim() ?? "",

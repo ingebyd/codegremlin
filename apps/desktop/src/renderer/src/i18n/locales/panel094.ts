@@ -11,6 +11,9 @@ export const panel094Ru = {
     none: "Оболочек нет. «+» откроет новую",
     hintWorktree: "Ваша оболочка в worktree сессии. Агент её не видит и в ней не работает",
     hintFolder: "Ваша оболочка в папке сессии. Агент её не видит и в ней не работает",
+    /** Windows without Git for Windows (WIN-247). */
+    gitMissing: "Git для Windows не найден: агент не может выполнять команды (после установки перезапуск не нужен)",
+    gitDownload: "Скачать Git для Windows",
     error: {
       session_unknown: "Оболочка не открылась: нет связи с демоном, папка сессии неизвестна",
       folder_missing: "Оболочка не открылась: папки сессии нет ({{detail}})",
@@ -29,6 +32,8 @@ export const panel094En: typeof panel094Ru = {
     none: "No shells. «+» opens one",
     hintWorktree: "Your shell in the session's worktree. The agent does not see it or work in it",
     hintFolder: "Your shell in the session's folder. The agent does not see it or work in it",
+    gitMissing: "Git for Windows was not found: the agent cannot run commands (no restart needed after you install it)",
+    gitDownload: "Download Git for Windows",
     error: {
       session_unknown: "The shell did not open: no connection to the daemon, the session's folder is unknown",
       folder_missing: "The shell did not open: the session's folder is missing ({{detail}})",

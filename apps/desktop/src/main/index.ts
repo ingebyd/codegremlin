@@ -1,7 +1,7 @@
 // Electron main: one window, the daemon behind it, the daemon address for the renderer, and main's own
 // daemon connection for the macOS notifications (CHIP-029).
 import { createRequire } from "node:module";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { DaemonClient } from "@code-gremlin/client";
 import { designRoot, designsDir, strictDesignRoot } from "@code-gremlin/client/node";
 import { app, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, session, shell, systemPreferences, type IpcMainEvent } from "electron";
@@ -9,7 +9,7 @@ import { IPC, type DaemonStatus, type UpdateInstallResult, type UpdateState } fr
 import { resolveLanguage } from "../shared/language";
 import { webUrl } from "../shared/webUrl";
 import dockIcon from "./assets/code-gremlin-icon.png?asset";
-import { DaemonController, daemonLaunch, gremlinHome } from "./daemon";
+import { daemonCommand, DaemonController, daemonLaunch, gremlinHome } from "./daemon";
 import { DaemonUpgrade } from "./daemonUpgrade";
 import { registerFolderHandlers } from "./folders";
 import { createElectronNotifier } from "./notifications";
@@ -23,15 +23,16 @@ import { registerHtmlPreviewHandlers } from "./htmlPreviewIpc";
 import { imageCopyHandler } from "./imageClipboard";
 import { readHtml } from "./htmlPreview";
 import { runShutdown } from "./shutdown";
-import { openAsText } from "./openFile";
+import { openAsText, plainPath } from "./openFile";
 import { PREVIEW_FRAME_CSP, PREVIEW_SCHEME, PreviewSnapshots } from "./previewScheme";
 import { SessionWatcher } from "./sessionWatcher";
 import { registerTerminalHandlers } from "./terminalIpc";
-import { TerminalManager, terminalEnv, userShell } from "./terminals";
+import { TerminalManager, userShell } from "./terminals";
 import { applyTheme } from "./theme";
 import { appMenuTemplate, createUpdateMenuAction } from "./updateMenu";
 import { bundleTeamId, CliCommand, loginShellPath } from "./cliCommand";
 import { bundleOf, cleanupLeftovers, GITHUB_API, UPDATE_API_ENV, Updater } from "./updater";
+import { desktopPlatform } from "./platform";
 import { createMainWindow, isAppUrl } from "./window";
 
 /** electron-vite sets this in dev: the renderer comes from the Vite server. */
@@ -43,8 +44,9 @@ const rendererUrl = process.env.ELECTRON_RENDERER_URL;
  */
 const rendererOrigin = rendererUrl ? new URL(rendererUrl).origin : "file://";
 
+const launch = daemonLaunch({ isPackaged: app.isPackaged, appPath: app.getAppPath(), resourcesPath: process.resourcesPath });
 const daemon = new DaemonController({
-  ...daemonLaunch({ isPackaged: app.isPackaged, appPath: app.getAppPath(), resourcesPath: process.resourcesPath }),
+  ...launch,
   allowedOrigins: [rendererOrigin],
   log: (line) => console.log(`[daemon] ${line}`),
   // A daemon of an older app version (one an older CLI started) is replaced once idle (CLI-234).
@@ -56,6 +58,7 @@ const daemon = new DaemonController({
 
 // One app per user: a second launch focuses the first window instead of starting another daemon
 // against the same GREMLIN_HOME.
+for (const [name, value] of desktopPlatform.switches) app.commandLine.appendSwitch(name, value);
 if (!app.requestSingleInstanceLock()) app.exit(0);
 app.on("second-instance", () => {
   const win = appWindows()[0];
@@ -114,14 +117,15 @@ ipcMain.handle(IPC.daemonUpgradePhase, (event) => {
 
 // «Показать в Finder» of a session (GUI-012): reveals its folder.
 ipcMain.on(IPC.reveal, (event, path: unknown) => {
-  if (!fromAppPage(event) || typeof path !== "string" || !isAbsolute(path)) return;
-  shell.showItemInFolder(path);
+  if (!fromAppPage(event) || typeof path !== "string") return;
+  const item = plainPath(path);
+  if (item) shell.showItemInFolder(item);
 });
 
 // A line of the changes view (PANEL-093): the file in the system's text editor. `open -t`, not
 // `shell.openPath`: a file the agent made (a script, an app) must open as text, never run.
 ipcMain.on(IPC.openFile, (event, path: unknown) => {
-  if (!fromAppPage(event) || typeof path !== "string" || !isAbsolute(path)) return;
+  if (!fromAppPage(event) || typeof path !== "string") return;
   void openAsText(path);
 });
 
@@ -223,10 +227,11 @@ watcher = new SessionWatcher({
 // with `spawn_failed`.
 const requireNative = createRequire(import.meta.url);
 const terminals = new TerminalManager({
-  spawn: (file, args, options) => (requireNative("node-pty") as typeof import("node-pty")).spawn(file, args, options),
+  spawn: (file, args, options) => (requireNative("node-pty") as typeof import("node-pty")).spawn(file, args, { ...options, ...desktopPlatform.ptyOptions }),
   folderOf: (sessionId) => watcher?.session(sessionId)?.cwd ?? null,
-  shell: () => userShell(),
-  env: () => terminalEnv(),
+  shell: (folder) => desktopPlatform.shell(daemonCommand(launch), folder),
+  end: desktopPlatform.endShell,
+  release: desktopPlatform.releaseShell,
 });
 registerTerminalHandlers(terminals, fromAppPage);
 
@@ -324,7 +329,7 @@ browserHandlers = registerBrowserHandlers({
 // The app's own updates (REL-129): only in the packaged app; a dev run checks nothing. The release server is
 // GitHub's API unless the process was started with UPDATE_API_ENV (the live check's local server).
 const updateBundle = app.isPackaged ? bundleOf(process.execPath) : null;
-const updater = app.isPackaged
+const updater = app.isPackaged && desktopPlatform.has.updates
   ? new Updater({
       currentVersion: app.getVersion(),
       arch: process.arch,
@@ -338,7 +343,7 @@ const updater = app.isPackaged
 updater?.onState((state) => {
   for (const win of appWindows()) win.webContents.send(IPC.updateChanged, state);
 });
-const updateState = (): UpdateState => updater?.state ?? { state: "disabled" };
+const updateState = (): UpdateState => updater?.state ?? (desktopPlatform.has.updates ? { state: "disabled" } : { state: "disabled", reason: "system" });
 ipcMain.handle(IPC.updateState, (event) => {
   if (!fromAppPage(event)) throw new Error("updates are for the app window only");
   return updateState();
@@ -349,7 +354,7 @@ ipcMain.handle(IPC.updateCheck, (event) => {
 });
 /** Installs the downloaded update and restarts into it: the badge, «Обновления» and the app menu. */
 const installUpdate = async (version: string | undefined): Promise<UpdateInstallResult> => {
-  if (!updater) return { ok: false, code: "install_failed", detail: "updates are off in a dev run" };
+  if (!updater) return { ok: false, code: "install_failed", detail: "updates are off in this run" };
   const result = await updater.install(version);
   if (!result.ok) return result;
   // The new app is in place: quit the usual way (the windows save their drafts, `before-quit` stops the shells
@@ -367,6 +372,7 @@ ipcMain.handle(IPC.updateInstall, (event, version: unknown): Promise<UpdateInsta
 // «Командная строка» (CLI-237): the `gremlin` command in ~/.local/bin, only for the packaged app (the dev run shows the
 // section off). On start an installed wrapper of this app follows an update or a move of the bundle.
 const cliCommand = new CliCommand({
+  supported: desktopPlatform.has.cliCommand,
   home: app.getPath("home"),
   bundle: updateBundle,
   version: app.getVersion(),
@@ -400,8 +406,8 @@ const checkUpdatesFromMenu = createUpdateMenuAction({
   log: (line) => console.log(`[update] ${line}`),
 });
 const setAppMenu = () => {
-  if (process.platform !== "darwin") return;
-  Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(app.name, uiLanguage(), () => void checkUpdatesFromMenu())));
+  const { menu } = desktopPlatform;
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menu === "app" ? appMenuTemplate(app.name, uiLanguage(), () => void checkUpdatesFromMenu()) : menu));
 };
 
 let quitting = false;
@@ -428,7 +434,7 @@ app.on("before-quit", (e) => {
 });
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+  if (desktopPlatform.id !== "macos") app.quit();
 });
 
 void app.whenReady().then(() => {
@@ -441,7 +447,7 @@ void app.whenReady().then(() => {
   protocol.handle(PREVIEW_SCHEME, (request) => previewSnapshots.respond(request.url));
   // «Системный» follows macOS (POLISH-075): a change of the preferred languages goes to the windows;
   // the notifications read the list each time.
-  if (process.platform === "darwin") {
+  if (desktopPlatform.id === "macos") {
     systemPreferences.subscribeNotification("AppleLanguagePreferencesChangedNotification", () => {
       const languages = app.getPreferredSystemLanguages();
       for (const win of appWindows()) win.webContents.send(IPC.systemLanguages, languages);

@@ -11,12 +11,13 @@ pnpm --filter @code-gremlin/desktop test       # vitest: renderer, main, the no-
 pnpm --filter @code-gremlin/desktop typecheck  # also part of `pnpm -r typecheck`
 pnpm --filter @code-gremlin/desktop visual     # build, capture the stand, compare with the design previews (see Visual check)
 pnpm --filter @code-gremlin/desktop package    # unsigned Code Gremlin.app (Apple Silicon only) with the compiled daemon, zip and dmg in dist/
+pnpm --filter @code-gremlin/desktop package:win # unpacked Windows x64 folder in dist/win/win-unpacked, made on the Mac (WIN-245)
 ```
 
 ## Layout of the code
 
 ```
-src/main/           Electron main: window (window.ts), daemon start/attach/stop (daemon.ts)
+src/main/           Electron main: window (window.ts), daemon start/attach/stop (daemon.ts), what differs on Windows (platform.ts)
 src/preload/        window.agent (contextIsolation on, nodeIntegration off, sandbox)
 src/shared/api.ts   main <-> preload <-> renderer contract (DaemonStatus, codes not text)
 src/renderer/src/
@@ -66,7 +67,7 @@ Preload additions: `window.agent.homeDir` (paths as «~/dev»), `reveal(path)` (
 
 ### Sidebar motion and the traffic lights (GUI-017)
 
-The native traffic lights never move: `TRAFFIC_LIGHTS` in `src/main/window.ts` is their only place,
+The native traffic lights never move: `TRAFFIC_LIGHTS` in `src/main/platform.ts` is their only place,
 {19, 22}: screen 1's place moved 2 right and 2 down by the user's decision (GUI-015), so their line is
 y 30 of the window. The sidebar title bar is 36 tall (4 more, taken from the gap under it) and the
 collapsed chat header 44, both centered on that line. Rows that hold them (sidebar title bar, collapsed chat
@@ -303,6 +304,6 @@ an unsigned `Code Gremlin.app` for Apple Silicon only, and `code-gremlin-<versio
 when a Mach-O in the app is not arm64 only, or when the daemon, its signature or node-pty's
 `spawn-helper` is missing or broken.
 
-Traffic lights: `trafficLightPosition` in `src/main/window.ts` is derived from AppKit's button
+Traffic lights: `trafficLightPosition` in `src/main/platform.ts` is derived from AppKit's button
 geometry; GUI-015 checked `getWindowButtonPosition()` of the running app ({19, 22}) expanded,
 collapsed and with the floating sidebar.

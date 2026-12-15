@@ -110,3 +110,12 @@
   width: var(--right-panel-w);
   min-height: 0;
 }
+/* Windows (WIN-245): the system's window buttons lie over the top right corner, so the columns start under a strip of
+   their height, which drags the window whole. */
+:global(:root[data-platform="windows"]) .window {
+  padding-top: var(--titlebar-h);
+}
+:global(:root[data-platform="windows"]) .window::before {
+  left: 0;
+  height: var(--titlebar-h);
+}

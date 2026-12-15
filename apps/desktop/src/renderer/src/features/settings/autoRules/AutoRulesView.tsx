@@ -9,6 +9,7 @@ import { X } from "lucide-react";
 import type { ClientError, PermissionRulesState, ProjectRule } from "@code-gremlin/client";
 import { useFormat } from "@/i18n/format";
 import { Button, Dialog, Icon } from "@/ui";
+import { lastPart } from "@/paths";
 import { SettingsBlock, SettingsError, SettingsInput, SettingsLink, SettingsPage, SettingsRow, TextValue } from "../SettingsRows";
 import { rulesErrorText } from "./errors";
 import s from "./AutoRules.module.css";
@@ -235,7 +236,7 @@ function ProjectRules({ projects, busy, tilde, onRemoveProjectRule }: AutoRulesV
     ) : (
       <span className={s.text}>{t("settingsAutoRules.projects.tool", { tool: r.tool })}</span>
     );
-  const name = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
+  const name = (path: string) => lastPart(path);
   return (
     <SettingsBlock title={t("settingsAutoRules.projects.title")}>
       <p className={s.note}>{t("settingsAutoRules.projects.note")}</p>

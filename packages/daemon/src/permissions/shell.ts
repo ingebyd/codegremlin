@@ -13,7 +13,18 @@ export interface Word {
   dynamic: boolean;
   /** Has an unquoted glob character (`*`, `?`, `[`): the shell expands it to file names. */
   glob: boolean;
+  /** A glob with quoted glob characters in it (`"[id]"/*`): the word with those marked (`markGlob`). */
+  pattern?: string;
 }
+
+const MARKS = /[\ue100-\ue109]/;
+const GLOB_MARKS = "*?[]\\{}!^-";
+/** Characters of a glob that stand for themselves, as signs no name has. */
+const markGlob = (text: string, signs = /[*?[\]\\{}!]/g) => text.replace(signs, (c) => String.fromCharCode(0xe100 + GLOB_MARKS.indexOf(c)));
+/** The same inside a list (`[a'-'z]`), where `^` and `-` are signs too. */
+const LIST_SIGNS = /[*?[\]\\{}!^-]/g;
+/** The marks back as characters, each after `before`. */
+export const unmarkGlob = (text: string, before = "") => text.replace(/[\ue100-\ue109]/g, (c) => before + GLOB_MARKS[c.charCodeAt(0) - 0xe100]!);
 
 export interface Redirect {
   /** `>`, `>>`, `<`, `<>`, `>|`, `&>`, `&>>`, `>&`, `<&`, `<<`, `<<-`, `<<<`. */
@@ -40,6 +51,11 @@ export interface ParsedCommand {
   commands: SimpleCommand[];
   /** The text is not valid shell as far as the parser can tell (unclosed quote, stray `)`). */
   broken: boolean;
+  /**
+   * Bash may read the text in another way than this parser (WIN-248): a here-document whose end or expansions are not
+   * certain, `{name}<file`, braces. Always asked about.
+   */
+  doubtful: boolean;
 }
 
 const META = new Set([" ", "\t", "\n", ";", "&", "|", "(", ")", "<", ">"]);
@@ -57,6 +73,7 @@ class Parser {
   private pos = 0;
   readonly commands: SimpleCommand[] = [];
   broken = false;
+  doubtful = false;
   private heredocs: Heredoc[] = [];
 
   constructor(private readonly src: string) {}
@@ -97,6 +114,8 @@ class Parser {
       if (ch === ")") {
         finish();
         this.pos++;
+        // Bash may end a here-document at the `)`, this parser reads it on the next line.
+        if (this.heredocs.length > 0) this.doubtful = true;
         if (stop) return;
         this.broken = true;
         continue;
@@ -178,6 +197,8 @@ class Parser {
     const ops = ["&>>", "<<<", "<<-", "&>", ">>", "<<", "<>", ">|", ">&", "<&", ">", "<"];
     const op = ops.find((o) => this.src.startsWith(o, this.pos)) ?? this.src[this.pos]!;
     this.pos += op.length;
+    // Bash joins the lines first: `<<\` and `-E` on the next line are `<<-E`.
+    if (this.src.startsWith("\\\n", this.pos)) this.doubtful = true;
     this.skipBlanks();
     if (this.pos >= this.src.length || META.has(this.src[this.pos]!)) {
       // `cmd >` with no file: a syntax error for the shell.
@@ -187,6 +208,7 @@ class Parser {
     }
     const target = this.parseWord();
     if (op === "<<" || op === "<<-") {
+      if (target.word.dynamic || /[$`\n~]/.test(target.raw)) this.doubtful = true;
       this.heredocs.push({
         delimiter: target.word.value,
         stripTabs: op === "<<-",
@@ -197,6 +219,7 @@ class Parser {
       return;
     }
     // `2>&1`, `>&-`: a file descriptor, not a file.
+    if (op === "<<<" && target.word.dynamic) this.doubtful = true;
     const fd = (op === ">&" || op === "<&") && /^([0-9]+|-)$/.test(target.word.value);
     cmd.redirects.push({ op, target: op === "<<<" || fd ? null : target.word });
   }
@@ -221,6 +244,8 @@ class Parser {
         h.command.complex = true;
         this.scanSubstitutions(body);
       }
+      // Any other expansion (`$NAME`, `${ cmd; }`), or lines bash joins where the body may end at another one.
+      if (h.expands && (/(^|[^\\])(\\\\)*(\$[A-Za-z_({[]|`)/.test(body.replace(KNOWN_HOME, "~")) || joinsMatter(body, h.delimiter))) this.doubtful = true;
       if (!closed) this.broken = true;
     }
   }
@@ -233,6 +258,17 @@ class Parser {
     let glob = false;
     let quoted = false;
     let braces = false;
+    /** `value` with a mark for each quoted character a glob would take for its own. */
+    let pattern = "";
+    const quote = (text: string) => {
+      if (MARKS.test(text)) this.doubtful = true;
+      value += text;
+      pattern += markGlob(text, /\[[^\]/]*$/.test(pattern) ? LIST_SIGNS : undefined);
+    };
+    const plain = (text: string) => {
+      value += text;
+      pattern += text;
+    };
     const src = this.src;
     while (this.pos < src.length) {
       const ch = src[this.pos]!;
@@ -251,11 +287,11 @@ class Parser {
         const end = src.indexOf("'", this.pos + 1);
         if (end < 0) {
           this.broken = true;
-          value += src.slice(this.pos + 1);
+          quote(src.slice(this.pos + 1));
           this.pos = src.length;
           break;
         }
-        value += src.slice(this.pos + 1, end);
+        quote(src.slice(this.pos + 1, end));
         this.pos = end + 1;
         continue;
       }
@@ -274,10 +310,10 @@ class Parser {
             const n = src[this.pos + 1];
             if (n === "\n") this.pos += 2;
             else if (n === "$" || n === "`" || n === '"' || n === "\\") {
-              value += n;
+              quote(n);
               this.pos += 2;
             } else {
-              value += c;
+              quote(c);
               this.pos++;
             }
             continue;
@@ -288,12 +324,12 @@ class Parser {
               // A plain `$` (no name after it): a literal character. Before a line continuation bash
               // joins the lines first (`$\<newline>HOME` is `$HOME`): unknowable here.
               if (src[this.pos + 1] === "\\") dynamic = true;
-              value += c;
+              quote(c);
               this.pos++;
             }
             continue;
           }
-          value += c;
+          quote(c);
           this.pos++;
         }
         if (!closed) this.broken = true;
@@ -306,7 +342,7 @@ class Parser {
         } else if (n === "\n") {
           this.pos += 2;
         } else {
-          value += n;
+          quote(n);
           quoted = true;
           this.pos += 2;
         }
@@ -320,7 +356,7 @@ class Parser {
           const body = src.slice(this.pos + 2, end < 0 ? src.length : end);
           // Only the plain escapes are decoded; `\x2e`, octal, `\u` and the like make the word unknowable.
           if (/\\[^nrt\\'"]/.test(body)) dynamic = true;
-          value += decodeAnsi(body);
+          quote(decodeAnsi(body));
           if (end < 0) this.broken = true;
           this.pos = end < 0 ? src.length : end + 1;
           continue;
@@ -334,7 +370,7 @@ class Parser {
         else {
           // See the quoted case: a `$` before a backslash may join the next line into an expansion.
           if (src[this.pos + 1] === "\\") dynamic = true;
-          value += ch;
+          plain(ch);
           this.pos++;
         }
         continue;
@@ -344,23 +380,29 @@ class Parser {
         dynamic = true;
         continue;
       }
+      // `out=~/x`, `x=a:~/x`: bash may put the home folder there.
+      if (ch === "~" && this.pos > start && /=$|^[A-Za-z_][A-Za-z0-9_]*=.*:$/s.test(src.slice(start, this.pos))) this.doubtful = true;
       if (GLOB.has(ch)) glob = true;
       if (ch === "{" || ch === "}") braces = true;
       if (ch === "~" && this.pos === start) {
         // Tilde expansion: `~` and `~/x` are the home folder; `~user` is someone else's.
         const rest = src.slice(this.pos + 1).match(/^[^\s/;&|()<>]*/)![0];
         if (rest !== "") dynamic = true;
-        value += "\u0000HOME\u0000";
+        plain("\u0000HOME\u0000");
         this.pos++;
         continue;
       }
-      value += ch;
+      plain(ch);
       this.pos++;
     }
     // Brace expansion `{a,b}` or `{1..3}` makes several words.
     const raw = src.slice(start, this.pos);
     if (braces && /\{[^}]*(,|\.\.)[^}]*\}/.test(raw)) dynamic = true;
-    return { word: { value, dynamic, glob }, raw, quoted };
+    // A quoted or nested `}` hides the comma from the pattern above.
+    if (braces && makesWords(raw)) this.doubtful = true;
+    // `{PATH}<file` puts the number of the descriptor into PATH.
+    if (braces && /^\{[A-Za-z_][^}]*\}$/.test(raw) && /[<>]/.test(src[this.pos] ?? "")) this.doubtful = true;
+    return { word: { value, dynamic, glob, ...(glob && pattern !== value ? { pattern } : {}) }, raw, quoted };
   }
 
   /**
@@ -449,6 +491,7 @@ class Parser {
       p.parseExpansion();
       this.commands.push(...p.commands);
       if (p.broken) this.broken = true;
+      if (p.doubtful) this.doubtful = true;
       i = p.pos - 1;
     }
   }
@@ -458,7 +501,49 @@ class Parser {
     p.parseList();
     this.commands.push(...p.commands);
     if (p.broken) this.broken = true;
+    if (p.doubtful) this.doubtful = true;
   }
+}
+
+/** `$HOME`, `${HOME}`: what it holds is known, as in a word. */
+const KNOWN_HOME = /(?<!\\)\$(HOME(?![A-Za-z0-9_])|\{HOME\})/g;
+
+/** Whether a line of an expanding here-document, joined to the next after a `\`, makes a delimiter, hides one, or makes an expansion. */
+function joinsMatter(body: string, delimiter: string): boolean {
+  const goesOn = (line: string) => /(^|[^\\])(\\\\)*\\$/.test(line);
+  const lines = body.split("\n").slice(0, -1);
+  for (let i = 0; i < lines.length; i++) {
+    if (!goesOn(lines[i]!)) continue;
+    let joined = "";
+    for (; i < lines.length && goesOn(lines[i]!); i++) joined += lines[i]!.slice(0, -1);
+    // The line of the delimiter itself would be joined.
+    if (i === lines.length) return true;
+    joined += lines[i]!;
+    if (joined.replace(/^\t+/, "") === delimiter || /\$[A-Za-z_({[]/.test(joined)) return true;
+  }
+  return false;
+}
+
+/** Whether a word has a `{..,..}` or `{a..b}` the shell makes several words of; quoted parts do not count. */
+function makesWords(raw: string): boolean {
+  let depth = 0;
+  let apart = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch === "\\") i++;
+    else if (ch === "'") {
+      const end = raw.indexOf("'", i + 1);
+      if (end < 0) return true;
+      i = end;
+    } else if (ch === '"') {
+      for (i++; i < raw.length && raw[i] !== '"'; i++) if (raw[i] === "\\") i++;
+    } else if (ch === "{") depth++;
+    else if (ch === "}") {
+      if (apart) return true;
+      if (depth > 0) depth--;
+    } else if (depth > 0 && (ch === "," || (ch === "." && raw[i + 1] === "."))) apart = true;
+  }
+  return false;
 }
 
 function findAnsiEnd(src: string, from: number): number {
@@ -484,6 +569,8 @@ export function expandHome(value: string, home: string): string {
 /** Splits a command line into the simple commands it runs. */
 export function parseShell(text: string): ParsedCommand {
   const p = new Parser(text);
+  // The marks of `markGlob` in the text itself would be taken for quoted characters.
+  if (MARKS.test(text)) p.doubtful = true;
   p.parseList();
-  return { commands: p.commands, broken: p.broken };
+  return { commands: p.commands, broken: p.broken, doubtful: p.doubtful };
 }

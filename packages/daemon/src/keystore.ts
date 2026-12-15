@@ -1,8 +1,9 @@
 // API keys of connections (SPEC 9): in `<GREMLIN_HOME>/secrets.json` (owner-only), never in `config.json`.
 import { randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, open as openFile, readFile, rename, rm, stat, type FileHandle } from "node:fs/promises";
+import { chmod, lstat, mkdir, open as openFile, readFile, rm, stat, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DaemonError } from "./errors.ts";
+import { platform, type HostPlatform } from "./platform/index.ts";
 import { gremlinHome } from "./store.ts";
 
 /** Where API keys live. The daemon uses `FileKeyStore`; tests pass `MemoryKeyStore`. */
@@ -51,6 +52,10 @@ function storeFailed(detail: string): DaemonError {
 export interface FileKeyStoreOptions {
   /** Writes the file's text into the temp file. Tests make it fail midway (an interrupted write). */
   writeText?: (file: FileHandle, text: string) => Promise<void>;
+  /** Default: the system's (`HostPlatform.fileModes`, `HostPlatform.protectFile`). */
+  fileModes?: boolean;
+  protect?: HostPlatform["protectFile"];
+  make?: HostPlatform["makePrivateFile"];
 }
 
 /**
@@ -73,36 +78,13 @@ export class FileKeyStore implements KeyStore {
   ) {}
 
   /**
-   * Reads the file. Rights wider than 0600 (file) or 0700 (folder) are narrowed, with a warning each;
+   * Reads the file. Rights wider than 0600 (file) or 0700 (folder) are narrowed, with a warning each; where modes do
+   * not keep others out (Windows) the file's access list is checked and repaired, with a warning (WIN-248);
    * a broken file gives a warning and is left as it is. Never throws.
    */
   static async open(path: string, opts: FileKeyStoreOptions = {}): Promise<{ store: FileKeyStore; warnings: string[] }> {
     const store = new FileKeyStore(path, opts);
-    const warnings: string[] = [];
-    const dir = dirname(path);
-    try {
-      const d = await stat(dir);
-      if ((d.mode & 0o777 & ~DIR_MODE) !== 0) {
-        await chmod(dir, DIR_MODE);
-        warnings.push(`${dir} was open to others (${octal(d.mode)}); set to 0700`);
-      }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") warnings.push(`cannot check the rights of ${dir}: ${(err as Error).message}`);
-    }
-    try {
-      const f = await lstat(path);
-      if (f.isFile() && (f.mode & 0o777 & ~FILE_MODE) !== 0) {
-        await chmod(path, FILE_MODE);
-        warnings.push(`${path} was open to others (${octal(f.mode)}); set to 0600`);
-      }
-      // macOS: an ACL may grant others reads that the mode does not show.
-      if (f.isFile() && hasAcl(path)) {
-        if (removeAcl(path)) warnings.push(`${path} had an ACL that may open it to others; removed`);
-        else warnings.push(`${path} has an ACL that may open it to others and it could not be removed`);
-      }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") warnings.push(`cannot check the rights of ${path}: ${(err as Error).message}`);
-    }
+    const warnings = (opts.fileModes ?? platform.fileModes) ? await narrowRights(path) : await (opts.protect ?? platform.protectFile)(path).then((w) => (w === null ? [] : [w]));
     const state = await readSecrets(path);
     if (typeof state === "string") {
       store.broken = state;
@@ -173,7 +155,10 @@ export class FileKeyStore implements KeyStore {
     try {
       await mkdir(dir, { recursive: true, mode: DIR_MODE });
       // Created empty and owner-only: the rights are made exact before any key is in the file.
-      const file = await openFile(tmp, "wx", FILE_MODE);
+      // Windows: with its own access list, which it keeps when it is moved into place. Where there can be none (a FAT drive)
+      // the key is stored all the same: the user is told, here and at the start.
+      const { file, open } = await (this.opts.make ?? platform.makePrivateFile)(tmp, FILE_MODE);
+      if (open !== null) console.warn(open);
       try {
         // The umask can only narrow `mode`; this makes the rights exact.
         await file.chmod(FILE_MODE);
@@ -185,7 +170,7 @@ export class FileKeyStore implements KeyStore {
       } finally {
         await file.close();
       }
-      await rename(tmp, this.path);
+      await platform.replaceFile(tmp, this.path);
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => {});
       throw storeFailed(`cannot write ${this.path}: ${(err as Error).message}`);
@@ -193,6 +178,36 @@ export class FileKeyStore implements KeyStore {
     // The rename itself is durable once the folder is flushed. Best effort: the new file is in place already.
     await syncDir(dir).catch(() => {});
   }
+}
+
+/** Narrows the rights of the file to 0600 and of its folder to 0700: a warning for each that was wider. */
+async function narrowRights(path: string): Promise<string[]> {
+  const warnings: string[] = [];
+  const dir = dirname(path);
+  try {
+    const d = await stat(dir);
+    if ((d.mode & 0o777 & ~DIR_MODE) !== 0) {
+      await chmod(dir, DIR_MODE);
+      warnings.push(`${dir} was open to others (${octal(d.mode)}); set to 0700`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") warnings.push(`cannot check the rights of ${dir}: ${(err as Error).message}`);
+  }
+  try {
+    const f = await lstat(path);
+    if (f.isFile() && (f.mode & 0o777 & ~FILE_MODE) !== 0) {
+      await chmod(path, FILE_MODE);
+      warnings.push(`${path} was open to others (${octal(f.mode)}); set to 0600`);
+    }
+    // macOS: an ACL may grant others reads that the mode does not show.
+    if (f.isFile() && hasAcl(path)) {
+      if (removeAcl(path)) warnings.push(`${path} had an ACL that may open it to others; removed`);
+      else warnings.push(`${path} has an ACL that may open it to others and it could not be removed`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") warnings.push(`cannot check the rights of ${path}: ${(err as Error).message}`);
+  }
+  return warnings;
 }
 
 async function writeAll(file: FileHandle, text: string): Promise<void> {

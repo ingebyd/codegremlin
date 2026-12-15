@@ -2,6 +2,7 @@
 // fresh QuickJS instance. The script's host functions run here, on the daemon's thread, where the tools,
 // the permission gate and the file locks are; the worker only computes. A stop terminates the worker, so
 // even a script in the middle of a CPU-bound loop ends at once (the CPU budget is the worker's own guard).
+import { isCompiled } from "../compiled.ts";
 import { DEFAULT_SANDBOX_LIMITS, type HostFunction, type SandboxLimits, type SandboxOptions, type SandboxOutcome } from "./sandbox.ts";
 
 /** Daemon to worker. */
@@ -18,7 +19,7 @@ export type WorkerReply = { type: "call"; id: number; name: string; args: unknow
  * `import.meta.url` is the executable's, and the worker is a second entry point of the build, found by
  * its path relative to `src/`.
  */
-const WORKER_URL: string | URL = import.meta.url.startsWith("file:///$bunfs/")
+const WORKER_URL: string | URL = isCompiled(import.meta.url)
   ? "./tools/sandbox-worker.ts"
   : new URL("./sandbox-worker.ts", import.meta.url);
 

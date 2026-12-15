@@ -1,5 +1,5 @@
 // Window-wide behaviour of GUI-012: the open session follows `openSession` in the client, the
-// shortcuts ⌘B and ⌘N. The native traffic lights never move (GUI-017, src/main/window.ts).
+// shortcuts ⌘B and ⌘N. The native traffic lights never move (GUI-017, src/main/platform.ts).
 import { useEffect, useRef } from "react";
 import { useConnection, useDaemonClient, useDaemonState, useSessions } from "@code-gremlin/client/react";
 import { pruneSessionDrafts } from "@/features/composer/draft";

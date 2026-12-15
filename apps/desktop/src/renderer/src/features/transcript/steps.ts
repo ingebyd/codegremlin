@@ -3,6 +3,7 @@
 // current step; once they end, a collapsed summary with counts by kind that opens the rows as they were.
 // Pure functions: the view draws what they give.
 import { MCP_DESCRIBE, MCP_SEARCH, SCRIPT, type ToolCallView, type TranscriptItem } from "./model";
+import { below, pathParts, trimFolder, windowsPaths, withTilde } from "@/paths";
 
 /** An item a step group holds. */
 export type StepItem = Extract<TranscriptItem, { kind: "tool" | "script" | "thinking" }>;
@@ -179,17 +180,9 @@ export function currentStep(steps: readonly StepItem[]): StepItem | undefined {
  * else with `~` for the home folder, else as it is. A relative path is relative to the folder already.
  */
 export function shortPath(path: string, folder: string | null, home: string | null): string {
-  const base = folder?.replace(/\/+$/, "");
-  if (base) {
-    if (path === base) return ".";
-    if (path.startsWith(`${base}/`)) return path.slice(base.length + 1);
-  }
-  const h = home?.replace(/\/+$/, "");
-  if (h) {
-    if (path === h) return "~";
-    if (path.startsWith(`${h}/`)) return `~${path.slice(h.length)}`;
-  }
-  return path;
+  const rest = below(path, folder);
+  if (rest !== null) return rest.slice(1) || ".";
+  return withTilde(path, home);
 }
 
 /** Where a path in a command starts: the command's start, a space, a quote, `=` or a shell sign. */
@@ -204,13 +197,21 @@ const END = `$|[\\s'"\`;)|&<>]`;
  */
 export function shortPathsIn(text: string, folder: string | null, home: string | null): string {
   let out = text;
-  const base = folder?.replace(/\/+$/, "");
+  const win = windowsPaths();
+  const slash = win ? "[\\\\/]" : "/";
+  const flags = win ? "gi" : "g";
+  /** The folder as a command may spell it: either slash on Windows. */
+  const spelled = (path: string | null) => {
+    if (!path || pathParts(path, win).length === 0) return null;
+    return win ? trimFolder(path, win).split(/[\\/]/).map(escape).join(slash) : escape(trimFolder(path, win));
+  };
+  const base = spelled(folder);
   if (base) {
-    out = out.replace(new RegExp(`${START}${escape(base)}/(?!${END})`, "g"), "");
-    out = out.replace(new RegExp(`${START}${escape(base)}/?(?=${END})`, "g"), ".");
+    out = out.replace(new RegExp(`${START}${base}${slash}(?!${END})`, flags), "");
+    out = out.replace(new RegExp(`${START}${base}${slash}?(?=${END})`, flags), ".");
   }
-  const h = home?.replace(/\/+$/, "");
-  if (h) out = out.replace(new RegExp(`${START}${escape(h)}(?=/|${END})`, "g"), "~");
+  const h = spelled(home);
+  if (h) out = out.replace(new RegExp(`${START}${h}(?=${slash}|${END})`, flags), "~");
   return out;
 }
 

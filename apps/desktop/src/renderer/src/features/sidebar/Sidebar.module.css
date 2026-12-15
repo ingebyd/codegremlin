@@ -250,3 +250,14 @@
 .modeItem:focus-visible {
   outline: var(--focus-ring);
 }
+/* Windows has no traffic lights (WIN-245): the icons stand in the column of the «Новая сессия» icon (x 14 of the
+   sidebar). The collapsed header's «sidebar» icon then starts right of the pin, so the pin takes the 8 at its right. */
+:global(:root[data-platform="windows"]) .titlebar {
+  padding-left: 4px;
+}
+:global(:root[data-platform="windows"]) .titlebarSpacer {
+  display: none;
+}
+:global(:root[data-platform="windows"]) .pinHit::before {
+  inset: 0 -8px 0 0;
+}

@@ -6,13 +6,14 @@
 // After-write hook (for the HTML linter, DES-143): `afterWrite` runs once the file is on disk, with its path and text;
 // what it returns is added to the tool result (its `text` after ours, its `details` merged into ours). The session
 // manager passes the same hook it runs after `write` / `edit` of an `.html` file.
-import { lstat, mkdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, stat, unlink, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { Type } from "typebox";
-import { textResult, throwIfAborted } from "../tools/common.ts";
+import { explainFileError, textResult, throwIfAborted } from "../tools/common.ts";
 import { DESIGNS_DIR, designRoot } from "../design-path.ts";
+import { platform } from "../platform/index.ts";
 
 export const DESIGN_WRITE_TOOL = "design_write";
 /** The folder of all chats' drawings under `GREMLIN_HOME` (one constant with the preview, `design-path.ts`). */
@@ -93,6 +94,8 @@ export function createDesignWriteTool(opts: DesignWriteOptions): AgentTool<typeo
         if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`design_write: ${d} is not a plain folder; nothing written`);
       }
       const path = join(opts.dir, file);
+      const why = platform.paths.unusable(path);
+      if (why) throw new Error(`design_write: choose another \`name\`: ${why}`);
       const created = !(await stat(path).then(
         () => true,
         () => false,
@@ -101,9 +104,10 @@ export function createDesignWriteTool(opts: DesignWriteOptions): AgentTool<typeo
       const temp = join(opts.dir, `.tmp-${randomBytes(6).toString("hex")}`);
       try {
         await writeFile(temp, html, { encoding: "utf8", mode: 0o600, flag: "wx" });
-        await rename(temp, path);
+        await platform.replaceFile(temp, path);
       } catch (err) {
         await unlink(temp).catch(() => {});
+        explainFileError(err, file);
         throw err;
       }
       const details: DesignWriteDetails = { path, bytes, created };

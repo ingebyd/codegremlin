@@ -159,3 +159,7 @@
   line-height: 16px;
   white-space: nowrap;
 }
+/* Windows has no traffic lights to leave room for (WIN-245). */
+:global(:root[data-platform="windows"]) .lights {
+  display: none;
+}

@@ -8,7 +8,7 @@ import { CommandError, mcpStatusKey, supportsMcpJson, supportsMcpProjects, type 
 import { useConnection, useDaemonClient, useDaemonState, useSession, useSessions } from "@code-gremlin/client/react";
 import { create } from "zustand";
 import { useOpenSessionId } from "@/app/openSession";
-import { homeDir, tildePath } from "@/features/composer/models";
+import { folderName, homeDir, tildePath } from "@/features/composer/models";
 import { projectPath } from "./Access";
 import { Button, Dialog } from "@/ui";
 import { mcpErrorText } from "./errors";
@@ -44,8 +44,6 @@ interface LoginStart {
   loginId: string;
   url: string;
 }
-
-const folderName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
 
 /** Whether a sign-in URL from the daemon is a web page (MCP-055): only http and https are opened. */
 export function isWebUrl(url: string): boolean {

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { mkdir, open, readdir, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { platform } from "./platform/index.ts";
 
 const RECORD_EXT = ".json";
 
@@ -128,7 +129,7 @@ export class SessionStore<T extends { id: string }> {
       } finally {
         await fh.close();
       }
-      await rename(tmp, target);
+      await platform.replaceFile(tmp, target);
     } catch (err) {
       await unlink(tmp).catch(() => {});
       throw err;

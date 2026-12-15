@@ -1,8 +1,9 @@
 // Image generation settings (IMG-201): `imageGen` in `<GREMLIN_HOME>/config.json`, written through `config-file.ts`.
 // For now one field: the folder of a git install of ComfyUI that is not in a typical place (`comfyuiPath`).
 import { readFile } from "node:fs/promises";
-import { isAbsolute, normalize } from "node:path";
+import { normalize } from "node:path";
 import { updateConfig } from "../config-file.ts";
+import { platform } from "../platform/index.ts";
 
 export const IMAGE_GEN_KEY = "imageGen";
 
@@ -18,9 +19,8 @@ export function normalizeFolder(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const text = raw.trim();
   // eslint-disable-next-line no-control-regex
-  if (text === "" || text.length > 4096 || /[\x00-\x1f\x7f]/.test(text) || !isAbsolute(text)) return undefined;
-  const n = normalize(text);
-  return n.length > 1 ? n.replace(/\/+$/, "") : n;
+  if (text === "" || text.length > 4096 || /[\x00-\x1f\x7f]/.test(text) || !platform.paths.isFull(text)) return undefined;
+  return platform.paths.trim(normalize(platform.paths.resolve(text, text)));
 }
 
 /** The settings of an `imageGen` entry; a wrong field is left at its default, with a warning. */

@@ -545,7 +545,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     void (opts.scanLan?.({ signal: run.signal, onProgress: show }) ?? Promise.resolve(empty))
       .catch((err): LanScan => {
         console.warn("the search on the local network failed:", err);
-        return { ...(lan ?? empty), state: "cancelled" };
+        return { ...(lan ?? empty), state: "cancelled", failed: true };
       })
       .then((scan) => {
         lanRun = null;

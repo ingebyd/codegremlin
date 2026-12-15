@@ -9,9 +9,11 @@ import { randomBytes } from "node:crypto";
 import { closeSync, openSync, readFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
+import { isCompiled } from "./compiled.ts";
 import { InvalidDaemonInfo, daemonInfoPath, processAlive, readDaemonInfo, type DaemonInfo } from "./daemon-info.ts";
 import { migrateBeforeLock } from "./migrate-home.ts";
 import { IDLE_EXIT_ENV } from "./idle-exit.ts";
+import { platform } from "./platform/index.ts";
 import { START_LOCK, takeStartLock, type StartLock } from "./start-lock.ts";
 import { gremlinHome } from "./store.ts";
 
@@ -61,7 +63,7 @@ export interface DaemonCommand {
  * repo `bun src/index.ts` with the same Bun, which the dev app may attach to.
  */
 export function ownDaemonCommand(): DaemonCommand {
-  if (import.meta.url.startsWith("file:///$bunfs/")) return { file: process.execPath, args: [] };
+  if (isCompiled(import.meta.url)) return { file: process.execPath, args: [] };
   return { file: process.execPath, args: [join(import.meta.dir, "index.ts")], origins: [APP_ORIGIN, DEV_APP_ORIGIN] };
 }
 
@@ -312,6 +314,7 @@ async function startDaemon(
       env: { ...env, GREMLIN_TOKEN: token, GREMLIN_PORT: String(port), GREMLIN_ALLOWED_ORIGINS: origins, [IDLE_EXIT_ENV]: env[IDLE_EXIT_ENV] || String(HEADLESS_IDLE_MS) },
       // Its own process group: Ctrl+C in the CLI's terminal does not reach it.
       detached: true,
+      windowsHide: true,
       stdio: ["ignore", logFd, logFd],
       // Not the folder the CLI ran in, which may go away while the daemon runs.
       cwd: home,
@@ -339,7 +342,8 @@ async function startDaemon(
   const deadline = byCaller ? callerDeadline! : own;
   /** Stopped before the lock goes, so no second daemon starts while this one is still up. */
   const stopChild = async (graceMs: number): Promise<void> => {
-    child.kill("SIGTERM");
+    const asked = child.pid === undefined || (await platform.stopDaemon({ pid: child.pid, token, child }));
+    if (!asked) child.kill("SIGKILL");
     const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
     await exited;
     clearTimeout(timer);

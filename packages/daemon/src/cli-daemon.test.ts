@@ -9,6 +9,7 @@ import { CliError, connectDaemon, main } from "./cli.ts";
 import { APP_ORIGIN, DEV_APP_ORIGIN, DaemonStartError, DaemonWaitInterrupted, DaemonWaitTimeout, HEADLESS_LOG, START_LOCK, ensureDaemon, takeLockWithin, ownDaemonCommand, type DaemonCommand } from "./cli-daemon.ts";
 import { claimDaemonLock, takeStartLock } from "./start-lock.ts";
 import { readDaemonInfo, writeDaemonInfo } from "./daemon-info.ts";
+import { endOwn } from "./testing/shell.ts";
 import { PROTOCOL_VERSION } from "./protocol.ts";
 import { appVersion } from "./version.ts";
 
@@ -28,7 +29,7 @@ let lockNow = readLock();
 for (let i = 0; i < 100 && lockNow !== String(process.pid); i++) { await Bun.sleep(20); lockNow = readLock(); }
 const pgid = execFileSync("ps", ["-o", "pgid=", "-p", String(process.pid)]).toString().trim();
 appendFileSync(join(home, "starts.jsonl"), JSON.stringify({
-  pid: process.pid, pgid, cwd: process.cwd(), token: process.env.GREMLIN_TOKEN, port: process.env.GREMLIN_PORT,
+  pid: process.pid, seenAt: Date.now(), pgid, cwd: process.cwd(), token: process.env.GREMLIN_TOKEN, port: process.env.GREMLIN_PORT,
   origins: process.env.GREMLIN_ALLOWED_ORIGINS, extra: process.env.FAKE_EXTRA, home, lock: lockNow, idle: process.env.GREMLIN_IDLE_EXIT_MS,
 }) + "\\n");
 const server = Bun.serve({ port: Number(process.env.GREMLIN_PORT), hostname: "127.0.0.1", fetch: () => new Response("fake") });
@@ -43,7 +44,7 @@ setInterval(() => {}, 1 << 30);
 let base: string;
 let home: string;
 let fake: DaemonCommand;
-const pids: number[] = [];
+const pids: { pid: number; seenAt: number }[] = [];
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), "cli-daemon-"));
@@ -56,21 +57,13 @@ beforeEach(async () => {
 
 afterEach(async () => {
   // Every daemon this file started, never anything else.
-  for (const pid of pids.splice(0)) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {}
-  }
-  for (const s of await starts().catch(() => [])) {
-    try {
-      process.kill(s.pid, "SIGKILL");
-    } catch {}
-  }
+  for (const p of [...pids.splice(0), ...(await starts().catch(() => []))]) await endOwn(p.pid, p.seenAt);
   await rm(base, { recursive: true, force: true });
 });
 
 interface Start {
   pid: number;
+  seenAt: number;
   pgid: string;
   cwd: string;
   token: string;
@@ -101,6 +94,16 @@ async function deadPid(): Promise<number> {
   await p.exited;
   return p.pid;
 }
+
+test("cleanup ends a process by its number only when it is the one the test saw", async () => {
+  const p = Bun.spawn(["sleep", "30"]);
+  // The number was seen ten seconds before this process started: another one had it then.
+  expect(await endOwn(p.pid, Date.now() - 10_000)).toBe(false);
+  expect(p.exitCode ?? p.signalCode).toBeNull();
+  expect(await endOwn(p.pid, Date.now())).toBe(true);
+  await p.exited;
+  expect(await endOwn(p.pid, Date.now())).toBe(false);
+});
 
 describe("ensureDaemon", () => {
   test("no daemon.json: starts the daemon detached with a fresh token, a free port and the app's origin", async () => {
@@ -139,7 +142,7 @@ describe("ensureDaemon", () => {
     const a = await ensureDaemon({ env: cliEnv(), command: fake });
     expect(a.started).toBe(true);
     expect(a.info.token).not.toBe("old");
-    process.kill(a.info.pid, "SIGKILL");
+    expect(await endOwn(a.info.pid, a.info.startedAt)).toBe(true);
     await Bun.sleep(100);
 
     // The pid is alive (this test process) but nothing listens on the port: the pid was given to another process.
@@ -381,7 +384,7 @@ describe("the compiled entry (bin.ts)", () => {
 
   test("with no arguments it is the daemon", async () => {
     const proc = Bun.spawn([process.execPath, join(import.meta.dir, "bin.ts")], { env: binEnv(), stdout: "pipe", stderr: "ignore" });
-    pids.push(proc.pid);
+    pids.push({ pid: proc.pid, seenAt: Date.now() });
     const reader = proc.stdout.getReader();
     let out = "";
     while (!/listening on ws:\/\/127\.0\.0\.1:\d+/.test(out)) {
@@ -402,7 +405,7 @@ describe("the compiled entry (bin.ts)", () => {
     delete (env as Record<string, string>).GREMLIN_PORT;
     const first = Bun.spawnSync([process.execPath, join(import.meta.dir, "bin.ts"), "cli", "--list"], { env, timeout: 30000 });
     const info = await readDaemonInfo(join(home, "daemon.json"));
-    if (info) pids.push(info.pid);
+    if (info) pids.push({ pid: info.pid, seenAt: info.startedAt });
     expect(first.stderr.toString()).toContain("no daemon is running, starting one");
     expect(first.stdout.toString()).toBe("no sessions\n");
     expect(first.exitCode).toBe(0);

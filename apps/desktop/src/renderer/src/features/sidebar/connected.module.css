@@ -35,3 +35,8 @@
     opacity var(--dur-overlay) var(--ease-sidebar),
     visibility 0s linear 0s;
 }
+/* Windows (WIN-245): under the strip of the window buttons, as the docked sidebar. */
+:global(:root[data-platform="windows"]) .edge,
+:global(:root[data-platform="windows"]) .overlay {
+  top: var(--titlebar-h);
+}

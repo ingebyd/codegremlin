@@ -39,6 +39,10 @@ export function registerTerminalHandlers(terminals: TerminalManager, fromAppPage
   ipcMain.on(IPC.terminalResize, (event, id: unknown, cols: unknown, rows: unknown) => {
     if (fromAppPage(event)) terminals.resize(ownerOf(event.sender), id, cols, rows);
   });
+  ipcMain.handle(IPC.terminalCloseSession, (event: IpcMainInvokeEvent, sessionId: unknown) => {
+    if (!fromAppPage(event)) throw new Error("terminals are for the app window only");
+    return terminals.closeSession(sessionId);
+  });
   ipcMain.on(IPC.terminalClose, (event, id: unknown) => {
     if (fromAppPage(event)) terminals.close(ownerOf(event.sender), id);
   });

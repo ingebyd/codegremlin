@@ -41,6 +41,18 @@
   background: var(--sunken);
 }
 
+/* Windows without Git for Windows (WIN-247). */
+.gitMissing {
+  flex: none;
+  padding: 8px 14px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+.gitMissing a {
+  color: var(--accent);
+}
+
 /* «Hint»: padding [8, 14], a line above, 12 text-3. */
 .hint {
   flex: none;

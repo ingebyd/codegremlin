@@ -10,7 +10,7 @@ import { readFile } from "node:fs/promises";
 import { updateConfig } from "../config-file.ts";
 import { DaemonError } from "../errors.ts";
 import type { PermissionMode, PermissionRule, PermissionRulesState, ProjectRule } from "../protocol.ts";
-import { DEFAULT_ALLOW, DEFAULT_DENY, isValidPattern, patternWords, sameRule } from "./rules.ts";
+import { DEFAULT_ALLOW, DEFAULT_DENY, isValidPattern, keptPattern, sameRule } from "./rules.ts";
 
 export const CONFIG_KEY = "permissions";
 
@@ -61,7 +61,7 @@ export class PermissionRules {
     for (const list of ["allow", "deny"] as const) {
       const v = auto?.[list];
       if (v === undefined) continue;
-      if (Array.isArray(v) && v.every((x) => typeof x === "string" && isValidPattern(x))) rules[list] = v.map(normalizePattern);
+      if (Array.isArray(v) && v.every((x) => typeof x === "string" && isValidPattern(x))) rules[list] = v.map((x) => keptPattern(x));
       else warnings.push(`${path}: permissions.auto.${list} is not a list of patterns, using the defaults`);
     }
     const projects = p.projects;
@@ -154,14 +154,14 @@ export class PermissionRules {
   addAutoRule(list: "allow" | "deny", pattern: string): Promise<void> {
     if (list !== "allow" && list !== "deny") throw new DaemonError("invalid_message");
     if (typeof pattern !== "string" || !isValidPattern(pattern)) throw new DaemonError("invalid_rule", { pattern: String(pattern) });
-    const p = normalizePattern(pattern);
+    const p = keptPattern(pattern);
     if (!this[list].includes(p)) this[list] = [...this[list], p];
     return this.changed();
   }
 
   removeAutoRule(list: "allow" | "deny", pattern: string): Promise<void> {
     if (list !== "allow" && list !== "deny") throw new DaemonError("invalid_message");
-    const p = typeof pattern === "string" ? normalizePattern(pattern) : "";
+    const p = typeof pattern === "string" ? keptPattern(pattern) : "";
     if (!this[list].includes(p)) throw new DaemonError("unknown_rule", { list, pattern: String(pattern) });
     this[list] = this[list].filter((x) => x !== p);
     return this.changed();
@@ -224,10 +224,6 @@ async function readConfigObject(path: string): Promise<Record<string, unknown>> 
   const body: unknown = JSON.parse(raw);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error(`${path} is not a JSON object`);
   return body as Record<string, unknown>;
-}
-
-function normalizePattern(p: string): string {
-  return patternWords(p).join(" ");
 }
 
 function sameList(a: readonly string[], b: readonly string[]): boolean {

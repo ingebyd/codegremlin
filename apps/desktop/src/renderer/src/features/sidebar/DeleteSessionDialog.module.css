@@ -71,6 +71,13 @@
   line-height: 15px;
   overflow-wrap: anywhere;
 }
+/* Why the last try failed: the whole text. */
+.error {
+  color: var(--warn-text);
+  font-size: 12.5px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
 /* Many unmerged branches: at most 3 lines, so the buttons stay in the window (the full list in the tooltip). */
 .warn {
   display: -webkit-box;

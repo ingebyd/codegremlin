@@ -1,7 +1,7 @@
 {
   "name": "@code-gremlin/desktop",
   "productName": "Code Gremlin",
-  "version": "0.11.4",
+  "version": "0.11.5",
   "description": "Code Gremlin: a desktop coding agent for local LLMs.",
   "private": true,
   "type": "module",
@@ -16,7 +16,8 @@
     "icon": "sh scripts/make-icon.sh",
     "visual": "electron-vite build && node scripts/visual/run.mjs",
     "check:row-hover": "electron-vite build && electron scripts/visual/row-hover.mjs -- out/renderer/index.html",
-    "package": "pnpm --filter @code-gremlin/daemon compile && electron-vite build && bun ../../scripts/third-party-notices.ts --check && electron-builder --mac"
+    "package": "pnpm --filter @code-gremlin/daemon compile && electron-vite build && bun ../../scripts/third-party-notices.ts --check && electron-builder --mac",
+    "package:win": "pnpm --filter @code-gremlin/daemon compile win-x64 && electron-vite build && bun ../../scripts/third-party-notices.ts --check --daemon=win-x64 && electron-builder --win dir --x64 --config electron-builder.win.yml"
   },
   "dependencies": {
     "@code-gremlin/client": "workspace:*",

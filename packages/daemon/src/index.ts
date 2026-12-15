@@ -1,4 +1,5 @@
 // Daemon entry point: `bun src/index.ts`.
+import { mkdirSync } from "node:fs";
 import { selectCompactionMethod } from "./compaction/jev.ts";
 import { OpenRouter } from "./compaction/openrouter.ts";
 import { CompactionSettingsStore } from "./compaction/settings.ts";
@@ -21,6 +22,8 @@ import { ToolGroupsSettingsStore } from "./tool-groups-settings.ts";
 import { SessionManager, type SessionRecord } from "./sessions.ts";
 import { PermissionRules } from "./permissions/store.ts";
 import { describeMigration, legacyHome, migrateHome } from "./migrate-home.ts";
+import { DAEMON_VARIABLES } from "./platform/command-env.ts";
+import { platform } from "./platform/index.ts";
 import { SessionStore, defaultSessionsDir, gremlinHome } from "./store.ts";
 import { createTools } from "./tools/index.ts";
 import { MemoryStore } from "./memory/store.ts";
@@ -47,10 +50,14 @@ function parsePort(raw: string | undefined): number {
 const port = parsePort(process.env.GREMLIN_PORT);
 /** Browser origins allowed to connect, e.g. the Electron renderer (`GREMLIN_ALLOWED_ORIGINS`). */
 const allowedOrigins = parseAllowedOrigins(process.env.GREMLIN_ALLOWED_ORIGINS);
+const token = daemonToken();
+const idleMs = parseIdleExit(process.env[IDLE_EXIT_ENV]);
+// Read, and gone before anything starts: no program of the daemon inherits them, whoever starts it (WIN-247).
+for (const name of DAEMON_VARIABLES) delete process.env[name];
 
 // The default data folder of the app before the rename moves to the new one once (GUI-018).
 // An explicit GREMLIN_HOME is the caller's choice and is never filled from the old folder.
-if (!process.env.GREMLIN_HOME) {
+if (!process.env.GREMLIN_HOME && platform.legacyData) {
   const migration = await migrateHome(legacyHome(), gremlinHome()).catch((err: unknown) => {
     console.error(`cannot move the data folder ${legacyHome()} to ${gremlinHome()}:`, err);
     process.exit(1);
@@ -62,6 +69,11 @@ if (!process.env.GREMLIN_HOME) {
   }
   console.log(line);
 }
+
+// Windows: the data folder is closed to other users before anything in it is read or written (WIN-248). Twice does no harm,
+// so another daemon of this folder is looked for after it.
+mkdirSync(gremlinHome(), { recursive: true, mode: 0o700 });
+for (const w of await platform.protectHome(gremlinHome())) console.warn(w);
 
 // One daemon per data folder (CLI-234): not while another runs (a live daemon.json of another process, an older
 // version's too), nor while another launcher starts one or another daemon still drains (the lock, start-lock.ts).
@@ -165,7 +177,7 @@ const manager = new SessionManager({
   // MCP tools reach the model before each turn (MCP-048); a removed worktree's servers stop.
   mcpTools: sessionMcpTools(mcp, () => mcpRegistry.settings()),
   mcpServerRevision: sessionMcpRevision(mcp),
-  onWorktreeRemoved: (path) => void mcp.stopFolder(path).catch((err) => console.warn(`[mcp] cannot stop the servers of ${path}:`, err)),
+  onWorktreeRemoved: (path) => mcp.stopFolder(path).catch((err) => console.warn(`[mcp] cannot stop the servers of ${path}:`, err)),
   compactionThreshold: () => compaction.settings().threshold,
   compactionMethod: selectCompactionMethod(() => compaction.settings().method, openRouter),
 });
@@ -175,7 +187,6 @@ folderBusy = (root) => manager.mcpFolderBusy(root);
 const restored = await manager.restore();
 console.log(`restored ${restored.length} session(s) from ${sessionsDir}`);
 
-const token = daemonToken();
 const server = startServer({
   manager,
   port,
@@ -200,7 +211,11 @@ const server = startServer({
 
 // Clients find the port and the token here. Never printed: the file is owner-only.
 const infoPath = daemonInfoPath();
-const published = writeDaemonInfo(infoPath, { port: server.port, pid: process.pid, token, startedAt: Date.now(), version: appVersion() });
+const publish = () => writeDaemonInfo(infoPath, { port: server.port, pid: process.pid, token, startedAt: Date.now(), version: appVersion() });
+// A request to stop (SIGTERM; a pipe on Windows) can come as soon as a launcher finds the daemon, so it is taken first;
+// a daemon that cannot take one does not start: it could only be killed, with nothing saved.
+const listening = platform.onStopRequest(token, (why) => void shutdown(why));
+const published = listening ? listening.then(publish) : publish();
 
 let stopping = false;
 async function shutdown(signal: string, exitCode = 0): Promise<void> {
@@ -230,17 +245,15 @@ process.on("exit", () => {
   manager.devServers.killAllSync();
   manager.imageServers.killAllSync();
 });
-process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
 try {
   await published;
 } catch (err) {
-  console.error(`cannot write ${infoPath}:`, err);
+  console.error(`cannot publish the daemon in ${infoPath}:`, err);
   await shutdown("", 1);
 }
 
 // A daemon the CLI started headless (CLI-234) stops after a while with no client and no work.
-const idleMs = parseIdleExit(process.env[IDLE_EXIT_ENV]);
 if (idleMs !== null) {
   // Requests still in work count too (REL-240): a create whose CLI left goes on until it ends.
   watchIdle({

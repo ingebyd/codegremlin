@@ -1,7 +1,8 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { Type } from "typebox";
+import { platform } from "../platform/index.ts";
 import { MAX_OUTPUT_BYTES, formatBytes, tailUtf8, textResult, type ToolOptions } from "./common.ts";
 
 export const DEFAULT_TIMEOUT_SECONDS = 120;
@@ -134,25 +135,27 @@ export function createBashTool(opts: ToolOptions): AgentTool<typeof parameters, 
           return;
         }
 
-        const child = spawn("/bin/bash", ["-c", command], {
-          cwd: opts.cwd,
-          // A chat (POLISH-222): `~` is the home folder the permission check expanded it to.
-          ...(opts.fullPaths ? { env: { ...process.env, HOME: opts.cwd } } : {}),
-          // Own process group, so the group can be killed as a unit.
-          detached: true,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+        // A chat (POLISH-222): `~` is the home folder the permission check expanded it to.
+        let started: ReturnType<typeof platform.startShell>;
+        try {
+          started = platform.startShell(command, { cwd: opts.cwd, ...(opts.fullPaths ? { env: { ...process.env, HOME: opts.cwd } } : {}) });
+        } catch (err) {
+          reject(err);
+          return;
+        }
+        const { child, job } = started;
         const output = new TailBuffer(MAX_OUTPUT_BYTES);
         const stdout = output.stream();
         const stderr = output.stream();
-        child.stdout.on("data", (chunk: Buffer) => stdout.write(chunk));
-        child.stderr.on("data", (chunk: Buffer) => stderr.write(chunk));
+        child.stdout!.on("data", (chunk: Buffer) => stdout.write(chunk));
+        child.stderr!.on("data", (chunk: Buffer) => stderr.write(chunk));
 
         let stopReason: "timeout" | "abort" | null = null;
         const stop = (reason: "timeout" | "abort") => {
           if (stopReason) return;
           stopReason = reason;
-          killTree(child.pid);
+          if (job) job.kill();
+          else killTree(child.pid);
         };
         const timer = setTimeout(() => stop("timeout"), seconds * 1000);
         const onAbort = () => stop("abort");
@@ -165,6 +168,7 @@ export function createBashTool(opts: ToolOptions): AgentTool<typeof parameters, 
 
         child.on("error", (err) => {
           cleanup();
+          job?.close();
           reject(new Error(`Failed to start command: ${err.message}`));
         });
 
@@ -173,6 +177,11 @@ export function createBashTool(opts: ToolOptions): AgentTool<typeof parameters, 
           if (finished) return;
           finished = true;
           cleanup();
+          // What the command left running (`server &`) goes on until the session ends or is stopped.
+          if (job) {
+            if (!stopReason && opts.keepJob && job.alive()) opts.keepJob(job);
+            else job.close();
+          }
           stdout.end();
           stderr.end();
           const text = output.text();
@@ -201,8 +210,8 @@ export function createBashTool(opts: ToolOptions): AgentTool<typeof parameters, 
           clearTimeout(timer);
           setTimeout(() => {
             if (finished) return;
-            child.stdout.destroy();
-            child.stderr.destroy();
+            child.stdout!.destroy();
+            child.stderr!.destroy();
             finish(code);
           }, EXIT_GRACE_MS);
         });

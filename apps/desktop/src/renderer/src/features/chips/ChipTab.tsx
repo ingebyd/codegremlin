@@ -13,6 +13,7 @@ import { Icon, StatusSign } from "@/ui";
 import { BUSY_STATUSES, formatDuration, useNow } from "./context";
 import s from "./ChipTab.module.css";
 import { stopSession } from "@/features/composer/sent";
+import { pathParts, pathSlash } from "@/paths";
 
 export interface ChipTabHint {
   text: string;
@@ -113,8 +114,8 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 /** «…/coding-agent/s_7f3a-c1»: the last two parts of the worktree path. */
 export function shortPath(path: string): string {
-  const parts = path.split("/").filter(Boolean);
-  return parts.length <= 2 ? path : `…/${parts.slice(-2).join("/")}`;
+  const parts = pathParts(path);
+  return parts.length <= 2 ? path : `…${pathSlash()}${parts.slice(-2).join(pathSlash())}`;
 }
 
 type MergeState =

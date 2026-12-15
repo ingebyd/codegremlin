@@ -7,6 +7,7 @@ import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
 import { createTools } from "./index.ts";
 import { MAX_OUTPUT_BYTES, withFileLock } from "./common.ts";
 import { applyEdit } from "./edit.ts";
+import { onWindows, sh } from "../testing/shell.ts";
 
 let cwd: string;
 let tools: Record<string, AgentTool<any>>;
@@ -128,7 +129,7 @@ describe("read", () => {
     expect(text(result)).toContain("[line 1 cut at 30.0 KB]");
   });
 
-  test("read and edit refuse a named pipe instead of blocking on it", async () => {
+  test.skipIf(onWindows)("read and edit refuse a named pipe instead of blocking on it", async () => {
     const fifo = join(cwd, "pipe");
     expect(spawnSync("/usr/bin/mkfifo", [fifo]).status).toBe(0);
     await expect(run("read", { path: "pipe" })).rejects.toThrow("not a regular file");
@@ -156,7 +157,8 @@ describe("read", () => {
 });
 
 describe("tool paths and locks", () => {
-  test("relative paths follow symlinks before `..`, like the shell", async () => {
+  // Windows itself folds `link/..` by text.
+  test.skipIf(onWindows)("relative paths follow symlinks before `..`, like the shell", async () => {
     await mkdir(join(cwd, "real", "inner"), { recursive: true });
     await symlink(join(cwd, "real", "inner"), join(cwd, "link"));
     await run("write", { path: "link/../file.txt", content: "x" });
@@ -378,8 +380,8 @@ describe("edit", () => {
 
 describe("bash", () => {
   test("runs in cwd and returns output", async () => {
-    const result = await run("bash", { command: "pwd; echo err >&2" });
-    expect(text(result)).toContain(await realpath(cwd));
+    const result = await run("bash", { command: `${onWindows ? "pwd -W" : "pwd"}; echo err >&2` });
+    expect(text(result)).toContain(sh(await realpath(cwd)));
     expect(text(result)).toContain("err");
     expect(result.details).toMatchObject({ exitCode: 0, truncated: false });
   });
@@ -422,14 +424,15 @@ describe("bash", () => {
   });
 
   test("a background job draining the pipes past the timeout is not a timeout", async () => {
-    const result = await run("bash", { command: "sleep 3 & echo ok", timeout: 0.1 });
+    // Git Bash alone takes longer than 0.1 s to start.
+    const result = await run("bash", { command: "sleep 3 & echo ok", timeout: onWindows ? 2 : 0.1 });
     expect(text(result)).toBe("ok\n");
   });
 
   test("abort kills children in another process group (job control)", async () => {
     const marker = join(cwd, "job-alive");
     const controller = new AbortController();
-    const promise = run("bash", { command: `set -m; (sleep 1.5; touch ${marker}) & sleep 30` }, controller.signal);
+    const promise = run("bash", { command: `set -m; (sleep 1.5; touch ${sh(marker)}) & sleep 30` }, controller.signal);
     setTimeout(() => controller.abort(), 300);
     await expect(promise).rejects.toThrow("Command aborted");
     await Bun.sleep(2000);
@@ -440,7 +443,7 @@ describe("bash", () => {
     const marker = join(cwd, "child-alive");
     const started = Date.now();
     // The child would write the marker after 1.5 s unless the whole group is killed.
-    const promise = run("bash", { command: `echo started; (sleep 1.5; touch ${marker}) & sleep 30`, timeout: 0.5 });
+    const promise = run("bash", { command: `echo started; (sleep 1.5; touch ${sh(marker)}) & sleep 30`, timeout: 0.5 });
     await expect(promise).rejects.toThrow(/started[\s\S]*timed out after 0.5 s/);
     expect(Date.now() - started).toBeLessThan(5000);
     await Bun.sleep(2000);
@@ -450,7 +453,7 @@ describe("bash", () => {
   test("abort signal kills the command and its children", async () => {
     const marker = join(cwd, "child-alive");
     const controller = new AbortController();
-    const promise = run("bash", { command: `(sleep 1.5; touch ${marker}) & sleep 30` }, controller.signal);
+    const promise = run("bash", { command: `(sleep 1.5; touch ${sh(marker)}) & sleep 30` }, controller.signal);
     setTimeout(() => controller.abort(), 300);
     await expect(promise).rejects.toThrow("Command aborted");
     await Bun.sleep(2000);

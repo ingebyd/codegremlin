@@ -47,7 +47,7 @@ async function startDaemon(llm: FakeLlm, opts: { permissions?: PermissionRules; 
     scratchDir,
     worktreesDir: join(root, "home", "worktrees"),
     ...(opts.permissions ? { permissions: opts.permissions } : {}),
-    onWorktreeRemoved: (path) => opts.removed?.push(path),
+    onWorktreeRemoved: (path) => void opts.removed?.push(path),
   });
   await manager.restore();
   const server = startServer({

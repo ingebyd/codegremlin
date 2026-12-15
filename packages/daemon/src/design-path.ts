@@ -6,8 +6,12 @@
 // any other session (a project, a chip, a session without a folder) draws in its working folder `cwd`.
 // A path (absolute, or relative to the root) is taken only when it names a `.html` / `.htm` file inside the real root:
 // `..`, an absolute path elsewhere and a symlink that leads out (a file or a folder) are refused.
-import { lstat, realpath, stat } from "node:fs/promises";
+import { lstat, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { platform } from "./platform/index.ts";
+
+const { paths } = platform;
+const realpath = paths.real;
 
 /** Folder of the chat sessions' drawings under GREMLIN_HOME. */
 export const DESIGNS_DIR = "designs";
@@ -81,7 +85,7 @@ export async function resolveCanvasPath(
   // Not there yet: its folder must be (a real folder inside the real root), and nothing at the name, not even a link.
   const realRoot = opts.strictRoot ? await ownFolders(root) : await realpath(root).catch(() => null);
   if (!realRoot) return { ok: false, code: "session_unknown" };
-  const asked = isAbsolute(path) ? resolve(path) : resolve(realRoot, path);
+  const asked = resolve(paths.resolve(realRoot, path));
   if (!within(resolve(root), asked) && !within(realRoot, asked)) return { ok: false, code: "outside" };
   const folder = await realpath(dirname(asked)).catch(() => null);
   if (!folder) return { ok: false, code: "missing" };
@@ -106,12 +110,15 @@ async function resolveRootFile(
   // A strict root's checks and its containment use one and the same real path (codex round 1).
   const realRoot = opts.strictRoot ? await ownFolders(root) : await realpath(root).catch(() => null);
   if (!realRoot) return { ok: false, code: "session_unknown" };
-  const asked = isAbsolute(path) ? resolve(path) : resolve(realRoot, path);
+  const asked = resolve(paths.resolve(realRoot, path));
+  // No plain file (Windows: a stream, a device, a name the system changes).
+  if (paths.unusable(asked)) return { ok: false, code: "outside" };
   // The asked path itself must already be in the root (as given or against its real path).
   if (!within(resolve(root), asked) && !within(realRoot, asked)) return { ok: false, code: "outside" };
   const real = await realpath(asked).catch(() => null);
   if (!real) return { ok: false, code: "missing" };
-  if (!within(realRoot, real)) return { ok: false, code: "outside" };
+  // Both as the disk has them, so the case counts.
+  if (!real.startsWith(realRoot.endsWith(sep) ? realRoot : realRoot + sep)) return { ok: false, code: "outside" };
   // The real file keeps the kind's name too (a link `page.html` to `secret.txt` is not a page).
   if (!isKind(real)) return { ok: false, code: "wrong_kind" };
   // A regular file only (not a folder or a FIFO named `.html`).

@@ -2,6 +2,7 @@
 // projects in the sidebar and the collapsed ones (POLISH-081), the sidebar mode (POLISH-113), the UI language (POLISH-075), the theme (POLISH-116), automatic update checks (REL-129). Kept in Electron's userData, not in the daemon (docs/prd/gui.md, Decisions).
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { hostPlatform } from "@code-gremlin/client/node";
 import { isLanguageChoice } from "../shared/language";
 import { isThemeChoice } from "../shared/theme";
 import { webUrl } from "../shared/webUrl";
@@ -216,7 +217,7 @@ export class PrefsFile {
 function writeAtomic(path: string, text: string): void {
   const tmp = `${path}.tmp`;
   writeFileSync(tmp, text);
-  renameSync(tmp, path);
+  hostPlatform.replaceFileSync(tmp, path);
 }
 
 /** `prefs` with `images` as its drafts' pictures (none: without). */

@@ -13,6 +13,7 @@
     "visual": "pnpm --filter @code-gremlin/desktop visual",
     "test:desktop": "pnpm --filter @code-gremlin/desktop test",
     "package": "pnpm --filter @code-gremlin/desktop package",
+    "package:win": "pnpm --filter @code-gremlin/desktop package:win",
     "notices": "pnpm --filter @code-gremlin/daemon compile && pnpm --filter @code-gremlin/desktop build && bun scripts/third-party-notices.ts"
   }
 }

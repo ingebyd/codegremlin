@@ -47,6 +47,7 @@ function exposeAgentApi(): void {
       ipcRenderer.on(IPC.daemonUpgradeChanged, handler);
       return () => ipcRenderer.removeListener(IPC.daemonUpgradeChanged, handler);
     },
+    platform: process.platform === "win32" ? "windows" : "macos",
     homeDir: homeArg ? homeArg.slice(HOME_DIR_ARG.length) : "",
     appVersion: versionArg ? versionArg.slice(APP_VERSION_ARG.length) : "",
     systemLanguages: systemFeed.initial,
@@ -74,6 +75,7 @@ function exposeAgentApi(): void {
       ack: (id, count) => ipcRenderer.send(IPC.terminalAck, id, count),
       resize: (id, cols, rows) => ipcRenderer.send(IPC.terminalResize, id, cols, rows),
       close: (id) => ipcRenderer.send(IPC.terminalClose, id),
+      closeSession: (sessionId) => ipcRenderer.invoke(IPC.terminalCloseSession, sessionId) as Promise<void>,
       onData: (listener) => {
         const handler = (_e: unknown, id: unknown, data: unknown) => {
           if (typeof id === "string" && typeof data === "string") listener(id, data);

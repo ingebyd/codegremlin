@@ -42,14 +42,18 @@ import { isAbsolute, join } from "node:path";
 import { canvasArg, CANVAS_WRITE_TOOLS } from "../canvas/tools.ts";
 import { fullPath, resolvePath } from "../tools/common.ts";
 import { isRoleId, roleDef } from "../roles.ts";
+import { platform, type HostPlatform } from "../platform/index.ts";
 import type { McpScope, PermissionMode, PermissionReason, PermissionRule, RoleId, RoleWrites } from "../protocol.ts";
 import { isIP } from "node:net";
 import { addressKind, isLoopbackName } from "../web/address.ts";
 import { addressesOf, bareHost, inspectTarget, parseUrl, type Resolver, systemResolver } from "../web/net.ts";
 import { analyzeBash, type AnalyzeContext, type BashAnalysis } from "./analyze.ts";
-import { gitMetadataPath, outsidePath, physicalPath, protectedPath } from "./paths.ts";
+import { gitMetadataPath, physicalPath, protectedPath } from "./paths.ts";
 import { commandRule, hasUnsafeArgs, isValidPattern, patternWords, programName, sameRule, startsWith } from "./rules.ts";
 import type { PermissionRules } from "./store.ts";
+
+/** The system whose paths and commands a call is checked by (WIN-248). */
+export type CallSystem = Pick<HostPlatform, "paths" | "commands">;
 
 export interface CallContext {
   mode: PermissionMode;
@@ -97,6 +101,8 @@ export interface CallContext {
    * change other files ask (`role_limit`) in ask and auto, with no «Всегда».
    */
   roleLimit?: { role: RoleId; writes: Exclude<RoleWrites, "any"> };
+  /** The system a command is checked for: this one's by default, a test gives another's. */
+  system?: CallSystem;
 }
 
 export type Decision =
@@ -151,7 +157,7 @@ export const CHAT_PROTECTED: readonly string[] = [
  * (git takes it from its own folder).
  */
 export function chatProtectedPaths(home: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  const out = CHAT_PROTECTED.map((p) => join(home, p));
+  const out = [...CHAT_PROTECTED, ...platform.paths.credentials].map((p) => join(home, p));
   // Joined as text, not normalized (codex round 2): `link/..` leads where the filesystem says, `physicalPath` follows it.
   const xdg = env.XDG_CONFIG_HOME;
   if (xdg) out.push(`${isAbsolute(xdg) ? xdg : `${home}/${xdg}`}/git/credentials`);
@@ -175,8 +181,8 @@ const CHAT_WALK_LETTERS: Record<string, string> = { grep: "rRd", egrep: "rRd", f
 const CHAT_WALK_LONGS = ["--recursive", "--dereference-recursive", "--directories", "--archive", "--files0-from", "--files-from"];
 
 /** Whether a chat's rule may cover `argv` (REL-224): a program of `CHAT_RULE_PROGRAMS` that walks no folder and reads no list of files. */
-function chatRuleCommand(argv: readonly string[]): boolean {
-  const name = programName(argv[0] ?? "");
+function chatRuleCommand(argv: readonly string[], commands: CallSystem["commands"]): boolean {
+  const name = programName(argv[0] ?? "", commands);
   if (!CHAT_RULE_PROGRAMS.has(name)) return false;
   // grep adds the options of `GREP_OPTIONS` (macOS grep still reads it), which `bash` inherits: `-r` may hide there.
   if (CHAT_WALK_LETTERS[name]?.includes("d") && process.env.GREP_OPTIONS) return false;
@@ -257,11 +263,13 @@ const protectedRoots = new WeakMap<CallContext, Promise<string[]>>();
 function protectOf(call: CallContext): Promise<string[]> {
   let made = protectedRoots.get(call);
   if (!made) {
-    made = Promise.all((call.protect ?? []).map((p) => physicalPath(p).catch(() => p)));
+    made = Promise.all((call.protect ?? []).map((p) => systemOf(call).paths.physical(p).catch(() => p)));
     protectedRoots.set(call, made);
   }
   return made;
 }
+
+const systemOf = (call: CallContext): CallSystem => call.system ?? platform;
 
 /** The full path a chat's file tool works on (POLISH-222), or null when the tool refuses it (relative, not a string). */
 function chatToolPath(call: CallContext, path: unknown): string | null {
@@ -289,7 +297,8 @@ async function changesFiles(call: CallContext, rules: PermissionRules, home: str
     // PM writes its plan documents: a Markdown file, as the filesystem has it (a link named `.md` to code is code, and
     // a file with another hard link may be code under its other name).
     const path = typeof (call.args as { path?: unknown } | null | undefined)?.path === "string" ? (call.args as { path: string }).path : "";
-    const real = await physicalPath(call.chat ? (chatToolPath(call, path) ?? "") : resolvePath(call.cwd, path));
+    const real = await platform.paths.physicalNear(call.chat ? (chatToolPath(call, path) ?? "") : resolvePath(call.cwd, path), call.cwd);
+    if (real === null) return true;
     if (!/\.md$/i.test(real)) return true;
     const links = await stat(real).then((st) => st.nlink, () => 1);
     return links > 1;
@@ -300,27 +309,28 @@ async function changesFiles(call: CallContext, rules: PermissionRules, home: str
   if (call.tool === "image_server_start") return true;
   if (call.tool !== "bash") return false;
   const command = typeof (call.args as { command?: unknown } | null | undefined)?.command === "string" ? (call.args as { command: string }).command : "";
-  const analysis = await analyzeOnce(call, command, { cwd: call.cwd, root: await physicalPath(call.scope), home, deny: rules.denyList(), protect: await protectOf(call) });
+  const analysis = await analyzeOnce(call, command, { cwd: call.cwd, root: await systemOf(call).paths.physical(call.scope), home, deny: rules.denyList(), protect: await protectOf(call), system: systemOf(call) });
   if (analysis.writes.length > 0) return true;
+  const { commands } = systemOf(call);
   const readOnly = READ_ONLY_COMMANDS.map(patternWords);
   const unsafe = analysis.parts.some((p) => {
     if (!p.argv || p.noRule) return true;
     if (p.argv.slice(1).some((a) => WRITING_ARGS.has(a.split("=")[0]!))) return true;
-    if (p.argv[0] === "tree" && p.argv.includes("-o")) return true;
-    return !readOnly.some((r) => startsWith(p.argv!, r));
+    if (programName(p.argv[0]!, commands) === "tree" && p.argv.includes("-o")) return true;
+    return !readOnly.some((r) => startsWith(p.argv!, r, commands));
   });
   if (unsafe) return true;
   // Git runs helpers its configuration names (REL-193): an external diff program, a textconv filter, a clean filter,
   // an fsmonitor hook, a signature program, a submodule's own git. A git part runs only when no helper it would start
   // is configured where it runs, or its own flags turn them off.
-  const program = (p: (typeof analysis.parts)[number]) => programName(p.argv![0]!);
+  const program = (p: (typeof analysis.parts)[number]) => programName(p.argv![0]!, commands);
   const git = analysis.parts.filter((p) => program(p) === "git");
   if (git.length === 0) return false;
   // A `cd` may take the git command to another repository, with its own configuration: ask.
   if (analysis.parts.some((p) => program(p) === "cd" || program(p) === "pushd")) return true;
   // Each git program as the command names it (`git` from PATH, `/usr/bin/git`): another git reads other system settings.
   for (const bin of new Set(git.map((p) => p.argv![0]!))) {
-    const helpers = await gitHelpers(call.cwd, bin);
+    const helpers = await gitHelpers(call.cwd, bin, process.env, call.scope);
     if (helpers.always || (helpers.diff && git.some((p) => p.argv![0] === bin && !diffHelpersOff(p.argv!)))) return true;
   }
   return false;
@@ -374,13 +384,15 @@ const DIFF_HELPER = /^diff\./;
  * includes too; a git that cannot answer counts as one that may start both. The checks themselves start no helper:
  * the index is read only once the configuration names none, with fsmonitor off.
  */
-export async function gitHelpers(cwd: string, git = "git", given: NodeJS.ProcessEnv = process.env): Promise<{ diff: boolean; always: boolean }> {
+export async function gitHelpers(cwd: string, git = "git", given: NodeJS.ProcessEnv = process.env, scope = cwd): Promise<{ diff: boolean; always: boolean }> {
   const unsure = { diff: true, always: true };
+  const bin = platform.commands.runnable(git, cwd, scope);
+  if (bin === null) return unsure;
   // `GIT_CONFIG` makes `git config` read that one file, while diff, show and log read the usual ones (codex round 2).
   const { GIT_CONFIG: _, ...env } = given;
   const run = (args: string[]) =>
     new Promise<{ code: number | null; stdout: string }>((resolve) => {
-      execFile(git, args, { cwd, env, timeout: 5000 }, (error, stdout) => {
+      execFile(bin, args, { cwd, env, timeout: 5000, windowsHide: true }, (error, stdout) => {
         const code = error ? (typeof (error as { code?: unknown }).code === "number" ? (error as { code: number }).code : null) : 0;
         resolve({ code, stdout: error ? "" : stdout });
       });
@@ -405,7 +417,7 @@ export async function gitHelpers(cwd: string, git = "git", given: NodeJS.Process
   // may run git in its folder, with that repository's own configuration. The whole index (`:/`), also from a subfolder;
   // read as it comes, up to the first gitlink.
   const gitlink = await new Promise<boolean | null>((resolve) => {
-    const child = spawn(git, ["-c", "core.fsmonitor=false", "ls-files", "--stage", "--", ":/"], { cwd, env, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(bin, ["-c", "core.fsmonitor=false", "ls-files", "--stage", "--", ":/"], { cwd, env, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
     let rest = "";
     let found = false;
     const timer = setTimeout(() => child.kill(), 5000);
@@ -627,7 +639,7 @@ async function decideMode(call: CallContext, rules: PermissionRules, home: strin
         : typeof args.path === "string"
           ? args.path
           : "";
-    const outside = await outsidePath(resolvePath(call.cwd, path), "/", root);
+    const outside = await platform.paths.outside(resolvePath(call.cwd, path), "/", root);
     if (outside) return { allow: false, dangerous: true, reasons: [{ code: "outside_worktree", params: { path: outside } }] };
     if (call.tool === "read") return { allow: true };
     // An in-place session has `.git` inside its folder: its config and hooks are code for later git commands.
@@ -660,19 +672,20 @@ async function decideMode(call: CallContext, rules: PermissionRules, home: strin
  * folder it runs in, relative to the session's (`dev_server`'s `cwd`); outside the worktree it is dangerous.
  */
 async function decideCommand(call: CallContext, rules: PermissionRules, home: string, command: string, dir?: string): Promise<Decision> {
-  const root = await physicalPath(call.scope);
+  const { paths, commands } = systemOf(call);
+  const root = await paths.physical(call.scope);
   const projectRules = rules.projectRules(call.project);
   const reasons: PermissionReason[] = [];
   let cwd = call.cwd;
   if (dir !== undefined) {
-    cwd = resolvePath(call.cwd, dir);
-    const outside = await outsidePath(cwd, "/", root);
+    cwd = paths.resolve(call.cwd, dir);
+    const outside = await paths.outside(cwd, "/", root);
     if (outside) reasons.push({ code: "outside_worktree", params: { path: outside } });
     // A command run inside `.git` (an in-place session has it in its folder) may write git's hooks and config.
-    const git = outside ? null : await gitMetadataPath(cwd, "/");
+    const git = outside ? null : await paths.gitMetadata(cwd, "/");
     if (git) reasons.push({ code: "git_metadata", params: { path: git } });
   }
-  const analysis = await analyzeOnce(call, command, { cwd, root, home, deny: rules.denyList(), protect: await protectOf(call) });
+  const analysis = await analyzeOnce(call, command, { cwd, root, home, deny: rules.denyList(), protect: await protectOf(call), system: systemOf(call) });
   for (const d of analysis.denied) reasons.push({ code: "denylist", params: { pattern: d.pattern, command: d.command } });
   for (const path of analysis.protected) reasons.push({ code: "sensitive_path", params: { path } });
   for (const path of analysis.hardLinks) reasons.push({ code: "hard_link", params: { path } });
@@ -683,11 +696,13 @@ async function decideCommand(call: CallContext, rules: PermissionRules, home: st
   // A chat (POLISH-222) asks about every command in auto too: the allowlist is for a session's own worktree.
   // A chat's rule (REL-224) covers only a command whose files the check sees in its words: an interpreter (`node`,
   // `python`) or `git` may read a protected file no word names.
-  const ruleFor = (argv: string[]) => !call.chat || chatRuleCommand(argv);
+  const ruleFor = (argv: string[]) => !call.chat || chatRuleCommand(argv, commands);
   const covered = (argv: string[] | null, noRule: boolean): boolean => {
-    if (!argv || noRule || hasUnsafeArgs(argv)) return false;
-    if (call.mode === "auto" && !call.chat && allow.some((p) => startsWith(argv, p))) return true;
-    return ruleFor(argv) && projectRules.some((r) => r.kind === "command" && startsWith(argv, patternWords(r.prefix)));
+    if (!argv || noRule || hasUnsafeArgs(argv, commands)) return false;
+    const full = commands.absolute(argv[0]!, root);
+    const fits = (prefix: string[]) => startsWith(argv, prefix, commands) || (full !== null && startsWith([full, ...argv.slice(1)], prefix, commands));
+    if (call.mode === "auto" && !call.chat && allow.some(fits)) return true;
+    return ruleFor(argv) && projectRules.some((r) => r.kind === "command" && fits(patternWords(r.prefix)));
   };
   const uncovered = analysis.parts.filter((p) => !covered(p.argv, p.noRule));
   // Ask mode (and a chat) asks about every command; a project rule may cover all its parts.
@@ -703,13 +718,13 @@ async function decideCommand(call: CallContext, rules: PermissionRules, home: st
   // «Всегда» only when every asked part can be a rule that would cover it next time.
   // A rule that would not match its own command (a program path with spaces) is not offered.
   const ruleFits = (argv: string[]) => {
-    const rule = commandRule(argv);
-    return rule.kind === "command" && isValidPattern(rule.prefix) && startsWith(argv, patternWords(rule.prefix));
+    const rule = commandRule(argv, commands);
+    return rule.kind === "command" && isValidPattern(rule.prefix, commands) && startsWith(argv, patternWords(rule.prefix), commands);
   };
-  if (!dangerous && uncovered.length > 0 && uncovered.every((p) => p.argv !== null && !p.noRule && !hasUnsafeArgs(p.argv) && ruleFor(p.argv) && ruleFits(p.argv))) {
+  if (!dangerous && uncovered.length > 0 && uncovered.every((p) => p.argv !== null && !p.noRule && !hasUnsafeArgs(p.argv, commands) && ruleFor(p.argv) && ruleFits(p.argv))) {
     const always: PermissionRule[] = [];
     for (const p of uncovered) {
-      const rule = commandRule(p.argv!);
+      const rule = commandRule(p.argv!, commands);
       if (!always.some((r) => sameRule(r, rule))) always.push(rule);
     }
     decision.alwaysRules = always;

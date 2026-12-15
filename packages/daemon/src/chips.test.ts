@@ -1051,7 +1051,11 @@ describe("CHIP-030: set-wide unmerged commits, stop reasons, report of a deleted
     await statusIs(manager, a.id, "running");
     const b = await manager.create({ cwd: repo, prompt: "second", model: "m" });
     expect(manager.get(b.id)!.status).toBe("queued");
+    // What a command of its cut turn left running ends too (Windows, WIN-247).
+    let left = true;
+    manager.devServers.keepJob(b.id, { kill: () => void (left = false), alive: () => left, listens: () => null, close: () => void (left = false) });
     manager.abort(b.id);
+    expect(left).toBe(false);
     expect(manager.get(b.id)).toMatchObject({ status: "stopped", stop: { reason: "user" } });
     // A crash: the saved record still says `running`.
     let saved: SessionRecord[] = [];

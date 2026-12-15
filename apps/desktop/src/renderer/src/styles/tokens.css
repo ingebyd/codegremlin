@@ -226,3 +226,9 @@
   --tl-min: #febc2e;
   --tl-max: #28c840;
 }
+
+/* Windows (WIN-245): the strip at the top of the window where the system draws its minimize, maximize and close buttons
+   over the page: their height, WINDOWS_TITLEBAR_HEIGHT (src/shared/api.ts), and 1 more. */
+:root[data-platform="windows"] {
+  --titlebar-h: 33px;
+}

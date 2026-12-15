@@ -6,14 +6,15 @@ import { ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Icon, Menu, Toggle, type MenuEntry } from "@/ui";
 import { homeDir, tildePath } from "@/features/composer/models";
+import { folderKey, trimFolder } from "@/paths";
 import d from "../Dropdown.module.css";
 import s from "./Mcp.module.css";
 
-/** Id of «Выбрать папку…» in the menu (not a path: paths start with «/»). */
+/** Id of «Выбрать папку…» in the menu (not a path: paths are full). */
 const PICK = "pick-folder";
 
 /** A folder path without a trailing slash: «/w/p» and «/w/p/» are one project. */
-export const projectPath = (path: string) => path.replace(/\/+$/, "") || "/";
+export const projectPath = (path: string) => trimFolder(path);
 
 /** «Глобальный» or «N проектов» next to a server's name; the projects in the tooltip. */
 export function AccessLabel({ projects }: { projects?: readonly string[] }) {
@@ -74,10 +75,11 @@ function ProjectsPicker({ projects, choices, onChange, onPickFolder, invalid, di
     return () => window.removeEventListener("pointerdown", onDown);
   }, [open]);
 
-  const all = [...new Set([...choices.map(projectPath), ...projects])].sort((a, b) => a.localeCompare(b));
+  const has = (path: string) => projects.some((x) => folderKey(x) === folderKey(path));
+  const all = [...new Map([...choices.map(projectPath), ...projects].map((p) => [folderKey(p), p])).values()].sort((a, b) => a.localeCompare(b));
   const items: MenuEntry[] = [
     // No picks while a save is under way (a connector's: one change at a time, codex round 2).
-    ...all.map((p) => ({ id: p, label: tildePath(p, home), checked: projects.includes(p), multi: true, ...(disabled ? { disabled: true } : {}) })),
+    ...all.map((p) => ({ id: p, label: tildePath(p, home), checked: has(p), multi: true, ...(disabled ? { disabled: true } : {}) })),
     ...(all.length ? [{ kind: "separator" as const, id: "sep" }] : []),
     { id: PICK, label: t("mcpAccess.pickFolder"), ...(disabled ? { disabled: true } : {}) },
   ];
@@ -91,12 +93,12 @@ function ProjectsPicker({ projects, choices, onChange, onPickFolder, invalid, di
       void onPickFolder().then((path) => {
         if (!path) return;
         const p = projectPath(path);
-        if (!projects.includes(p)) onChange([...projects, p]);
+        if (!has(p)) onChange([...projects, p]);
       });
       return;
     }
     // A pick keeps the menu open: several projects in a row.
-    onChange(projects.includes(id) ? projects.filter((x) => x !== id) : [...projects, id]);
+    onChange(has(id) ? projects.filter((x) => folderKey(x) !== folderKey(id)) : [...projects, id]);
   };
   return (
     <div

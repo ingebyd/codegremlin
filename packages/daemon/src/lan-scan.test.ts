@@ -8,7 +8,9 @@ import { ConnectionRegistry } from "./connection-registry.ts";
 import { detectServer } from "./discovery.ts";
 import { MAX_PROBE_BYTES, limitedJson } from "./http-body.ts";
 import { MemoryKeyStore } from "./keystore.ts";
-import { isOpen, lanTargets, scanLan, sourceOf, type InterfaceAddress, type LanScanOptions } from "./lan-scan.ts";
+import { isOpen, lanTargets, scanLan, sourceOf, type InterfaceAddress, type Interfaces, type LanScanOptions } from "./lan-scan.ts";
+import type { OnLanCard } from "./platform/index.ts";
+import { posix } from "./platform/posix.ts";
 import type { LanScan } from "./protocol.ts";
 import { startServer, type DaemonServer } from "./server.ts";
 import { SessionManager } from "./sessions.ts";
@@ -27,6 +29,8 @@ function serve(...args: Parameters<typeof startFakeServer>): FakeServer {
 }
 
 const v4 = (address: string, netmask = "255.255.255.0", more: Partial<InterfaceAddress> = {}): InterfaceAddress => ({ address, netmask, family: "IPv4", internal: false, ...more });
+/** What a Mac asks: its own rule of which interfaces are Wi-Fi and cable. */
+const targets = (interfaces: Interfaces) => lanTargets(interfaces, posix.lanCards() as OnLanCard);
 const HOME = { en0: [v4("192.168.50.10")] };
 
 /** Every address is reached from the Mac's own one in `HOME`. */
@@ -48,7 +52,7 @@ function net(hosts: Record<string, number>): Required<Pick<LanScanOptions, "isOp
 
 describe("lanTargets: what is asked", () => {
   test("the whole network of the Mac's address, without its own, the network's and the broadcast one", () => {
-    const { networks, addresses } = lanTargets(HOME);
+    const { networks, addresses } = targets(HOME);
     expect(networks).toEqual(["192.168.50.0/24"]);
     expect(addresses).toHaveLength(253);
     expect(addresses[0]).toBe("192.168.50.1");
@@ -57,32 +61,32 @@ describe("lanTargets: what is asked", () => {
   });
 
   test("a larger network: the 256 addresses around the Mac's own", () => {
-    const { networks, addresses } = lanTargets({ en0: [v4("10.20.30.40", "255.0.0.0")] });
+    const { networks, addresses } = targets({ en0: [v4("10.20.30.40", "255.0.0.0")] });
     expect(networks).toEqual(["10.20.30.0/24"]);
     expect(addresses).toHaveLength(255);
     expect(addresses.every((a) => a.startsWith("10.20.30."))).toBe(true);
   });
 
   test("two addresses of the Mac in one large network: still one network of 256 addresses", () => {
-    const { networks, addresses, own } = lanTargets({ en0: [v4("10.20.30.40", "255.255.0.0")], en7: [v4("10.20.31.40", "255.255.0.0")] });
+    const { networks, addresses, own } = targets({ en0: [v4("10.20.30.40", "255.255.0.0")], en7: [v4("10.20.31.40", "255.255.0.0")] });
     expect(networks).toEqual(["10.20.30.0/24"]);
     expect(addresses).toHaveLength(255);
     expect(own).toEqual(["10.20.30.40", "10.20.31.40"]);
   });
 
   test("a /31 link: the computer at its other end", () => {
-    expect(lanTargets({ en0: [v4("192.168.1.2", "255.255.255.254")] }).addresses).toEqual(["192.168.1.3"]);
+    expect(targets({ en0: [v4("192.168.1.2", "255.255.255.254")] }).addresses).toEqual(["192.168.1.3"]);
   });
 
   test("a smaller network (a phone's hotspot); a /32 has nobody to ask", () => {
-    expect(lanTargets({ en0: [v4("172.20.10.2", "255.255.255.240")] }).addresses).toHaveLength(13);
-    expect(lanTargets({ en0: [v4("192.168.1.2", "255.255.255.255")] }).addresses).toEqual([]);
-    expect(lanTargets({ en0: [v4("192.168.1.2", "0.0.0.0")] }).addresses).toHaveLength(255);
-    expect(lanTargets({ en0: [v4("192.168.1.2", "255.0.255.0")] }).addresses).toEqual([]);
+    expect(targets({ en0: [v4("172.20.10.2", "255.255.255.240")] }).addresses).toHaveLength(13);
+    expect(targets({ en0: [v4("192.168.1.2", "255.255.255.255")] }).addresses).toEqual([]);
+    expect(targets({ en0: [v4("192.168.1.2", "0.0.0.0")] }).addresses).toHaveLength(255);
+    expect(targets({ en0: [v4("192.168.1.2", "255.0.255.0")] }).addresses).toEqual([]);
   });
 
   test("no VPN, tunnel, bridge or loopback interface, no public, provider NAT, self-assigned or IPv6 address", () => {
-    const none = lanTargets({
+    const none = targets({
       lo0: [v4("127.0.0.1", "255.0.0.0", { internal: true })],
       utun3: [v4("10.8.0.2")],
       ipsec0: [v4("10.9.0.2")],
@@ -96,7 +100,7 @@ describe("lanTargets: what is asked", () => {
   });
 
   test("Wi-Fi and cable on the same network: each address once, neither of the Mac's own", () => {
-    const { networks, addresses } = lanTargets({ en0: [v4("192.168.50.10")], en7: [v4("192.168.50.11")] });
+    const { networks, addresses } = targets({ en0: [v4("192.168.50.10")], en7: [v4("192.168.50.11")] });
     expect(networks).toEqual(["192.168.50.0/24"]);
     expect(addresses).toHaveLength(252);
   });

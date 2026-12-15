@@ -7,6 +7,7 @@ import { rename, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DAEMON_INFO_FILE, processAlive, readDaemonInfo } from "./daemon-info.ts";
+import { platform } from "./platform/index.ts";
 
 /** Data folder of the app before the rename. */
 export function legacyHome(): string {
@@ -97,6 +98,7 @@ export function describeMigration(m: HomeMigration): string {
  * it a moment ago is no error. Returns the line to show when a daemon of the old version blocks the move, else null.
  */
 export async function migrateBeforeLock(home: string): Promise<string | null> {
+  if (!platform.legacyData) return null;
   try {
     const migration = await migrateHome(legacyHome(), home);
     return migration.result === "legacy-daemon-running" ? describeMigration(migration) : null;

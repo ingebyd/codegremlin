@@ -16,9 +16,11 @@
 //
 // `<ref>` names a value in `secrets.json` (the key store); secret values never go into `config.json`.
 import { createHash } from "node:crypto";
-import { isAbsolute } from "node:path";
 import { DaemonError } from "../errors.ts";
 import type { McpServerInput, McpToolSettings, McpTransport } from "../protocol.ts";
+import { platform } from "../platform/index.ts";
+
+const { paths } = platform;
 
 export const SERVERS_KEY = "mcpServers";
 export const APPROVALS_KEY = "mcpApprovals";
@@ -71,16 +73,16 @@ export function checkProjects(v: unknown): string[] {
   const out: string[] = [];
   for (const p of v) {
     // eslint-disable-next-line no-control-regex
-    if (typeof p !== "string" || !isAbsolute(p) || p.length > 4096 || /[\x00-\x1f]/.test(p)) throw invalid("projects");
-    const path = p.replace(/\/+$/, "") || "/";
-    if (!out.includes(path)) out.push(path);
+    if (typeof p !== "string" || !paths.isFull(p) || p.length > 4096 || /[\x00-\x1f]/.test(p)) throw invalid("projects");
+    const path = paths.trim(p);
+    if (!out.some((o) => paths.key(o) === paths.key(path))) out.push(path);
   }
   return out;
 }
 
 /** Whether a session of `project` gets the entry: a global one always, a limited one only in its projects. */
 export function availableIn(c: McpServerConfig, project: string | null): boolean {
-  return c.projects === undefined || (project !== null && c.projects.includes(project));
+  return c.projects === undefined || (project !== null && c.projects.some((p) => paths.key(p) === paths.key(project)));
 }
 
 /** What the entry runs: the entry without `projects` (who may use it changes nothing in a running server). */

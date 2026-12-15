@@ -1,9 +1,14 @@
 // Git operations of the daemon: per-session worktrees, branch checks and merges (SPEC 5.4).
 // Every call runs the `git` binary with arguments (no shell) and a fixed, non-interactive environment.
 import { spawn } from "node:child_process";
-import { lstat, realpath, rm, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, rm, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { DaemonError } from "./errors.ts";
+import { programEnv } from "./platform/command-env.ts";
+import { platform } from "./platform/index.ts";
+
+const { paths } = platform;
 
 export interface GitResult {
   code: number;
@@ -73,9 +78,12 @@ export function gitEach(
 }
 
 /**
- * Spawns git with stdout going to `onStdout`. With `timeoutMs` git runs in its own process group, and the whole group
+ * Spawns git with stdout going to `onStdout`. With `timeoutMs` git and what it starts are one group, and the whole group
  * is killed at the deadline: a program git started (a clean filter of the user's config) does not outlive it.
  */
+/** How long a killed git may take to close its output before the call ends without it. */
+const KILLED_MS = 2000;
+
 function runGit(
   cwd: string,
   args: string[],
@@ -84,11 +92,14 @@ function runGit(
 ): Promise<Omit<GitResult, "stdout">> {
   return new Promise((resolve, reject) => {
     const group = opts.timeoutMs !== undefined || opts.signal !== undefined;
-    const child = spawn("git", ["-C", cwd, ...args], { env: { ...gitEnv(), ...opts.env }, stdio: ["ignore", "pipe", "pipe"], detached: group });
+    const file = platform.program("git", { outside: cwd });
+    if (!file) return reject(new DaemonError("git_failed", undefined, "git was not found on this computer"));
+    const child = spawn(file, [...platform.gitOptions, "-C", cwd, ...args], { env: { ...gitEnv(), ...opts.env }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...(group ? platform.groupOptions : {}) });
+    const held = group ? platform.groupOf(child) : null;
     const kill = (signal: NodeJS.Signals) => {
+      if (held) return held.end(signal);
       try {
-        if (group && child.pid !== undefined) process.kill(-child.pid, signal);
-        else child.kill(signal);
+        child.kill(signal);
       } catch {
         // Already gone.
       }
@@ -98,29 +109,48 @@ function runGit(
     child.stderr.setEncoding("utf8").on("data", (d: string) => {
       if (stderr.length < MAX_STDERR) stderr = (stderr + d).slice(0, MAX_STDERR);
     });
+    // The end, once: git closed, or it was killed and something it started, out of reach (on macOS a child in
+    // a group of its own), still holds its output open.
+    let settled = false;
+    let lost: ReturnType<typeof setTimeout> | undefined;
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      held?.release();
+      clearTimeout(timer);
+      clearTimeout(lost);
+      opts.signal?.removeEventListener("abort", onAbort);
+      resolve({ code: timedOut || aborted ? 1 : (code ?? 1), stderr: timedOut ? `timed out after ${opts.timeoutMs} ms` : aborted ? "aborted" : stderr, ...(timedOut ? { timedOut } : {}), ...(aborted ? { aborted } : {}) });
+    };
+    const end = () => {
+      kill("SIGKILL");
+      lost ??= setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(null);
+      }, KILLED_MS);
+    };
     let timedOut = false;
-    const timer = opts.timeoutMs === undefined ? undefined : setTimeout(() => ((timedOut = true), kill("SIGKILL")), Math.max(0, opts.timeoutMs));
+    const timer = opts.timeoutMs === undefined ? undefined : setTimeout(() => ((timedOut = true), end()), Math.max(0, opts.timeoutMs));
     // `signal` (codex round 2: Ctrl+C of the CLI): the group does not get the terminal's interrupt, so it is stopped here.
     let aborted = false;
-    const onAbort = () => ((aborted = true), kill("SIGKILL"));
+    const onAbort = () => ((aborted = true), end());
     if (opts.signal?.aborted) onAbort();
     else opts.signal?.addEventListener("abort", onAbort, { once: true });
     child.on("error", (err) => {
+      held?.release();
       clearTimeout(timer);
+      clearTimeout(lost);
       opts.signal?.removeEventListener("abort", onAbort);
       reject(new DaemonError("git_failed", undefined, err.message));
     });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      opts.signal?.removeEventListener("abort", onAbort);
-      resolve({ code: timedOut || aborted ? 1 : (code ?? 1), stderr: timedOut ? `timed out after ${opts.timeoutMs} ms` : aborted ? "aborted" : stderr, ...(timedOut ? { timedOut } : {}), ...(aborted ? { aborted } : {}) });
-    });
+    child.on("close", finish);
   });
 }
 
 /** Environment for git: no repository of the caller's, no prompts or editors. */
 export function gitEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const env: NodeJS.ProcessEnv = programEnv();
   // A caller's GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE would point every command at another repository.
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) delete env[key];
   // Never wait for a password or an editor: the daemon has no terminal.
@@ -156,7 +186,7 @@ export async function repoTopLevel(dir: string): Promise<string | null> {
   if (r.code !== 0) return null;
   // Only git's line end: a folder name may itself end with a space.
   const top = r.stdout.replace(/\r?\n$/, "");
-  return top || null;
+  return top ? await paths.canonical(top) : null;
 }
 
 /** Commit HEAD points at, or null on an unborn branch (a repository without commits). */
@@ -213,9 +243,12 @@ export async function inspectRepo(dir: string): Promise<{ top: string; head: str
   const head = await headCommit(dir);
   if (!head) throw new DaemonError("no_commits", { path: top });
   // git prints the real path; a picked folder under a symlink (/var -> /private/var) must match it.
-  const subdir = relative(top, await realpath(dir));
-  const outside = subdir === ".." || subdir.startsWith(`..${sep}`) || isAbsolute(subdir);
-  return { top, head, subdir: outside ? "" : subdir };
+  const below = (real: string) => {
+    const subdir = relative(top, real);
+    return subdir === ".." || subdir.startsWith(`..${sep}`) || isAbsolute(subdir) ? null : subdir;
+  };
+  // `canonical`: a Windows network drive, whose real path is the share behind it.
+  return { top, head, subdir: below(await paths.real(dir)) ?? below(await paths.canonical(dir)) ?? "" };
 }
 
 const CYRILLIC: Record<string, string> = {
@@ -269,9 +302,10 @@ export async function branchHere(dir: string, name: string): Promise<void> {
 /**
  * Removes a linked worktree with whatever it holds (the user asked for it). A worktree already gone
  * only loses its own registration (not a repository-wide prune: another worktree may sit on a disk that
- * is not mounted now). Without the repository, the folder alone is removed.
+ * is not mounted now). Without the repository, the folder alone is removed. `own`: the caller knows the folder is the
+ * daemon's, so what an earlier try left of it goes although git no longer lists it.
  */
-export async function removeWorktree(repo: string | null, path: string): Promise<void> {
+export async function removeWorktree(repo: string | null, path: string, own = false): Promise<void> {
   if (!(await isDirectory(path))) {
     // Not registered (any more): nothing to do.
     if (repo) await git(repo, ["worktree", "remove", "--force", "--force", path]);
@@ -279,10 +313,57 @@ export async function removeWorktree(repo: string | null, path: string): Promise
   }
   if (!repo) {
     // The repository is gone: the daemon's own folder is all that is left.
-    await rm(path, { recursive: true, force: true });
+    await removeFolder(path);
     return;
   }
+  if (platform.openFilesHoldFolders) return await removeHeldWorktree(repo, path, own);
   await gitOk(repo, ["worktree", "remove", "--force", "--force", path]);
+}
+
+/**
+ * Removes a folder of the daemon's own with all it holds. Where an open file keeps it there (Windows), nothing is
+ * removed and it is `folder_in_use`: try again once the program that holds it lets go.
+ */
+export async function removeFolder(path: string): Promise<void> {
+  if (!platform.openFilesHoldFolders) return await rm(path, { recursive: true, force: true });
+  await assertNotHeld(path);
+  await rm(path, { recursive: true, force: true }).catch((err) => {
+    throw new DaemonError("folder_in_use", { path }, err instanceof Error ? err.message : String(err));
+  });
+}
+
+/** A folder with an open file in it, or a program running in it, cannot be renamed: asked first, so nothing goes by halves. */
+async function assertNotHeld(path: string): Promise<void> {
+  const aside = `${path}.${randomUUID().slice(0, 8)}`;
+  try {
+    await platform.replaceFile(path, aside);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw new DaemonError("folder_in_use", { path }, err instanceof Error ? err.message : String(err));
+  }
+  await platform.replaceFile(aside, path).catch(async () => {
+    // It cannot go back: every caller removes it anyway, so it goes from where it is now.
+    await rm(aside, { recursive: true, force: true }).catch((err) => {
+      throw new DaemonError("folder_in_use", { path: aside }, err instanceof Error ? err.message : String(err));
+    });
+  });
+}
+
+/** `git worktree remove` where open files hold folders: git drops the registration first and then may leave the files. */
+async function removeHeldWorktree(repo: string, path: string, own: boolean): Promise<void> {
+  await assertNotHeld(path).catch(async (err) => {
+    // Held at its own place; a folder left under another name is not asked about again.
+    if (!(err instanceof DaemonError) || err.params?.path !== path) throw err;
+    // Git's own watcher of the folder (`core.fsmonitor`) holds it too.
+    await git(path, ["fsmonitor--daemon", "stop"], undefined, undefined, 5000);
+    await assertNotHeld(path);
+  });
+  const registered = await hasWorktree(repo, path);
+  const r = await git(repo, ["worktree", "remove", "--force", "--force", path]);
+  if (r.code === 0) return;
+  // Git no longer lists it, so what is left of the folder is nobody's.
+  if ((registered || own) && !(await hasWorktree(repo, path))) return await removeFolder(path);
+  throw new DaemonError("git_failed", undefined, failText(r, ["worktree", "remove"]));
 }
 
 /** Deletes a local branch, merged or not (the user asked for it). A missing branch is not an error. */
@@ -344,8 +425,8 @@ export async function hasWorkTreeChanges(dir: string): Promise<boolean> {
 export async function hasWorktree(repo: string, path: string): Promise<boolean> {
   const out = (await git(repo, ["worktree", "list", "--porcelain"])).stdout;
   const listed = out.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length));
-  const real = await realpath(path).catch(() => path);
-  return listed.includes(path) || listed.includes(real);
+  const real = await paths.real(path).catch(() => path);
+  return listed.some((l) => paths.key(l) === paths.key(path) || paths.key(l) === paths.key(real));
 }
 
 export type MergeOutcome = { upToDate: boolean; commit: string };
@@ -408,7 +489,7 @@ export async function mainWorktree(dir: string): Promise<string | null> {
   const r = await git(dir, ["worktree", "list", "--porcelain"]);
   if (r.code !== 0) return null;
   const first = r.stdout.split("\n").find((l) => l.startsWith("worktree "));
-  return first ? first.slice("worktree ".length) : null;
+  return first ? await paths.canonical(first.slice("worktree ".length)) : null;
 }
 
 /**

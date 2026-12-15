@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
 import type { ImageContent, TextContent } from "@mariozechner/pi-ai";
 import { Compile } from "typebox/compile";
-import { realpath } from "node:fs/promises";
+import { platform } from "../platform/index.ts";
 import { homedir } from "node:os";
 import { DaemonError } from "../errors.ts";
 import type { McpScope, McpToolInfo, McpToolSettings } from "../protocol.ts";
@@ -514,7 +514,7 @@ export async function sessionFolder(cwd: string, parentCwd?: string, scratch?: b
     // Its own folder, never through a link at it or at the scratch folder (POLISH-084): servers must not start
     // in another folder. Checked before anything starts there.
     await assertOwnFolder(cwd);
-    const real = await realpath(cwd).catch(() => cwd);
+    const real = await platform.paths.real(cwd).catch(() => cwd);
     return { project: real, root: real, globalOnly: true };
   }
   const folder: McpFolder = await folderOf(cwd);

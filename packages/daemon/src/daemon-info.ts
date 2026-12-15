@@ -1,7 +1,8 @@
 // `GREMLIN_HOME/daemon.json`: where a running daemon listens and the token clients must send in `hello`.
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, readFile, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { platform } from "./platform/index.ts";
 import { gremlinHome } from "./store.ts";
 
 export interface DaemonInfo {
@@ -45,14 +46,15 @@ export async function writeDaemonInfo(path: string, info: DaemonInfo): Promise<v
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const tmp = join(dir, `.daemon-${randomUUID()}.tmp`);
   try {
-    const fh = await open(tmp, "wx", 0o600);
+    const { file: fh, open: told } = await platform.makePrivateFile(tmp, 0o600);
+    if (told !== null) console.warn(told);
     try {
       await fh.writeFile(JSON.stringify(info, null, 2) + "\n", "utf8");
       await fh.sync();
     } finally {
       await fh.close();
     }
-    await rename(tmp, path);
+    await platform.replaceFile(tmp, path);
   } catch (err) {
     await unlink(tmp).catch(() => {});
     throw err;

@@ -1,4 +1,4 @@
-// Model servers on the local network (CONN-252, SPEC 4.2): asks the known ports on the computers of the Mac's own
+// Model servers on the local network (CONN-252, SPEC 4.2): asks the known ports on the computers of this computer's own
 // private IPv4 networks. Runs only when the user asks for it. What answers is an unknown device: no key is sent, no
 // redirect followed, its answers are size and time limited (`detectServer`), and nothing it wrote is passed on: a
 // found server is its address, one of our own program names and a count of models.
@@ -6,6 +6,7 @@ import { createSocket } from "node:dgram";
 import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
 import { DISCOVERY_PORTS, detectServer, type DiscoverOptions } from "./discovery.ts";
+import { platform, type OnLanCard } from "./platform/index.ts";
 import type { DiscoveredServer, LanScan } from "./protocol.ts";
 
 /** Most addresses asked in one network: a larger one is asked only around the Mac's own address. */
@@ -39,20 +40,19 @@ const toIp = (n: number) => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 25
 const isPrivate = (ip: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
 
 /**
- * What a scan asks: the addresses of the private IPv4 networks of the Mac's Ethernet and Wi-Fi interfaces (`en0`,
- * `en1`...), without the Mac's own. VPN and tunnel interfaces (`utun`, `ipsec`, `ppp`) and the bridges of virtual
- * machines are left out.
+ * What a scan asks: the addresses of the private IPv4 networks of the Mac's Ethernet and Wi-Fi interfaces, without the
+ * Mac's own. VPN and tunnel interfaces and the bridges of virtual machines are left out: `onCard` tells them apart, each
+ * system by its own means (`HostPlatform.lanCards`).
  */
-export function lanTargets(interfaces: Interfaces): LanTargets {
+export function lanTargets(interfaces: Interfaces, onCard: OnLanCard): LanTargets {
   const mine = new Set(Object.values(interfaces).flatMap((list) => (list ?? []).map((a) => a.address)));
   /** By the real network (its first address and size): two addresses of the Mac in a large one are one network. */
   const networks = new Map<string, string>();
   const addresses = new Set<string>();
   const own: string[] = [];
   for (const [name, list] of Object.entries(interfaces)) {
-    if (!/^en\d+$/.test(name)) continue;
     for (const a of list ?? []) {
-      if (a.internal || (a.family !== "IPv4" && a.family !== 4) || !isPrivate(a.address)) continue;
+      if (a.internal || (a.family !== "IPv4" && a.family !== 4) || !isPrivate(a.address) || !onCard(name, a.address)) continue;
       const size = 2 ** 32 - toInt(a.netmask);
       // A /32 has nobody else in it, and a broken mask is no network.
       if (!(size >= 2) || !Number.isInteger(Math.log2(size))) continue;
@@ -117,6 +117,8 @@ export interface LanScanOptions {
   onProgress?: (scan: LanScan) => void;
   /** Default: the Mac's own. */
   interfaces?: Interfaces;
+  /** Default: the system's (`HostPlatform.lanCards`). */
+  lanCards?: (signal?: AbortSignal) => OnLanCard | Promise<OnLanCard>;
   ports?: readonly number[];
   /** Tests replace these three, so no test asks a real network. */
   sourceOf?: typeof sourceOf;
@@ -130,7 +132,19 @@ export async function scanLan(opts: LanScanOptions = {}): Promise<LanScan> {
   const open = opts.isOpen ?? isOpen;
   const detect = opts.detect ?? detectServer;
   const route = opts.sourceOf ?? sourceOf;
-  const { networks, addresses, own } = lanTargets(opts.interfaces ?? (networkInterfaces() as Interfaces));
+  let onCard = (opts.lanCards ?? platform.lanCards)(signal);
+  if (onCard instanceof Promise) {
+    // Asking the system takes a moment: the search shows as running meanwhile.
+    const nothing: LanScan = { state: "running", checked: 0, total: 0, networks: [], servers: [] };
+    onProgress?.(nothing);
+    try {
+      onCard = await onCard;
+    } catch (err) {
+      if (signal?.aborted) return { ...nothing, state: "cancelled" };
+      throw err;
+    }
+  }
+  const { networks, addresses, own } = lanTargets(opts.interfaces ?? (networkInterfaces() as Interfaces), onCard);
   const found: { at: number; server: DiscoveredServer }[] = [];
   let checked = 0;
   let next = 0;

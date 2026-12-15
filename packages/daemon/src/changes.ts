@@ -3,11 +3,12 @@
 // compared with its base branch (where it forked from it), a session in the folder itself with HEAD;
 // uncommitted and new untracked files count too. Every git call goes through `git.ts` (no shell).
 import type { Context } from "@mariozechner/pi-ai";
-import { copyFile, lstat, mkdtemp, open, realpath, rm, rmdir } from "node:fs/promises";
+import { copyFile, lstat, mkdtemp, open, rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { DaemonError } from "./errors.ts";
 import { git, gitOk, ignoredInTheWay } from "./git.ts";
+import { platform } from "./platform/index.ts";
 import type { ChangedFile, DiffHunk, DiffLine, FileDiff, SessionChanges } from "./protocol.ts";
 
 /** The tree of no files: the base of a repository without commits. */
@@ -142,8 +143,13 @@ async function countLines(path: string): Promise<{ lines: number; binary: boolea
   if (!st.isFile()) return null;
   if (st.size === 0) return { lines: 0, binary: false };
   if (st.size > UNTRACKED_MAX_BYTES) return { lines: 0, binary: true };
-  const fh = await open(path, "r").catch(() => null);
-  if (!fh) return null;
+  let held = false;
+  const fh = await open(path, "r").catch((err) => {
+    // Held by another program (Windows): a new file all the same, only its lines are not known.
+    if (platform.fileProblem(err, path)) held = true;
+    return null;
+  });
+  if (!fh) return held ? { lines: 0, binary: true } : null;
   try {
     const buf = await fh.readFile();
     if (buf.subarray(0, BINARY_PROBE).includes(0)) return { lines: 0, binary: true };
@@ -294,12 +300,12 @@ async function ignoredBelowTrackedFiles(top: string, base: string): Promise<stri
 
 /** Removes files of the work tree at `top` (never through a link out of it), then their folders left empty. */
 async function removeInside(top: string, paths: string[]): Promise<void> {
-  const realTop = await realpath(top);
+  const realTop = await platform.paths.real(top);
   const dirs = new Set<string>();
   for (const p of paths) {
     const full = join(top, ...p.split("/"));
-    const parent = await realpath(dirname(full)).catch(() => null);
-    if (!parent || (parent !== realTop && !parent.startsWith(realTop + sep))) continue;
+    const parent = await platform.paths.real(dirname(full)).catch(() => null);
+    if (!parent || !platform.paths.inside(parent, realTop)) continue;
     const st = await lstat(full).catch(() => null);
     if (!st || st.isDirectory()) continue;
     await rm(full, { force: true });

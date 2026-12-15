@@ -10,6 +10,8 @@ import { ErrorCode, McpError, type CallToolResult, type Tool } from "@modelconte
 import { DaemonError, toUserError } from "../errors.ts";
 import type { McpScope, McpServerState, McpToolInfo } from "../protocol.ts";
 import { DEFAULT_TOOL_TIMEOUT_MS, type McpServerConfig } from "./config.ts";
+import type { ChildProcess } from "node:child_process";
+import { platform, type ProcessJob } from "../platform/index.ts";
 import { isAuthRejection, type BearerAuth } from "./oauth.ts";
 
 export type { CallToolResult };
@@ -150,6 +152,24 @@ const MIN_MASKED = 4;
 /** A 401, or OAuth credentials the authorization server no longer takes (the SDK's refresh failed): a login is needed. */
 function isUnauthorized(err: unknown): boolean {
   return isAuthRejection(err) || httpStatus(err) === 401;
+}
+
+/** A server's process, with all it starts (`npx` starts `node`) in one job where the system has them (Windows, WIN-247). */
+class StdioTransport extends StdioClientTransport {
+  private job: ProcessJob | null = null;
+
+  override start(): Promise<void> {
+    const started = super.start();
+    const job = (this.job = platform.keepTogether(this.pid ?? undefined));
+    // The server ended by itself: what it left ends too. Not at `onclose`: it waits for the pipes, which a child may hold.
+    if (job) (this as unknown as { _process?: ChildProcess })._process?.once("exit", () => job.close());
+    return started;
+  }
+
+  override async close(): Promise<void> {
+    await super.close();
+    this.job?.close();
+  }
 }
 
 /**
@@ -411,11 +431,13 @@ export class McpInstance {
 
   private stdioTransport(r: ResolvedServer, gen: number): Transport {
     const c = r.config;
-    const transport = new StdioClientTransport({
-      command: c.command!,
-      args: c.args ?? [],
-      // The SDK passes only a safe part of the daemon's environment (PATH, HOME, ...); the entry's own on top.
-      env: { ...getDefaultEnvironment(), ...r.env },
+    // The SDK passes only a safe part of the daemon's environment (PATH, HOME, ...); the entry's own on top.
+    const env = { ...getDefaultEnvironment(), ...r.env };
+    const start = platform.launch(c.command!, c.args ?? [], env);
+    if (!start) throw new Error(`${c.command} was not found in PATH`);
+    const transport = new StdioTransport({
+      ...start,
+      env,
       cwd: this.spec.root ?? this.spec.fallbackCwd,
       stderr: "pipe",
     });

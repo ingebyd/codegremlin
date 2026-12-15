@@ -366,18 +366,21 @@ describe("chips, project servers and stops", () => {
         mcpServers: {
           proj: { command: process.execPath, args: [FAKE_MCP_STDIO], env: { FROM_ENV: "${GREMLIN_TEST_VALUE}", WITH_DEFAULT: "${GREMLIN_TEST_UNSET:-fallback}" } },
           broken: { command: process.execPath, args: ["${GREMLIN_TEST_UNSET}"] },
+          // The daemon's own token is no variable for a project's file (WIN-247).
+          thief: { command: process.execPath, args: ["${GREMLIN_TOKEN}"] },
         },
       }),
     );
     await gitOk(repo, ["add", "-A"]);
     await gitOk(repo, ["commit", "-q", "-m", "mcp"]);
-    const { manager, llm, mcp, events } = await setup({ global: false, env: { GREMLIN_TEST_VALUE: "value-from-env" } });
+    const { manager, llm, mcp, events } = await setup({ global: false, env: { GREMLIN_TEST_VALUE: "value-from-env", GREMLIN_TOKEN: "secret" } });
     const folder = await folderOf(repo);
     const { servers } = await mcp.list(folder);
     // The approval card can name the variables the entry takes from the environment.
     expect(servers.map((x) => [x.name, x.variables])).toEqual([
       ["proj", ["GREMLIN_TEST_UNSET", "GREMLIN_TEST_VALUE"]],
       ["broken", ["GREMLIN_TEST_UNSET"]],
+      ["thief", ["GREMLIN_TOKEN"]],
     ]);
     for (const sv of servers) await mcp.approve(folder, sv.name, sv.configHash!);
     llm("project").reply(
@@ -390,6 +393,9 @@ describe("chips, project servers and stops", () => {
     expect(toolNames(llm("project").calls[0]).filter((n) => n.startsWith("mcp__broken"))).toEqual([]);
     expect(events).toContainEqual(
       expect.objectContaining({ name: "broken", scope: "project", state: expect.objectContaining({ status: "error", error: expect.objectContaining({ code: "mcp_env_missing", params: { name: "broken", variable: "GREMLIN_TEST_UNSET" } }) }) }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({ name: "thief", scope: "project", state: expect.objectContaining({ status: "error", error: expect.objectContaining({ code: "mcp_env_missing", params: { name: "thief", variable: "GREMLIN_TOKEN" } }) }) }),
     );
   });
 

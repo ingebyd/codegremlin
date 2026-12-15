@@ -1,11 +1,12 @@
 // What a bash command would do, as far as the permission check needs to know (SPEC 7): the simple
 // commands it runs (wrappers like `xargs` or `sh -c` unwrapped), the denylist patterns they match and
 // the paths outside the session's worktree they touch.
-import { lstat, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { isAbsolute, normalize } from "node:path";
-import { denyMatches, isSystemProgram, patternWords, programName } from "./rules.ts";
-import { gitMetadataPath, outsidePath, physicalPath, protectedPath } from "./paths.ts";
-import { expandHome, parseShell, type SimpleCommand, type Word } from "./shell.ts";
+import { globPart, hasGlob, plainLists } from "../platform/glob.ts";
+import { platform, type HostPlatform } from "../platform/index.ts";
+import { denyMatches, patternWords, programName } from "./rules.ts";
+import { expandHome, parseShell, unmarkGlob, type SimpleCommand, type Word } from "./shell.ts";
 
 export interface CommandPart {
   /** Text of the command for messages. */
@@ -51,6 +52,8 @@ export interface AnalyzeContext {
   deny: readonly string[];
   /** Protected places (physical paths, a chat: POLISH-222): a path in one is reported in `protected`. */
   protect?: readonly string[];
+  /** The rules of the system the command runs on: this one's by default, a test gives another's. */
+  system?: Pick<HostPlatform, "paths" | "commands">;
 }
 
 /** Reserved words that only open or close a block: the command after them is what runs. */
@@ -66,7 +69,11 @@ const GLOB_LIMIT = 2000;
 /** Analyzes one bash command line for the permission check. */
 export async function analyzeBash(command: string, ctx: AnalyzeContext): Promise<BashAnalysis> {
   const out: BashAnalysis = { parts: [], denied: [], outside: [], gitMetadata: [], protected: [], hardLinks: [], writes: [] };
-  const state: State = { cwds: [ctx.cwd], fallback: [], ctx, out, depth: 0 };
+  const system = ctx.system ?? platform;
+  // Reached through a link, the folder may be counted from the link or from its target (Windows).
+  const cwds = system.commands.cdThroughLinkUnknown ? unique([ctx.cwd, await system.paths.physical(ctx.cwd).catch(() => null)]) : [ctx.cwd];
+  const state: State = { cwds, fallback: [], ctx, system, out, depth: 0 };
+  if (system.commands.unclear(command)) out.parts.push({ text: command, argv: null, noRule: true });
   await analyzeText(command, state);
   // Unique, in order.
   out.outside = [...new Set(out.outside)];
@@ -86,10 +93,22 @@ interface State {
   fallback: (string | null)[];
   /** A glob of the current command expands to an option-shaped name: its argv is not what rules see. */
   optionLikeGlob?: boolean;
+  /** The current command only names what it is given (`ls -d .*`), it does not look into it. */
+  namesOnly?: boolean;
+  /** A `cd` here may leave the shell where it was although the `&&` after it goes on. */
+  unsureCd?: boolean;
+  /** The program of the current command: what it takes a word for (`CommandRules.readings`). */
+  program?: string;
+  /** Text of the current command, for messages. */
+  text?: string;
   ctx: AnalyzeContext;
+  system: Pick<HostPlatform, "paths" | "commands">;
   out: BashAnalysis;
   depth: number;
 }
+
+/** Path `name` of a command run in `cwd`, as text. */
+const under = (cwd: string, name: string) => `${cwd.replace(/\/+$/, "")}/${name}`;
 
 async function analyzeText(text: string, st: State): Promise<void> {
   if (st.depth > 8) {
@@ -97,8 +116,12 @@ async function analyzeText(text: string, st: State): Promise<void> {
     return;
   }
   const parsed = parseShell(text);
-  if (parsed.broken) st.out.parts.push({ text, argv: null, noRule: true });
+  if (parsed.broken || parsed.doubtful) st.out.parts.push({ text, argv: null, noRule: true });
+  let before = "";
   for (const cmd of parsed.commands) {
+    // `x || cd a && y`, `x | cd a && y`: `y` may run where the shell was.
+    st.unsureCd = ["||", "|", "|&"].includes(before);
+    before = cmd.next;
     await analyzeCommand(cmd, st);
     // Past the `&&` chain: a `cd` that failed in it leaves the shell in an older folder.
     if (cmd.next !== "&&") {
@@ -115,7 +138,10 @@ function unique<T>(xs: T[]): T[] {
 async function analyzeCommand(cmd: SimpleCommand, st: State): Promise<void> {
   let words = cmd.words;
   // Block keywords: `if grep -q x f; then rm -rf y; fi` runs `grep` and `rm`.
-  while (words.length > 0 && !words[0]!.dynamic && TRANSPARENT_RESERVED.has(words[0]!.value)) words = words.slice(1);
+  while (words.length > 0 && !words[0]!.dynamic && TRANSPARENT_RESERVED.has(words[0]!.value)) {
+    if (words[0]!.value === "!") st.unsureCd = true;
+    words = words.slice(1);
+  }
   let complex = cmd.complex;
   if (words.length > 0 && !words[0]!.dynamic && CLOSING_RESERVED.has(words[0]!.value)) {
     // `done < file`: only its redirections matter.
@@ -123,16 +149,19 @@ async function analyzeCommand(cmd: SimpleCommand, st: State): Promise<void> {
   }
   if (words.length > 0 && !words[0]!.dynamic && COMPLEX_RESERVED.has(words[0]!.value)) complex = true;
 
+  st.text = cmd.text;
+  st.program = "";
+
   for (const r of cmd.redirects) {
     if (!r.target) continue;
     // A file named by an expansion (`> $LOG`) may be anywhere: asked about, whatever the command.
     if (r.target.dynamic) st.out.parts.push({ text: cmd.text, argv: null, noRule: true });
     else {
-      await checkWord(r.target, cmd.text, st, true);
+      await checkWord(r.target, st, true);
       if (r.op.includes(">") && !NO_FILE_TARGETS.has(r.target.value)) st.out.writes.push(r.target.value);
     }
   }
-  for (const a of cmd.assignments) await checkAssignment(a, cmd.text, st);
+  for (const a of cmd.assignments) await checkAssignment(a, st);
 
   if (words.length === 0) {
     // Only assignments (`PATH=...`): they change how later commands run, so never "safe".
@@ -140,7 +169,7 @@ async function analyzeCommand(cmd: SimpleCommand, st: State): Promise<void> {
     return;
   }
   if (complex) {
-    for (const w of words) await checkWord(w, cmd.text, st, false);
+    for (const w of words) await checkWord(w, st, false);
     st.out.parts.push({ text: cmd.text, argv: null, noRule: true });
     // Still look for dangerous commands among the words (`for f in x; do ...` keeps its body apart).
     scanDeny(words, cmd.text, st);
@@ -153,30 +182,37 @@ async function analyzeCommand(cmd: SimpleCommand, st: State): Promise<void> {
 async function analyzeArgv(words: Word[], text: string, withEnv: boolean, st: State, nextOp: string): Promise<void> {
   const first = words[0]!;
   if (first.dynamic || first.glob) {
-    for (const w of words.slice(1)) await checkWord(w, text, st, false);
+    for (const w of words.slice(1)) await checkWord(w, st, false);
     st.out.parts.push({ text, argv: null, noRule: true });
     scanDeny(words, text, st);
     return;
   }
+  const { commands } = st.system;
   const program = expandHome(first.value, st.ctx.home);
   // A program given by path runs that file: one outside the worktree counts (system programs do not).
-  if (program.includes("/") && !isSystemProgram(program)) await checkWord({ ...first, value: program }, text, st, false);
-  const name = programName(program);
+  if (commands.isPath(program) && !commands.isSystemProgram(program)) await checkWord({ ...first, value: program }, st, false);
+  const name = programName(program, commands);
   const rest = words.slice(1);
-  const argv = [program, ...rest.map((w) => expandHome(w.value, st.ctx.home))];
-  const dynamicArgs = rest.some((w) => w.dynamic);
+  // As the rules name it; two folders the command may run in give two files, then no rule speaks of it.
+  const named = unique(await Promise.all(st.cwds.map((cwd) => (cwd === null ? program : commands.program(program, cwd, st.ctx.root)))));
+  const unknownProgram = named.length !== 1 || named[0] === null;
+  const argv = [named[0] ?? program, ...rest.map((w) => expandHome(w.value, st.ctx.home))];
+  const dynamicArgs = unknownProgram || rest.some((w) => w.dynamic);
+  st.program = program;
 
   // A dynamic word counts by its literal parts: `rm -rf $DIR` is still `rm -rf`.
   for (const pattern of st.ctx.deny) {
-    if (denyMatches(argv, patternWords(pattern))) st.out.denied.push({ pattern, command: text });
+    if (denyMatches(argv, patternWords(pattern), commands)) st.out.denied.push({ pattern, command: text });
   }
 
   // Wrappers: the command they run is checked on its own.
   const inner = unwrap(name, rest);
   if (inner) {
+    // Most wrappers start a child process: its `cd` is not this shell's.
+    st.unsureCd = true;
     // A harmless wrapper (`time`, `nice`, `sh -c`) is as safe as what it runs; others never are.
-    if (!inner.transparent || withEnv) st.out.parts.push({ text, argv: null, noRule: true });
-    for (const w of inner.ownArgs) await checkWord(w, text, st, false);
+    if (!inner.transparent || withEnv || unknownProgram) st.out.parts.push({ text, argv: null, noRule: true });
+    for (const w of inner.ownArgs) await checkWord(w, st, false);
     if (inner.script !== undefined) {
       if (inner.script === null) st.out.parts.push({ text, argv: null, noRule: true });
       else if (inner.currentShell) {
@@ -195,12 +231,19 @@ async function analyzeArgv(words: Word[], text: string, withEnv: boolean, st: St
 
   if (name === "cd" || name === "pushd" || name === "popd") {
     await changeDir(name, rest, st, nextOp);
-    st.out.parts.push({ text, argv: dynamicArgs ? null : argv, noRule: false });
+    // `CDPATH=x cd y` goes to another folder.
+    st.out.parts.push({ text, argv: dynamicArgs ? null : argv, noRule: withEnv });
     return;
   }
 
+  // It starts what nobody here looks at, or changes what later commands are.
+  withEnv ||= commands.neverByRule(argv);
   st.optionLikeGlob = false;
-  await checkOperands(rest, text, st);
+  const operandsAt = rest.findIndex((w) => w.dynamic || !w.value.startsWith("-") || w.value === "--");
+  // Letters without a value only: in `ls -Dd` the `d` is the value of `-D`.
+  st.namesOnly = name === "ls" && rest.slice(0, operandsAt < 0 ? rest.length : operandsAt).some((w) => /^-[1AFGSTahlnoprst]*d[1AFGSTadhlnoprst]*$/.test(w.value));
+  await checkOperands(rest, st);
+  st.namesOnly = false;
   // A chat (POLISH-222): a command that walks its current folder when it names none walks the home folder.
   if (st.ctx.protect && walksCurrentFolder(name, rest)) for (const cwd of st.cwds) if (cwd !== null) await reaches(".", cwd, st);
   const unknownCwd = st.cwds.includes(null);
@@ -245,7 +288,7 @@ function unwrap(name: string, args: Word[]): Unwrapped | null {
       if (name === "command" && args.slice(0, i).some((w) => w.value === "-v" || w.value === "-V")) {
         return { transparent: true, ownArgs: [], command: [] };
       }
-      return { transparent: true, ownArgs: [], command: args.slice(i) };
+      return { transparent: args.slice(0, i).every((w) => w.value === "-p" || w.value === "--"), ownArgs: [], command: args.slice(i) };
     }
     case "nice": {
       const i = skipOptions(0, new Set(["-n"]));
@@ -272,7 +315,8 @@ function unwrap(name: string, args: Word[]): Unwrapped | null {
     }
     case "exec": {
       const i = skipOptions(0, new Set(["-a"]));
-      return { transparent: true, ownArgs: [], command: args.slice(i) };
+      // `exec -la name cmd`: letters together, the name in the next word.
+      return { transparent: i === 0, ownArgs: [], command: args.slice(i) };
     }
     case "eval": {
       if (args.some((w) => w.dynamic)) return { transparent: false, ownArgs: [], command: [], script: null };
@@ -309,10 +353,13 @@ function unwrap(name: string, args: Word[]): Unwrapped | null {
 
 /** `cd`, `pushd`, `popd`: where later commands may run. */
 async function changeDir(name: string, args: Word[], st: State, nextOp: string): Promise<void> {
-  const targets = args.filter((w) => w.dynamic || !/^-[LPe@]+$/.test(w.value));
+  const end = args.findIndex((w) => !w.dynamic && w.value === "--");
+  const targets = args.filter((w, i) => w.dynamic || (i !== end && ((end >= 0 && i > end) || !/^-[LPe@]+$/.test(w.value))));
   const target = targets[0];
   let path: string | null;
-  if (name === "popd" || (target && !target.dynamic && target.value === "-")) path = null;
+  // `pushd +1`, `pushd -n x`, `pushd` alone: the stack of folders is not followed.
+  if ((name === "pushd" && !target) || (name === "pushd" && target && /^[-+]/.test(target.value)) || (target && /^-/.test(target.value))) path = null;
+  else if (name === "popd" || (target && !target.dynamic && target.value === "-")) path = null;
   else if (!target) path = st.ctx.home;
   // A glob may expand to a symlink that leads anywhere: the folder is unknown.
   else if (target.dynamic || target.glob) path = null;
@@ -324,13 +371,25 @@ async function changeDir(name: string, args: Word[], st: State, nextOp: string):
       st.out.parts.push({ text: `${name} ${target?.value ?? ""}`.trim(), argv: null, noRule: true });
       continue;
     }
-    const abs = isAbsolute(path) ? path : `${cwd.replace(/\/+$/, "")}/${path}`;
+    const { paths, commands } = st.system;
+    const abs = paths.isFull(path) ? path : under(cwd, path);
+    if (commands.cdThroughLinkUnknown) {
+      // Each reading of the word is checked; the folder itself is the one the word names as it is.
+      await checkPath(path, st);
+      const real = await paths.physicalNear(abs, cwd);
+      const base = await paths.physicalNear(cwd, cwd);
+      if (real === null || real === "/" || base === null || paths.key(real) !== paths.key(paths.resolve(base, path))) {
+        next.push(null);
+        st.out.parts.push({ text: `cd ${path}`, argv: null, noRule: true });
+      } else next.push(real);
+      continue;
+    }
     // bash's `cd` is logical by default: `link/..` is the folder holding the link, not the target's
     // parent; it falls back to the physical folder when that fails. Both are possible.
     // Both always: `-P` and `-L` may combine in ways not worth modelling; checking both is safe.
     const candidates = [normalize(abs), abs];
     for (const candidate of candidates) {
-      const real = await physicalPath(candidate).catch(() => null);
+      const real = await paths.physical(candidate).catch(() => null);
       if (real === null) {
         // A folder nobody can resolve: later commands run somewhere unknown.
         next.push(null);
@@ -341,7 +400,7 @@ async function changeDir(name: string, args: Word[], st: State, nextOp: string):
       await reaches(real, "/", st);
     }
   }
-  if (nextOp === "&&") {
+  if (nextOp === "&&" && !st.unsureCd) {
     // The rest of the chain runs only if the `cd` worked; after it, the old folders are possible again.
     st.fallback = unique([...st.fallback, ...st.cwds]);
     st.cwds = unique(next);
@@ -355,7 +414,7 @@ async function changeDir(name: string, args: Word[], st: State, nextOp: string):
  * The arguments of a command as possible paths: after `--` every word is an operand; before it a
  * word that starts with `-` counts too when a file of that name exists (`cat -link`).
  */
-async function checkOperands(args: Word[], text: string, st: State): Promise<void> {
+async function checkOperands(args: Word[], st: State): Promise<void> {
   let operands = false;
   for (const w of args) {
     if (!operands && !w.dynamic && w.value === "--") {
@@ -365,70 +424,85 @@ async function checkOperands(args: Word[], text: string, st: State): Promise<voi
     // A glob that starts with `-` (`-*`) expands to options: the command is not what the rules see.
     if (!w.dynamic && w.glob && w.value.startsWith("-")) {
       st.optionLikeGlob = true;
-      await checkWord(w, text, st, true);
+      await checkWord(w, st, true);
       continue;
     }
     if (!w.dynamic && w.value.startsWith("-") && !w.value.startsWith("--") && (operands || (await existsInAnyCwd(w.value, st)))) {
-      await checkWord(w, text, st, true);
+      // "There" may be a doubt (a link nobody can follow): it is still an option as well.
+      if (!operands) await checkWord(w, st, false);
+      await checkWord(w, st, true);
       continue;
     }
-    await checkWord(w, text, st, operands);
+    await checkWord(w, st, operands);
   }
 }
 
 async function existsInAnyCwd(name: string, st: State): Promise<boolean> {
   for (const cwd of st.cwds) {
-    if (cwd !== null && (await lstat(`${cwd.replace(/\/+$/, "")}/${name}`).then(() => true, () => false))) return true;
+    if (cwd !== null && (await st.system.commands.exists(name, cwd))) return true;
   }
   return false;
 }
 
 /** `NAME=value`: the value may name a path (`HOME=/etc`, `GIT_DIR=..`). */
-async function checkAssignment(w: Word, text: string, st: State): Promise<void> {
+async function checkAssignment(w: Word, st: State): Promise<void> {
   const eq = w.value.indexOf("=");
   const value = w.value.slice(eq + 1);
   if (value === "" || w.dynamic) return;
-  for (const piece of value.split(":")) if (piece) await checkPath(piece, text, st, false);
+  for (const piece of st.system.commands.assigned(value)) if (piece) await checkPath(piece, st);
 }
 
 /**
  * A word that may be a path: its physical target must stay in the worktree. Options are skipped,
  * except the value of `--opt=value`. Globs are checked against what they match.
  */
-async function checkWord(w: Word, text: string, st: State, isRedirect: boolean): Promise<void> {
+async function checkWord(w: Word, st: State, isRedirect: boolean): Promise<void> {
   if (w.dynamic) return;
-  let value = expandHome(w.value, st.ctx.home);
+  let value = expandHome(w.pattern ?? w.value, st.ctx.home);
   if (!isRedirect && value.startsWith("-")) {
     const eq = value.indexOf("=");
     if (!value.startsWith("--")) {
       // A short option with its value attached (`-o/etc/x`, `-fsecret-link`): the value may start after
       // any letter of the cluster. Each tail that has a slash or names an existing file is checked.
       for (let i = 2; i < value.length; i++) {
-        const tail = value.slice(i);
-        if (tail.includes("/") || (await existsInAnyCwd(tail, st))) await checkPath(tail, text, st, false);
+        const tail = unmarkGlob(value.slice(i));
+        if (st.system.commands.isPath(tail) || (await existsInAnyCwd(tail, st))) await checkPath(tail, st);
       }
       return;
     }
-    if (eq < 0) return;
+    if (eq < 0) {
+      // `--out:/c/x`, as some programs of Windows take it.
+      const colon = value.indexOf(":");
+      if (colon > 0 && colon < value.length - 1) await checkPath(unmarkGlob(value.slice(colon + 1)), st);
+      return;
+    }
     value = value.slice(eq + 1);
     if (!value) return;
   }
   if (w.glob) {
-    await checkGlob(value, text, st);
+    await checkGlob(value, st);
     return;
   }
-  await checkPath(value, text, st, isRedirect);
+  await checkPath(value, st);
 }
 
-async function checkPath(value: string, _text: string, st: State, _isRedirect: boolean): Promise<void> {
-  const cwds = isAbsolute(value) ? ["/"] : st.cwds;
-  for (const cwd of cwds) {
-    if (cwd === null) continue;
-    if (!(await reaches(value, cwd, st))) {
-      const git = await gitMetadataPath(value, cwd);
-      if (git) st.out.gitMetadata.push(git);
+/** True when it was recorded as a path the check cares about. */
+async function checkPath(value: string, st: State): Promise<boolean> {
+  const { paths, commands } = st.system;
+  let recorded = false;
+  for (const cwd of st.cwds) {
+    if (cwd === null && !paths.isFull(value)) continue;
+    for (const path of await commands.readings(value, cwd ?? st.ctx.cwd, st.program ?? "")) {
+      const from = paths.isFull(path) ? "/" : cwd;
+      if (from === null) continue;
+      if (await reaches(path, from, st)) recorded = true;
+      else {
+        const git = await paths.gitMetadata(path, from);
+        if (git) st.out.gitMetadata.push(git);
+      }
     }
   }
+  return recorded;
 }
 
 /**
@@ -436,7 +510,8 @@ async function checkPath(value: string, _text: string, st: State, _isRedirect: b
  * True when it was recorded.
  */
 async function reaches(path: string, cwd: string, st: State): Promise<boolean> {
-  const outside = await outsidePath(path, cwd, st.ctx.root);
+  const { paths, commands } = st.system;
+  const outside = await commands.outside(path, cwd, st.ctx.root);
   if (outside) {
     st.out.outside.push(outside);
     return true;
@@ -444,11 +519,11 @@ async function reaches(path: string, cwd: string, st: State): Promise<boolean> {
   // Only a chat has protected places (a project's list is empty).
   if (!st.ctx.protect || st.ctx.protect.length === 0) return false;
   // A command may walk a folder (`tar ~`, `rm -r ~/..`): one that holds a protected place counts too.
-  const hit = await protectedPath(path, cwd, st.ctx.protect, true);
+  const hit = await paths.protectedPlace(path, cwd, st.ctx.protect, true);
   if (hit) st.out.protected.push(hit);
   else {
     // A file with another hard link (REL-224): as for `read`, its other name may be in a protected place.
-    const real = await physicalPath(isAbsolute(path) ? path : `${cwd.replace(/\/+$/, "")}/${path}`).catch(() => null);
+    const real = await paths.physical(paths.isFull(path) ? path : under(cwd, path)).catch(() => null);
     if (real !== null && (await stat(real).then((x) => x.isFile() && x.nlink > 1, () => false))) {
       st.out.hardLinks.push(real);
       return true;
@@ -574,36 +649,66 @@ function walksCurrentFolder(name: string, args: Word[]): boolean {
   return paths.length === 0;
 }
 
-/** A glob: the folder it starts in, and every file it matches (a symlink among them may lead out). */
-async function checkGlob(value: string, text: string, st: State): Promise<void> {
-  const parts = value.split("/");
-  const firstGlob = parts.findIndex((p) => /[*?[]/.test(p));
-  const base = parts.slice(0, firstGlob).join("/") || (isAbsolute(value) ? "/" : ".");
+/**
+ * A glob: the folder it starts in, the word as it is (bash leaves it so when nothing matches), and every file it matches
+ * (a symlink among them may lead out). `value` keeps the marks of quoted characters (`Word.pattern`) up to the disk:
+ * `'[id]'/*` starts in the folder `[id]`, not in `i` or `d`.
+ */
+async function checkGlob(value: string, st: State): Promise<void> {
+  const { paths, commands } = st.system;
+  const text = st.text ?? value;
+  const parts = paths.slashes(value).split("/");
+  const firstGlob = parts.findIndex(hasGlob);
+  const base = unmarkGlob(parts.slice(0, firstGlob).join("/")) || (paths.isFull(value) ? "/" : ".");
   const pattern = parts.slice(firstGlob).join("/");
-  await checkPath(base, text, st, false);
+  const away = await checkPath(base, st);
+  await checkPath(unmarkGlob(value), st);
   // `**` with symlinks followed may walk without end (a link to `/`, a cycle): nobody can vouch for it.
-  if (pattern.includes("**")) {
+  // The same for what is not matched here as bash does: `[[:alnum:]]`, and braces, which may be more than text.
+  if (pattern.includes("**") || !plainLists(value) || /[{}]/.test(pattern)) {
     st.out.parts.push({ text, argv: null, noRule: true });
     return;
   }
-  for (const cwd of isAbsolute(value) ? ["/"] : st.cwds) {
+  // `ls` only shows names: what `.*` finds in the end is left to the count below.
+  const isLs = programName(st.program ?? "", commands) === "ls";
+  const dots = !commands.dotGlobFindsParent ? "none" : isLs ? "way" : "all";
+  for (const cwd of paths.isFull(value) ? ["/"] : st.cwds) {
     if (cwd === null) continue;
-    const dir = isAbsolute(base) ? base : `${cwd.replace(/\/+$/, "")}/${base}`;
+    const dir = paths.resolve(cwd, base);
+    if (dots !== "none" && !st.namesOnly) {
+      // How far up from `dir`, whatever is there now: `*/.*` finds `dir` itself, `.*` its parent.
+      let depth = 0;
+      let up = 0;
+      for (const p of pattern.split("/")) {
+        if (p === "" || p === ".") continue;
+        depth += p === ".." || (p.startsWith(".") && hasGlob(p) && globPart(p, "..")) ? -1 : 1;
+        up = Math.max(up, -depth);
+      }
+      if (up > 0) await reaches(under(dir, Array(up).fill("..").join("/")), "/", st);
+    }
+    // Asked about already, and a look at it may reach another computer.
+    if (away) return;
     let n = 0;
     try {
-      for await (const match of new Bun.Glob(pattern).scan({ cwd: dir, onlyFiles: false, followSymlinks: true, dot: false })) {
+      for await (const match of commands.glob(dir, pattern, async (path) => !(await reaches(path, "/", st)), dots)) {
         // Symlinked folders are followed as bash does (`lin*/x` reaches through `link`); the cap stops loops.
         if (++n > GLOB_LIMIT) {
           // Too many to look at: a part nobody can vouch for.
           st.out.parts.push({ text, argv: null, noRule: true });
           return;
         }
-        await reaches(`${dir}/${match}`, "/", st);
+        const path = `${dir}/${match}`;
+        if (!(await reaches(path, "/", st))) {
+          // `> .gi*/config`. `ls -d .*` finds `.git` itself every time.
+          const git = await paths.gitMetadata(path, "/");
+          if (git && (!isLs || !/[\\/]\.git$/.test(git))) st.out.gitMetadata.push(git);
+        }
         // `*` expanding to a file named `-R` or `--pre=x` hands the command an option.
-        if (firstGlob === 0 && !isAbsolute(value) && match.startsWith("-")) st.optionLikeGlob = true;
+        if (firstGlob === 0 && !paths.isFull(value) && match.startsWith("-")) st.optionLikeGlob = true;
       }
-    } catch {
-      // The folder does not exist: the glob stays as text, the base was checked above.
+    } catch (err) {
+      // The folder does not exist: the glob stays as text, checked above. Anything else: not looked at.
+      if (!["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) st.out.parts.push({ text, argv: null, noRule: true });
     }
   }
 }
@@ -614,7 +719,7 @@ function scanDeny(words: Word[], text: string, st: State): void {
   for (const pattern of st.ctx.deny) {
     const p = patternWords(pattern);
     for (let i = 0; i < lits.length; i++) {
-      if (lits[i] && programName(lits[i]!) === p[0] && denyMatches(lits.slice(i), p)) {
+      if (lits[i] && st.system.commands.dangerName(lits[i]!) === p[0] && denyMatches(lits.slice(i), p, st.system.commands)) {
         st.out.denied.push({ pattern, command: text });
         break;
       }

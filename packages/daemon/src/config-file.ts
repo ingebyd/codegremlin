@@ -1,8 +1,9 @@
 // Writes to `<GREMLIN_HOME>/config.json` (SPEC 9). Other parts of the daemon keep their own keys in the
 // same file (profiles, Auto rules), so a writer changes only its own key and keeps the rest as it is.
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { DaemonError } from "./errors.ts";
+import { platform } from "./platform/index.ts";
 
 /** Writes per file path, one at a time, so two read-change-write rounds never lose each other's change. */
 const tails = new Map<string, Promise<unknown>>();
@@ -36,8 +37,14 @@ export function updateConfig<T>(path: string, change: (body: Record<string, unkn
     const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
     try {
       await mkdir(dirname(path), { recursive: true });
-      await writeFile(tmp, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
-      await rename(tmp, path);
+      // Closed to others before anything is in it, also where modes do not count (Windows).
+      const { file } = await platform.makePrivateFile(tmp, 0o600);
+      try {
+        await file.writeFile(`${JSON.stringify(body, null, 2)}\n`, "utf8");
+      } finally {
+        await file.close();
+      }
+      await platform.replaceFile(tmp, path);
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => {});
       throw writeFailed(path, err);

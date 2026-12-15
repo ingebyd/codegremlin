@@ -29,7 +29,7 @@
 // The daemon port and token come from `GREMLIN_HOME/daemon.json`; `--url` and `GREMLIN_TOKEN` override them.
 // Daemon errors arrive as codes (SPEC 8.1); the CLI prints the code, params and detail as is,
 // and reports its own connection problems the same way.
-import { realpathSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { AGENTS_GUIDE } from "./cli-agents-guide.ts";
@@ -61,6 +61,7 @@ import type {
   UserError,
 } from "./protocol.ts";
 import { PROTOCOL_VERSION, ROLE_IDS } from "./protocol.ts";
+import { platform } from "./platform/index.ts";
 import { onThisMac, placeOf } from "./server-place.ts";
 
 const FINAL: SessionStatus[] = ["done", "error", "stopped"];
@@ -301,7 +302,7 @@ export function parseCli(argv: string[], baseDir: string): { command: CliCommand
     const command: Extract<CliCommand, { kind: "mcpLogin" | "mcpLogout" }> = { kind: values["mcp-login"] !== undefined ? "mcpLogin" : "mcpLogout", name: mcpName.trim() };
     if (values.project !== undefined) {
       if (!values.project.trim()) throw new Error("--project needs a folder");
-      command.project = isAbsolute(values.project) ? values.project : `${baseDir.replace(/\/+$/, "")}/${values.project}`;
+      command.project = platform.paths.resolve(baseDir, values.project);
     }
     return { command, url };
   }
@@ -368,7 +369,7 @@ export function parseCli(argv: string[], baseDir: string): { command: CliCommand
   if (!values.cwd!.trim()) throw new Error("--cwd needs a folder");
   // Not path.resolve: it folds `link/..` by text, while the filesystem follows the link.
   // runCli turns this into the real path.
-  const cwd = isAbsolute(values.cwd!) ? values.cwd! : `${baseDir.replace(/\/+$/, "")}/${values.cwd!}`;
+  const cwd = platform.paths.resolve(baseDir, values.cwd!);
   const command: CliCommand = { kind: "create", cwd, task: text, model: values.model };
   if (values.connection !== undefined) {
     if (!values.connection.trim()) throw new Error("--connection needs an id");
@@ -390,18 +391,7 @@ export function parseCli(argv: string[], baseDir: string): { command: CliCommand
  * before a later `..` applies (`realpath` in Node and Bun folds `..` by text first).
  */
 export function physicalPath(path: string): string {
-  let current = realpathSync("/");
-  for (const part of path.split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part === "..") {
-      // `file/..` is ENOTDIR for the filesystem, not the file's folder.
-      if (!statSync(current).isDirectory()) throw new Error(`not a directory: ${current}`);
-      current = dirname(current);
-    } else {
-      current = realpathSync(join(current, part));
-    }
-  }
-  return current;
+  return platform.paths.followSync(path);
 }
 
 /** CLI-side errors, printed like daemon errors. */

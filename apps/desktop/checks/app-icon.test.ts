@@ -11,6 +11,7 @@ import { describe, expect, test } from "vitest";
 const desktop = join(import.meta.dirname, "..");
 const SOURCE = join(desktop, "src/main/assets/code-gremlin-icon.png");
 const ICNS = join(desktop, "build/icon.icns");
+const ICO = join(desktop, "build/icon.ico");
 const DESIGN = join(desktop, "../../design/assets");
 const HINT = "run `pnpm --filter @code-gremlin/desktop icon` to rebuild build/icon.icns from the PNG";
 
@@ -150,6 +151,23 @@ describe("app icon (POLISH-230)", () => {
       // is the worst), a different picture (the old ASCII cat) is over 30.
       expect(meanDifference(image, scaled.get(size) as Image), `${type} (${size} px) is not the PNG; ${HINT}`).toBeLessThan(12);
     }
+  });
+
+  test("every size of the Windows icon build/icon.ico is the runtime PNG scaled down (WIN-245)", () => {
+    const ico = readFileSync(ICO);
+    expect([ico.readUInt16LE(0), ico.readUInt16LE(2)]).toEqual([0, 1]);
+    const sizes: number[] = [];
+    for (let i = 0; i < ico.readUInt16LE(4); i++) {
+      const at = 6 + 16 * i;
+      const offset = ico.readUInt32LE(at + 12);
+      const image = decodePng(ico.subarray(offset, offset + ico.readUInt32LE(at + 8)));
+      expect([ico[at] || 256, ico[at + 1] || 256]).toEqual([image.width, image.height]);
+      sizes.push(image.width);
+      // The box filter takes whole factors only.
+      if (1024 % image.width === 0)
+        expect(meanDifference(image, downscale(source, image.width)), `${image.width} px is not the PNG; ${HINT}`).toBeLessThan(12);
+    }
+    expect(sizes).toEqual([16, 20, 24, 32, 40, 48, 64, 128, 256]);
   });
 
   test("the design copies match the app's icon", () => {

@@ -178,8 +178,12 @@ function LanStatus({ scan, onCancel }: { scan: LanScan; onCancel?(): void }) {
   const count = scan.servers.length;
   let text: string;
   if (scan.state === "running") text = t("lan.running", { checked: scan.checked, total: scan.total });
-  else if (scan.state === "cancelled") text = count > 0 ? `${t("lan.cancelled")}. ${t("lan.found", { count })}` : t("lan.cancelled");
+  else if (scan.state === "cancelled") {
+    const why = t(scan.failed ? "lan.failed" : "lan.cancelled");
+    text = count > 0 ? `${why}. ${t("lan.found", { count })}` : why;
+  }
   else if (count > 0) text = t("lan.found", { count });
+  else if (window.agent?.platform === "windows") text = t(scan.networks.length === 0 ? "lan.noNetworkWindows" : "lan.nothingWindows");
   else text = t(scan.networks.length === 0 ? "lan.noNetwork" : "lan.nothing");
   return (
     <div className={s.lanStatus}>

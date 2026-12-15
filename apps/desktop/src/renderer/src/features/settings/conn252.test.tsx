@@ -67,6 +67,10 @@ describe("«Найти в локальной сети»", () => {
     await d.push({ t: "lanScan", ...scan({ state: "cancelled", checked: 40, servers: [OLLAMA] }) });
     expect(screen.getByText("Поиск в локальной сети отменён. В локальной сети найден 1 сервер")).toBeTruthy();
 
+    // The system did not tell its networks (WIN-245): not a cancel.
+    await d.push({ t: "lanScan", ...scan({ state: "cancelled", failed: true, checked: 0, total: 0, networks: [] }) });
+    expect(screen.getByText(/Поиск в локальной сети не удался/)).toBeTruthy();
+
     await d.push({ t: "lanScan", ...scan({ state: "done", checked: 253 }) });
     expect(screen.getByText(/В локальной сети серверов не найдено.*0\.0\.0\.0.*Локальная сеть/)).toBeTruthy();
     await d.push({ t: "lanScan", ...scan({ state: "done", total: 0, networks: [] }) });

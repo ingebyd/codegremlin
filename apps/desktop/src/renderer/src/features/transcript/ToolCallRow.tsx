@@ -10,6 +10,7 @@ import { useDaemonState } from "@code-gremlin/client/react";
 import { useOpenSessionStore } from "@/app/openSession";
 import { openInBrowserTab } from "@/features/browser/open";
 import { browserAvailable } from "@/features/browser/store";
+import { GitMissing, saysGitMissing } from "@/features/terminal/GitMissing";
 import { useFormat } from "@/i18n/format";
 import { Icon, IconButton } from "@/ui";
 import { outputLines, type McpRef, type ToolCallView } from "./model";
@@ -104,6 +105,7 @@ export function ToolCallRow({ call, startedAt, summary, stoppedAt, defaultExpand
       )}
       {saved.length > 0 && <SavedImages images={saved} />}
       {expanded && canExpand && <ToolOutput call={call} details={details} />}
+      {call.status === "error" && !call.mcp && saysGitMissing(call.name, call.output) && <GitMissing />}
     </div>
   );
 }

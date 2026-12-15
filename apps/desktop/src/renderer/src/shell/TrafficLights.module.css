@@ -6,7 +6,7 @@
   width: 52px;
   height: 12px;
 }
-/* First circle at x 20, y 24 of the window: the native origin 19, 22 (src/main/window.ts, moved
+/* First circle at x 20, y 24 of the window: the native origin 19, 22 (src/main/platform.ts, moved
    2 right and 2 down from design.pen by the user's decision) plus the 1, 2 inset of the circle in
    its AppKit button frame. Above the floating sidebar (z-index 45). */
 .window {
@@ -29,4 +29,8 @@
 }
 .max {
   background: var(--tl-max);
+}
+/* Windows has no traffic lights: the rows keep no room for them (WIN-245). */
+:global(:root[data-platform="windows"]) .lights {
+  display: none;
 }

@@ -11,10 +11,11 @@ import { readFile } from "node:fs/promises";
 import { request } from "node:http";
 import { connect, createServer } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { migrateBeforeLock, startLockHolder, takeStartLock, type StartLock } from "@code-gremlin/client/node";
+import { dirname, join } from "node:path";
+import { hostPlatform, migrateBeforeLock, startLockHolder, takeStartLock, type DaemonTarget, type StartLock } from "@code-gremlin/client/node";
 import type { DaemonConnection, DaemonErrorCode, DaemonStatus } from "../shared/api";
 import { drainDaemon, foreignClients, gitDescendants, type DrainResult } from "./daemonDrain";
+import { desktopPlatform } from "./platform";
 
 /** The record a running daemon keeps in `GREMLIN_HOME/daemon.json` (packages/daemon/src/daemon-info.ts). */
 export interface DaemonInfo {
@@ -169,7 +170,7 @@ export function freePort(port = 0): Promise<number> {
 }
 
 /** Name of the compiled daemon in the packaged app's resources (`Contents/Resources/daemon/`). */
-export const DAEMON_EXECUTABLE = "code-gremlin-daemon";
+export const DAEMON_EXECUTABLE = desktopPlatform.daemonExecutable;
 
 /** How the app starts its daemon: the sources with bun, or a compiled executable. */
 export type DaemonLaunch = { entry: string; executable?: undefined } | { executable: string; entry?: undefined };
@@ -183,6 +184,11 @@ export function daemonLaunch(app: { isPackaged: boolean; appPath: string; resour
   return app.isPackaged
     ? { executable: join(app.resourcesPath, "daemon", DAEMON_EXECUTABLE) }
     : { entry: join(app.appPath, "../../packages/daemon/src/index.ts") };
+}
+
+/** The command that runs the daemon's entry (bin.ts) with arguments of its own. */
+export function daemonCommand(launch: DaemonLaunch, bun = process.env.GREMLIN_BUN ?? "bun"): [string, ...string[]] {
+  return launch.executable !== undefined ? [launch.executable] : [bun, join(dirname(launch.entry), "bin.ts")];
 }
 
 export type DaemonOptions = DaemonLaunch & {
@@ -217,6 +223,8 @@ export type DaemonOptions = DaemonLaunch & {
   ownPids?: () => number[];
   /** For a daemon without `drain`: how many git processes run under it (null: cannot tell). Default `gitDescendants`. */
   gitUnder?: (pid: number) => Promise<number | null>;
+  /** Asks a daemon to stop as a normal stop. Default: the system's way (`HostPlatform.stopDaemon`, SIGTERM on macOS). */
+  stopDaemon?: (target: DaemonTarget) => Promise<boolean>;
   /** The pause between the two looks at a daemon without `drain`. Default 1000 ms. */
   legacyIdleGapMs?: number;
 };
@@ -239,6 +247,8 @@ const STOP_TIMEOUT_MS = 5000;
  */
 export class DaemonController {
   private child: ChildProcess | null = null;
+  /** The token `child` was started with: a request to stop it proves itself with it (`HostPlatform.stopDaemon`). */
+  private childToken = "";
   private exited: Promise<void> | null = null;
   private status: Promise<DaemonStatus> | null = null;
   private stopping = false;
@@ -342,8 +352,11 @@ export class DaemonController {
         GREMLIN_ALLOWED_ORIGINS: this.opts.allowedOrigins.join(","),
       },
       stdio: ["ignore", "pipe", "pipe"],
+      // Windows: no console window of its own.
+      windowsHide: true,
     });
     this.child = child;
+    this.childToken = token;
     for (const stream of [child.stdout, child.stderr]) {
       stream?.setEncoding("utf8");
       stream?.on("data", (chunk: string) => {
@@ -433,7 +446,7 @@ export class DaemonController {
   }
 
   /**
-   * Replaces an outdated attached daemon (CLI-234): SIGTERM, which the daemon handles as a normal stop (it saves its
+   * Replaces an outdated attached daemon (CLI-234): SIGTERM (a request on Windows), which the daemon handles as a normal stop (it saves its
    * sessions and frees daemon.json and the start lock), then a daemon of this app on the same port with the same token
    * when the port is free, so clients reconnect as they are. The new daemon is the app's own from then on. The caller
    * checks that nothing runs; `stillIdle` is asked once more right before the signal (the daemon is an older one, so
@@ -479,10 +492,10 @@ export class DaemonController {
         drained = await this.confirmIdle(info);
         if (!drained) return current;
         if (!stillIdle()) return current;
-        try {
-          process.kill(info.pid, "SIGTERM");
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== "ESRCH") return current;
+        if (!(await (this.opts.stopDaemon ?? hostPlatform.stopDaemon)({ pid: info.pid, token: info.token }))) {
+          // Not ours to signal, or on Windows started by an administrator's terminal: its pipe is closed to this app.
+          this.opts.log?.(`older daemon ${info.pid} could not be asked to stop: keeping it`);
+          return current;
         }
         const deadline = Date.now() + (this.opts.upgradeStopTimeoutMs ?? 30_000);
         while (processAlive(info.pid)) {
@@ -610,7 +623,7 @@ export class DaemonController {
   }
 
   /**
-   * Stops the daemon if this controller started it: SIGTERM, then SIGKILL after 5 s. A start still
+   * Stops the daemon if this controller started it: SIGTERM (a request on Windows), then SIGKILL after 5 s. A start still
    * in progress is cancelled before it spawns, or waited for and then stopped.
    */
   async stop(): Promise<void> {
@@ -623,7 +636,9 @@ export class DaemonController {
     const child = this.child;
     const exited = this.exited;
     if (!child || !exited) return;
-    child.kill("SIGTERM");
+    // Not asked (no pid, or it does not take requests yet: it has nothing to save then): killed at once.
+    const asked = child.pid !== undefined && (await (this.opts.stopDaemon ?? hostPlatform.stopDaemon)({ pid: child.pid, token: this.childToken, child }));
+    if (!asked) child.kill("SIGKILL");
     const timer = setTimeout(() => child.kill("SIGKILL"), STOP_TIMEOUT_MS);
     await exited;
     clearTimeout(timer);

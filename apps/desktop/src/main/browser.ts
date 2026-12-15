@@ -8,6 +8,7 @@
 import { randomBytes } from "node:crypto";
 import { basename, extname, join } from "node:path";
 import { existsSync } from "node:fs";
+import { hostPlatform } from "@code-gremlin/client/node";
 import type { MessageBoxOptions } from "electron";
 import type { BrowserBounds, BrowserState, BrowserTabState } from "../shared/api";
 import type { Language } from "../shared/language";
@@ -60,7 +61,7 @@ export function browserUserAgent(ua: string, appName: string): string {
 
 /** A file name in `dir` that is not taken yet: `name.ext`, then `name (1).ext` and so on; null when none is free. */
 export function freeDownloadPath(dir: string, filename: string, exists: (path: string) => boolean = existsSync): string | null {
-  const safe = basename(filename.replace(/[/\\]/g, "_")).replace(/^\.+/, "") || "download";
+  const safe = hostPlatform.paths.fileName(basename(filename.replace(/[/\\]/g, "_")).replace(/^\.+/, "")) || "download";
   const ext = extname(safe);
   const stem = ext ? safe.slice(0, -ext.length) : safe;
   let path = join(dir, safe);

@@ -33,6 +33,8 @@ export interface DeleteSessionDialogProps {
   pending?: boolean;
   /** «Удалить» waits (branches chosen while their check runs). */
   confirmDisabled?: boolean;
+  /** Why the last try failed. */
+  error?: string;
   onConfirm(): void;
   onCancel(): void;
 }
@@ -40,7 +42,7 @@ export interface DeleteSessionDialogProps {
 /** Panel tops of the design (Dialog): 250 for a session, 270 for a chip. */
 const TOP = { session: 250, chip: 270 } as const;
 
-export function DeleteSessionDialog({ title, chip, body, worktree, branch, secondaryAction, pending, confirmDisabled, onConfirm, onCancel }: DeleteSessionDialogProps) {
+export function DeleteSessionDialog({ title, chip, body, worktree, branch, secondaryAction, pending, confirmDisabled, error, onConfirm, onCancel }: DeleteSessionDialogProps) {
   const { t } = useTranslation();
   return (
     <Dialog
@@ -64,6 +66,11 @@ export function DeleteSessionDialog({ title, chip, body, worktree, branch, secon
         <div className={s.options}>
           {worktree && <Option {...worktree} disabled={worktree.disabled || pending} />}
           {branch && <Option {...branch} disabled={branch.disabled || pending} />}
+        </div>
+      )}
+      {error && (
+        <div className={s.error} role="alert">
+          {error}
         </div>
       )}
     </Dialog>

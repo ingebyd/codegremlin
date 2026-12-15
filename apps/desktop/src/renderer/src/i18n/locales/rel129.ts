@@ -10,6 +10,8 @@ export const rel129Ru = {
     auto: "Проверять автоматически",
     autoHint: "При запуске и каждые 6 часов; новая версия скачивается в фоне",
     dev: "Обновления недоступны в dev-сборке",
+    /** Windows until WIN-249. */
+    system: "Обновления из приложения на Windows пока не работают: новую версию нужно ставить вручную",
     install: "Обновить и перезапустить",
     /** The badge in the «Настройки» row and its tooltip. */
     badge: "Обновить до {{version}} и перезапустить",
@@ -52,6 +54,7 @@ export const rel129En: typeof rel129Ru = {
     auto: "Check automatically",
     autoHint: "At launch and every 6 hours; a new version downloads in the background",
     dev: "Updates are not available in a dev build",
+    system: "In-app updates do not work on Windows yet: install a new version by hand",
     install: "Update and restart",
     badge: "Update to {{version}} and restart",
     appVersion: "v{{version}}",

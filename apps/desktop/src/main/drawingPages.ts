@@ -18,6 +18,7 @@
 // - Main refuses every navigation the page starts (its own and its frames'), every new window, every download and every
 //   permission. An address typed in the drawing's tab, or one the agent opens there, goes to a new web tab.
 import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
 import type { HtmlText } from "./htmlPreview";
 import { PREVIEW_CSP } from "./previewScheme";
 
@@ -55,7 +56,7 @@ export function drawingSubframeAllowed(url: string): boolean {
 
 /** A file name safe in a URL path segment (the tab and the agent see it). */
 function segment(name: string): string {
-  const base = name.split("/").pop() || "drawing.html";
+  const base = basename(name) || "drawing.html";
   return encodeURIComponent(base).slice(0, 200) || "drawing.html";
 }
 

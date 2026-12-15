@@ -3,13 +3,16 @@
 // output, or the `port` the model gave), waits until it answers HTTP and hands the URL back. One server per command and
 // folder in a session: starting it again returns the one already there. Every process runs in its own process group,
 // which is stopped as a whole by `stop`, with its session (delete) and with the daemon; a watchdog process stops the
-// groups when the daemon dies without stopping them (SIGKILL, a crash).
+// groups when the daemon dies without stopping them (SIGKILL, a crash). On Windows a server runs in a job instead of a
+// group (WIN-247): the system ends it at once and whole, also when the daemon dies, so there is no watchdog. The jobs of
+// what `bash` commands left running are kept here too: they end at the same moments.
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import type { DevServerInfo } from "./protocol.ts";
 import { physicalPath } from "./permissions/paths.ts";
+import { platform, type ProcessJob } from "./platform/index.ts";
 import { formatBytes, MAX_OUTPUT_BYTES, tailUtf8 } from "./tools/common.ts";
 import { descendants, kill } from "./tools/bash.ts";
 
@@ -44,6 +47,8 @@ export interface DevServerStartRequest {
   command: string;
   /** Absolute folder. */
   cwd: string;
+  /** The session's folder, which `cwd` may be a part of (default: `cwd`). */
+  project?: string;
   port?: number;
 }
 
@@ -148,6 +153,8 @@ interface Entry {
   child: ChildProcess;
   /** The process group: the shell's pid. */
   pgid: number;
+  /** Where the system keeps the server's processes together (Windows): it stands for every group here. */
+  job: ProcessJob | null;
   log: RingLog;
   /** Settles when the shell exited and its output was read. */
   exited: Promise<void>;
@@ -164,6 +171,14 @@ interface Entry {
   givenPort?: number;
   /** Output of each pipe after its last line break: an address is looked for in whole lines only. */
   partial: { out: string; err: string };
+}
+
+/** Ends a job and waits a moment until its processes are gone: they hold their files until then. */
+async function endJob(job: ProcessJob): Promise<void> {
+  job.kill();
+  const deadline = Date.now() + 2_000;
+  while (job.alive() && Date.now() < deadline) await sleep(20);
+  job.close();
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -383,6 +398,10 @@ export class DevServerManager {
   /** Sessions whose servers were stopped for good (deleted): `start` refuses them. */
   private readonly closedSessions = new Set<string>();
   private readonly watchdog = new Watchdog();
+  /** What finished `bash` commands left running, by session (Windows, WIN-247). */
+  private readonly jobs = new Map<string, Set<ProcessJob>>();
+  /** Their ends under way, by session: a delete right after a stop waits for the stop's. */
+  private readonly ending = new Map<string, Promise<void>>();
   private closed = false;
   private seq = 0;
   private readonly tag: string;
@@ -396,6 +415,29 @@ export class DevServerManager {
     return [...this.entries.values()].filter((e) => e.sessionId === sessionId).map((e) => ({ ...e.info }));
   }
 
+  /** Takes over what a finished command of session `sessionId` left running: it ends with the session, its stop or the daemon. */
+  keepJob(sessionId: string, job: ProcessJob): void {
+    if (this.closed || this.closedSessions.has(sessionId)) return job.close();
+    const kept = this.jobs.get(sessionId) ?? new Set();
+    for (const old of kept) {
+      if (old.alive()) continue;
+      old.close();
+      kept.delete(old);
+    }
+    this.jobs.set(sessionId, kept.add(job));
+  }
+
+  /** Ends what the commands of session `sessionId` left running; resolves once it is gone. */
+  async endJobs(sessionId: string): Promise<void> {
+    const kept = [...(this.jobs.get(sessionId) ?? [])];
+    this.jobs.delete(sessionId);
+    const end = Promise.all([this.ending.get(sessionId), ...kept.map(endJob)]).then(() => {
+      if (this.ending.get(sessionId) === end) this.ending.delete(sessionId);
+    });
+    this.ending.set(sessionId, end);
+    await end;
+  }
+
   private live(sessionId: string, key: string): Entry | undefined {
     return [...this.entries.values()].find((e) => e.sessionId === sessionId && e.key === key && e.info.status !== "exited");
   }
@@ -407,6 +449,8 @@ export class DevServerManager {
    */
   async start(sessionId: string, req: DevServerStartRequest, signal?: AbortSignal): Promise<{ server: DevServerInfo; reused: boolean }> {
     if (this.closed || this.closedSessions.has(sessionId)) throw new DevServerError("the session is closing; no new dev servers");
+    const unavailable = platform.commandsUnavailable();
+    if (unavailable) throw new DevServerError(unavailable);
     const command = req.command.trim();
     if (command.length === 0) throw new DevServerError("command is empty");
     if (req.port !== undefined && !(Number.isInteger(req.port) && req.port > 0 && req.port < 65536)) {
@@ -445,21 +489,21 @@ export class DevServerManager {
     // An exited one of this command goes: a new one takes its place.
     for (const e of [...this.entries.values()]) if (e.sessionId === sessionId && e.key === key) this.entries.delete(e.info.id);
 
-    const child = spawn("/bin/bash", ["-c", command], {
-      cwd,
-      // Own process group, so the server and everything it starts stop as a unit.
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
+    let shell: ReturnType<typeof platform.startShell>;
+    try {
       // No system browser tab from the dev server (CRA, Vite `--open`): the built-in browser shows it.
-      env: { ...process.env, BROWSER: "none" },
-    });
+      shell = platform.startShell(command, { cwd, project: req.project ?? cwd, env: { ...process.env, BROWSER: "none" } });
+    } catch (err) {
+      throw new DevServerError(err instanceof Error ? err.message : String(err));
+    }
+    const { child, job } = shell;
     const pid = child.pid;
     if (pid === undefined) {
       // Spawn failed synchronously; the `error` event follows.
       await new Promise<void>((r) => child.once("error", () => r()));
       throw new DevServerError(`cannot start: ${command}`);
     }
-    this.watchdog.add(pid);
+    if (!job) this.watchdog.add(pid);
     const id = `dev-${this.tag}-${++this.seq}`;
     const log = new RingLog(this.opts.logBytes ?? DEFAULT_LOG_BYTES);
     const info: DevServerInfo = { id, command, cwd, status: "starting", startedAt: Date.now(), ...(url ? { url } : {}) };
@@ -471,6 +515,7 @@ export class DevServerManager {
       key,
       child,
       pgid: pid,
+      job,
       log,
       exited,
       ended: false,
@@ -548,7 +593,7 @@ export class DevServerManager {
       if (signal?.aborted) throw new DevServerError("aborted");
       const url = info.url;
       if (url && (await answers(url))) {
-        const own = await listensInGroup(entry.pgid, portOf(url));
+        const own = await this.listens(entry, portOf(url));
         // It may have exited or been stopped while the checks ran.
         if (own && info.status === "starting" && this.entries.has(info.id) && info.url === url) {
           info.status = "running";
@@ -566,7 +611,7 @@ export class DevServerManager {
           : notOwn === "foreign"
             ? `is not what answers at ${info.url}: another program listens on that port`
             : notOwn === "unchecked"
-              ? `answers at ${info.url}, but the listener could not be checked (lsof) within ${secs} s`
+              ? `answers at ${info.url}, but the listener could not be checked${entry.job ? "" : " (lsof)"} within ${secs} s`
               : `did not answer at ${info.url} within ${secs} s`;
         throw new DevServerError(
           `${info.id} ${why}. It is still running: check dev_server logs, call start again to wait more, or stop it. Last output:\n${this.lastOutput(entry)}`,
@@ -588,7 +633,12 @@ export class DevServerManager {
   async ownsPort(sessionId: string, id: string): Promise<boolean> {
     const entry = this.entries.get(id);
     if (!entry || entry.sessionId !== sessionId || entry.ended || entry.info.status !== "running" || !entry.info.url) return false;
-    return (await listensInGroup(entry.pgid, portOf(entry.info.url))) === true && !entry.ended;
+    return (await this.listens(entry, portOf(entry.info.url))) === true && !entry.ended;
+  }
+
+  /** Whether every listener on `port` is of server `entry`; null when that could not be checked. */
+  private async listens(entry: Entry, port: number): Promise<boolean | null> {
+    return entry.job ? entry.job.listens(port) : await listensInGroup(entry.pgid, port);
   }
 
   /** The last `lines` lines of server `id`'s output, in at most `maxBytes` with the note on dropped output. */
@@ -622,11 +672,12 @@ export class DevServerManager {
   /** Stops every server of session `sessionId` (its delete); `close`: no new ones for it. */
   async stopSession(sessionId: string, close = true): Promise<void> {
     if (close) this.closedSessions.add(sessionId);
+    const jobs = this.endJobs(sessionId);
     const mine = [...this.entries.values()].filter((e) => e.sessionId === sessionId);
-    if (mine.length === 0) return;
+    if (mine.length === 0) return await jobs;
     for (const e of mine) this.entries.delete(e.info.id);
     this.changed(sessionId);
-    await Promise.all(mine.map((e) => this.terminate(e)));
+    await Promise.all([jobs, ...mine.map((e) => this.terminate(e))]);
   }
 
   /** Stops every server (the daemon stops): SIGTERM, then SIGKILL after the grace time. */
@@ -634,16 +685,22 @@ export class DevServerManager {
     this.closed = true;
     const all = [...this.entries.values()];
     this.entries.clear();
-    await Promise.all(all.map((e) => this.terminate(e)));
+    await Promise.all([...[...new Set([...this.jobs.keys(), ...this.ending.keys()])].map((id) => this.endJobs(id)), ...all.map((e) => this.terminate(e))]);
     this.watchdog.close();
   }
 
   /** Kills every server at once, synchronously: the daemon's process is exiting and cannot wait. */
   killAllSync(): void {
     this.closed = true;
+    for (const kept of this.jobs.values()) for (const job of kept) job.close();
+    this.jobs.clear();
     for (const e of this.entries.values()) {
       // An exited one was stopped already: its groups' numbers may belong to other processes now.
       if (e.ended) continue;
+      if (e.job) {
+        e.job.close();
+        continue;
+      }
       const rows = psRows();
       for (const [g, mark] of e.workerGroups) if (ownedGroup(g, mark, rows)) kill(-g);
       for (const pid of descendants(e.pgid)) {
@@ -663,6 +720,10 @@ export class DevServerManager {
   private retire(entry: Entry): void {
     if (entry.ended) return;
     entry.ended = true;
+    if (entry.job) {
+      entry.cleaned = endJob(entry.job);
+      return;
+    }
     const all = [entry.pgid, ...entry.workerGroups.keys()];
     const forget = () => {
       for (const g of all) this.watchdog.remove(g);
@@ -696,7 +757,7 @@ export class DevServerManager {
 
   /** The groups of its own that a server's workers are in now (a launcher may start its worker with `setsid`). */
   private trackWorkers(entry: Entry): void {
-    if (entry.ended) return;
+    if (entry.ended || entry.job) return;
     const rows = psRows();
     if (!rows) return;
     const groupOf = new Map(rows.map((r) => [r.pid, r.pgid]));
@@ -717,6 +778,14 @@ export class DevServerManager {
    * the grace time passes. Done when the shell exited (or a little after the SIGKILL).
    */
   private async terminate(entry: Entry): Promise<void> {
+    if (entry.job) {
+      // No softer request for a console program here: all of it ends at once.
+      if (!entry.ended) entry.job.kill();
+      await Promise.race([entry.exited, sleep(EXIT_DRAIN_MS + 1_000)]);
+      this.retire(entry);
+      await entry.cleaned;
+      return;
+    }
     // A worker group already empty, or no longer the one seen (BRW-164), is forgotten: its number may be reused.
     const rows = psRows();
     for (const [g, mark] of [...entry.workerGroups]) {

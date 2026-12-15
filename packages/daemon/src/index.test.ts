@@ -5,13 +5,17 @@ import { join } from "node:path";
 import type { DaemonInfo } from "./daemon-info.ts";
 import { PROTOCOL_VERSION, type ServerMessage } from "./protocol.ts";
 import { roleInfos } from "./roles.ts";
+import { onWindows } from "./testing/shell.ts";
 
 const homes: string[] = [];
 const procs: Bun.Subprocess[] = [];
 
 afterEach(async () => {
-  for (const p of procs.splice(0)) p.kill("SIGKILL");
-  for (const h of homes.splice(0)) await rm(h, { recursive: true, force: true });
+  for (const p of procs.splice(0)) {
+    p.kill("SIGKILL");
+    await p.exited;
+  }
+  for (const h of homes.splice(0)) await rm(h, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 });
 
 /** Starts `bun src/index.ts` with a temp GREMLIN_HOME and waits until it listens. */
@@ -22,7 +26,7 @@ async function startDaemon(env: Record<string, string> = {}, prepare?: (home: st
   const childEnv: Record<string, string | undefined> = { ...process.env };
   delete childEnv.GREMLIN_TOKEN;
   delete childEnv.GREMLIN_ALLOWED_ORIGINS;
-  const proc = Bun.spawn(["bun", `${import.meta.dir}/index.ts`], {
+  const proc = Bun.spawn([process.execPath, `${import.meta.dir}/index.ts`], {
     // Port 0 picks a free port; the LLM URL points at a closed port, so the model list is empty.
     env: { ...childEnv, GREMLIN_PORT: "0", GREMLIN_LLM_URL: "http://127.0.0.1:1/v1", GREMLIN_HOME: home, ...env },
     stdout: "pipe",
@@ -143,7 +147,7 @@ test("the CLI finds the daemon through daemon.json and says when it is not runni
   const cli = (env: Record<string, string> = {}, args: string[] = []) => {
     const childEnv: Record<string, string | undefined> = { ...process.env };
     delete childEnv.GREMLIN_TOKEN;
-    return Bun.spawn(["bun", `${import.meta.dir}/cli.ts`, "--list", ...args], {
+    return Bun.spawn([process.execPath, `${import.meta.dir}/cli.ts`, "--list", ...args], {
       env: { ...childEnv, GREMLIN_HOME: home, ...env },
       stdout: "pipe",
       stderr: "pipe",
@@ -209,7 +213,7 @@ test("the daemon refuses to start with a wildcard or null origin", async () => {
   for (const origins of ["null", "*", "http://localhost:5173,null"]) {
     const home = await mkdtemp(join(tmpdir(), "gremlin-home-"));
     homes.push(home);
-    const proc = Bun.spawn(["bun", `${import.meta.dir}/index.ts`], {
+    const proc = Bun.spawn([process.execPath, `${import.meta.dir}/index.ts`], {
       env: { ...process.env, GREMLIN_PORT: "0", GREMLIN_LLM_URL: "http://127.0.0.1:1/v1", GREMLIN_HOME: home, GREMLIN_ALLOWED_ORIGINS: origins },
       stdout: "pipe",
       stderr: "pipe",
@@ -251,7 +255,8 @@ test("init and models carry the model server state from GREMLIN_LLM_URL", async 
   }
 });
 
-test("without GREMLIN_HOME the old ~/.coding-agent moves to ~/.code-gremlin on start", async () => {
+// Not on Windows: there is no old folder there, and Windows takes the home folder from USERPROFILE, not from HOME.
+test.skipIf(onWindows)("without GREMLIN_HOME the old ~/.coding-agent moves to ~/.code-gremlin on start", async () => {
   // A temporary HOME stands in for the user's: the real home folder is never touched.
   const fakeHome = await mkdtemp(join(tmpdir(), "gremlin-user-"));
   homes.push(fakeHome);
@@ -259,8 +264,8 @@ test("without GREMLIN_HOME the old ~/.coding-agent moves to ~/.code-gremlin on s
   await writeFile(join(fakeHome, ".coding-agent", "config.json"), "{}");
   const childEnv: Record<string, string | undefined> = { ...process.env };
   for (const name of ["GREMLIN_HOME", "GREMLIN_TOKEN", "GREMLIN_ALLOWED_ORIGINS"]) delete childEnv[name];
-  const proc = Bun.spawn(["bun", `${import.meta.dir}/index.ts`], {
-    env: { ...childEnv, HOME: fakeHome, GREMLIN_PORT: "0", GREMLIN_LLM_URL: "http://127.0.0.1:1/v1" },
+  const proc = Bun.spawn([process.execPath, `${import.meta.dir}/index.ts`], {
+    env: { ...childEnv, HOME: fakeHome, USERPROFILE: fakeHome, GREMLIN_PORT: "0", GREMLIN_LLM_URL: "http://127.0.0.1:1/v1" },
     stdout: "pipe",
     stderr: "inherit",
   });
@@ -314,6 +319,54 @@ test("config.json names the connection; a session whose server is down waits for
   });
 });
 
+test("a command has no token of the daemon, and `gremlin` in it finds the daemon through daemon.json (WIN-247)", async () => {
+  // A model that calls `bash` once.
+  let result = "";
+  const script = `printenv | grep -E '^GREMLIN_(TOKEN|PORT|ALLOWED_ORIGINS|IDLE_EXIT_MS)='; "${process.execPath}" "${join(import.meta.dir, "cli.ts")}" --list > list.txt 2>&1; echo "cli $?"`.replaceAll("\\", "/");
+  const llm = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      if (new URL(req.url).pathname.endsWith("/models")) return Response.json({ object: "list", data: [{ id: "m", object: "model" }] });
+      const { messages } = (await req.json()) as { messages: { role: string }[] };
+      const part = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      const call = { role: "assistant", tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "bash", arguments: JSON.stringify({ command: script }) } }] };
+      const answer = messages.find((m) => m.role === "tool");
+      if (answer) result = JSON.stringify(answer);
+      const asked = answer !== undefined;
+      return new Response(`${asked ? part({ role: "assistant", content: "ok" }) + part({}, "stop") : part(call) + part({}, "tool_calls")}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  try {
+    const { url, infoPath, home } = await startDaemon({ GREMLIN_TOKEN: "known-token", GREMLIN_ALLOWED_ORIGINS: "file://", GREMLIN_IDLE_EXIT_MS: "600000", GREMLIN_LLM_URL: `http://127.0.0.1:${llm.port}/v1` });
+    expect((JSON.parse(await readFile(infoPath, "utf8")) as DaemonInfo).token).toBe("known-token");
+    const project = join(home, "project");
+    await mkdir(project);
+    const ws = new WebSocket(url);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => {
+        ws.send(JSON.stringify({ t: "hello", token: "known-token" }));
+        ws.send(JSON.stringify({ t: "create", reqId: "r", cwd: project, prompt: "hi", model: "m", inPlace: true, permissionMode: "bypass" }));
+      });
+      ws.addEventListener("message", (ev) => {
+        const m = JSON.parse(String(ev.data)) as ServerMessage;
+        if (m.t === "session" && m.session.status === "done") resolve();
+        if (m.t === "session" && m.session.status === "error") reject(new Error(JSON.stringify(m.session.error)));
+      });
+      ws.addEventListener("error", () => reject(new Error("ws error")));
+    });
+    ws.close();
+    // What the model was given back: the command printed none of the variables, and the CLI listed this session.
+    expect(result).toContain("cli 0");
+    expect(result).not.toContain("GREMLIN_");
+    const list = await readFile(join(project, "list.txt"), "utf8");
+    expect(list).toContain("hi");
+    expect(list).not.toContain("no daemon is running");
+  } finally {
+    await llm.stop(true);
+  }
+}, 30_000);
+
 describe("CLI-234: one daemon per data folder", () => {
   test("the daemon holds the lock while it runs and removes it at the end of its shutdown", async () => {
     const { proc, home } = await startDaemon();
@@ -328,7 +381,7 @@ describe("CLI-234: one daemon per data folder", () => {
     const before = await readFile(infoPath, "utf8");
     const childEnv: Record<string, string | undefined> = { ...process.env };
     delete childEnv.GREMLIN_TOKEN;
-    const second = Bun.spawn(["bun", `${import.meta.dir}/index.ts`], {
+    const second = Bun.spawn([process.execPath, `${import.meta.dir}/index.ts`], {
       env: { ...childEnv, GREMLIN_PORT: "0", GREMLIN_LLM_URL: "http://127.0.0.1:1/v1", GREMLIN_HOME: home },
       stdout: "ignore",
       stderr: "pipe",
@@ -348,7 +401,7 @@ describe("CLI-234: one daemon per data folder", () => {
     await writeFile(join(home, "daemon-start.lock"), String(holder.pid));
     const childEnv: Record<string, string | undefined> = { ...process.env };
     delete childEnv.GREMLIN_TOKEN;
-    const daemon = Bun.spawn(["bun", `${import.meta.dir}/index.ts`], {
+    const daemon = Bun.spawn([process.execPath, `${import.meta.dir}/index.ts`], {
       env: { ...childEnv, GREMLIN_PORT: "0", GREMLIN_LLM_URL: "http://127.0.0.1:1/v1", GREMLIN_HOME: home },
       stdout: "ignore",
       stderr: "pipe",

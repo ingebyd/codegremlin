@@ -13,6 +13,7 @@ import { decide, taintedCall } from "./permissions/policy.ts";
 import { PermissionRules } from "./permissions/store.ts";
 import { PROTOCOL_VERSION, type BrowserActionRequest, type ChatMessage, type DevServerInfo, type ServerMessage, type SessionStatus } from "./protocol.ts";
 import { SessionManager, type SessionManagerOptions } from "./sessions.ts";
+import { onWindows, savePid, sh } from "./testing/shell.ts";
 import { createFakeLlm } from "./testing/fake-llm.ts";
 import { createTools } from "./tools/index.ts";
 import { browserHint } from "./tools/dev-server.ts";
@@ -23,7 +24,7 @@ const SERVER = `
 if (process.env.FAKE_PIDFILE) await Bun.write(process.env.FAKE_PIDFILE, String(process.pid));
 const delay = Number(process.env.FAKE_DELAY ?? 0);
 if (delay > 0) await Bun.sleep(delay);
-const s = Bun.serve({ port: Number(process.env.FAKE_PORT ?? 0), hostname: "127.0.0.1", fetch: () => new Response("ok") });
+const s = Bun.serve({ port: Number(process.env.FAKE_PORT ?? 0), hostname: "127.0.0.1", fetch: (req) => (new URL(req.url).pathname === "/quit" ? process.exit() : new Response("ok")) });
 const path = process.env.FAKE_PATH ?? "/";
 if (process.env.FAKE_SPLIT) {
   // The address split across two writes, in the middle of the port.
@@ -55,6 +56,8 @@ afterEach(async () => {
   for (const m of sessionManagers.splice(0)) await m.shutdown();
   for (const m of managers.splice(0)) await m.shutdown();
   for (const pid of strays.splice(0)) {
+    // Windows gives the number of an ended process to another one, and most of these have ended: their jobs end the rest.
+    if (onWindows) continue;
     try {
       process.kill(pid, "SIGKILL");
     } catch {
@@ -108,7 +111,7 @@ async function freePort(): Promise<number> {
 }
 
 /** Starts a background `sleep` in the server's group, saving its pid; then runs the server. */
-const withChild = (pidFile: string, server = `${BUN} server.ts`) => `sleep 1000 & echo $! > ${pidFile}; exec ${server}`;
+const withChild = (pidFile: string, server = `${BUN} server.ts`) => `sleep 1000 & ${savePid("$!", pidFile)}; exec ${server}`;
 
 async function readPid(path: string): Promise<number> {
   for (let i = 0; i < 100; i++) {
@@ -201,7 +204,7 @@ describe("DevServerManager", () => {
   test("with port, the printed address of that port wins (its path)", async () => {
     const { m } = devManager();
     const port = await freePort();
-    const { server } = await m.start("s1", { command: `FAKE_PATH=/app/ FAKE_PORT=${port} ${BUN} server.ts`, cwd, port });
+    const { server } = await m.start("s1", { command: `${onWindows ? "export MSYS2_ENV_CONV_EXCL=FAKE_PATH; " : ""}FAKE_PATH=/app/ FAKE_PORT=${port} ${BUN} server.ts`, cwd, port });
     expect(server.url).toBe(`http://localhost:${port}/app/`);
   });
 
@@ -219,8 +222,10 @@ describe("DevServerManager", () => {
     const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("other") });
     try {
       // The test's own listener is found in the test's own group.
-      const ownGroup = Number(Bun.spawnSync(["/bin/ps", "-o", "pgid=", "-p", String(process.pid)]).stdout.toString().trim());
-      expect(await listensInGroup(ownGroup, other.port!)).toBe(true);
+      if (!onWindows) {
+        const ownGroup = Number(Bun.spawnSync(["/bin/ps", "-o", "pgid=", "-p", String(process.pid)]).stdout.toString().trim());
+        expect(await listensInGroup(ownGroup, other.port!)).toBe(true);
+      }
       await expect(m.start("s1", { command: `echo "backend at http://localhost:${other.port}/"; sleep 1000`, cwd })).rejects.toThrow(
         new RegExp(`dev-t-1 is not what answers at http://localhost:${other.port}/: another program listens on that port`),
       );
@@ -304,7 +309,7 @@ describe("DevServerManager", () => {
   test("a server that ignores SIGTERM is killed after the grace time", async () => {
     const { m } = devManager({ stopGraceMs: 300 });
     const pidFile = join(root, "stubborn.pid");
-    const { server } = await m.start("s1", { command: `bash -c 'trap "" TERM; echo $$ > ${pidFile}; sleep 1000' & exec ${BUN} server.ts`, cwd });
+    const { server } = await m.start("s1", { command: `bash -c 'trap "" TERM; ${savePid("$$", pidFile)}; sleep 1000' & exec ${BUN} server.ts`, cwd });
     const stubborn = await readPid(pidFile);
     await m.stop("s1", server.id);
     expect(await gone(stubborn)).toBe(true);
@@ -326,7 +331,7 @@ describe("DevServerManager", () => {
   test("a shell that exits leaves nothing behind: its background job stops; its group is not signalled later", async () => {
     const { m } = devManager({ stopGraceMs: 300 });
     const pidFile = join(root, "left.pid");
-    await expect(m.start("s1", { command: `sleep 1000 & echo $! > ${pidFile}; exit 3`, cwd })).rejects.toThrow(/exited with code 3/);
+    await expect(m.start("s1", { command: `sleep 1000 & ${savePid("$!", pidFile)}; exit 3`, cwd })).rejects.toThrow(/exited with code 3/);
     const left = await readPid(pidFile);
     expect(await gone(left)).toBe(true);
     // Its entry stays for its logs; the session's end does not signal its old group.
@@ -337,7 +342,7 @@ describe("DevServerManager", () => {
   test("a stop after the shell exited waits until what it left (ignoring SIGTERM) is gone", async () => {
     const { m } = devManager({ stopGraceMs: 400 });
     const pidFile = join(root, "deaf.pid");
-    const failed = m.start("s1", { command: `bash -c 'trap "" TERM; echo $$ > ${pidFile}; sleep 1000' & sleep 0.3; exit 3`, cwd });
+    const failed = m.start("s1", { command: `bash -c 'trap "" TERM; ${savePid("$$", pidFile)}; sleep 1000' & sleep 0.3; exit 3`, cwd });
     await expect(failed).rejects.toThrow(/exited with code 3/);
     const deaf = await readPid(pidFile);
     await m.stopSession("s1");
@@ -349,7 +354,7 @@ describe("DevServerManager", () => {
     const pidFile = join(root, "orphan.pid");
     const workerFile = join(root, "worker.pid");
     // The worker leaves the shell's group (setsid), as some launchers do; the shell keeps waiting for it.
-    const command = `sleep 1000 & echo $! > ${pidFile}; FAKE_PIDFILE=${workerFile} perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' ${BUN} server.ts; true`;
+    const command = `sleep 1000 & ${savePid("$!", pidFile)}; FAKE_PIDFILE=${sh(workerFile)} perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' ${BUN} server.ts; true`;
     const script = join(root, "daemon.ts");
     await writeFile(
       script,
@@ -373,12 +378,13 @@ await Bun.sleep(60000);`,
     expect(await gone(worker, 6_000)).toBe(true);
   });
 
-  test("a worker group whose number now names another group is not signalled (BRW-164)", async () => {
+  // Groups of macOS; a job of Windows has no number to reuse.
+  test.skipIf(onWindows)("a worker group whose number now names another group is not signalled (BRW-164)", async () => {
     const { m } = devManager({ stopGraceMs: 300 });
     const workerFile = join(root, "worker.pid");
     const shellFile = join(root, "shell.pid");
     // The worker in a group of its own, the shell waiting on something else: the worker may end alone.
-    const command = `echo $$ > ${shellFile}; FAKE_PIDFILE=${workerFile} perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' ${BUN} server.ts & sleep 1000`;
+    const command = `${savePid("$$", shellFile)}; FAKE_PIDFILE=${workerFile} perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' ${BUN} server.ts & sleep 1000`;
     await m.start("s1", { command, cwd });
     const shell = await readPid(shellFile);
     const worker = await readPid(workerFile);
@@ -471,7 +477,7 @@ await Bun.sleep(60000);`,
   test("not ready in time: an error that says it still runs; starting again waits again; stop ends it", async () => {
     const { m } = devManager({ readyTimeoutMs: 500 });
     const pidFile = join(root, "silent.pid");
-    await expect(m.start("s1", { command: `echo $$ > ${pidFile}; echo compiling; sleep 1000`, cwd })).rejects.toThrow(
+    await expect(m.start("s1", { command: `${savePid("$$", pidFile)}; echo compiling; sleep 1000`, cwd })).rejects.toThrow(
       /dev-t-1 printed no http:\/\/localhost:PORT address within 1 s \(start it again with port.*\)\. It is still running.*\ncompiling/s,
     );
     const pid = await readPid(pidFile);
@@ -479,7 +485,7 @@ await Bun.sleep(60000);`,
     expect(m.list("s1")).toMatchObject([{ id: "dev-t-1", status: "starting" }]);
     const port = await freePort();
     await expect(m.start("s1", { command: `sleep 1000`, cwd, port })).rejects.toThrow(new RegExp(`did not answer at http://localhost:${port}/ within`));
-    await expect(m.start("s1", { command: `echo $$ > ${pidFile}; echo compiling; sleep 1000`, cwd })).rejects.toThrow(/dev-t-1 printed no/);
+    await expect(m.start("s1", { command: `${savePid("$$", pidFile)}; echo compiling; sleep 1000`, cwd })).rejects.toThrow(/dev-t-1 printed no/);
     await m.stop("s1", "dev-t-1");
     expect(await gone(pid)).toBe(true);
   });
@@ -620,7 +626,7 @@ describe("in sessions", () => {
     expect((await settled(manager, s.id)).status).toBe("done");
     const texts = results(manager, s.id).map((r) => [r.isError, r.text]);
     expect(texts[0]![0]).toBe(false);
-    expect(texts[0]![1]).toMatch(new RegExp(`^Started: dev-t-1 at http://localhost:\\d+/\n\`.*server.ts\` in ${join(cwd, "web")}$`));
+    expect(texts[0]![1]).toMatch(new RegExp(`^Started: dev-t-1 at http://localhost:\\d+/\n\`.*server.ts\` in ${join(cwd, "web").replaceAll("\\", "\\\\")}$`));
     expect(texts[1]![1]).toMatch(/^Already running: dev-t-1 at /);
     expect(texts[2]![1]).toMatch(/^dev-t-1 {2}running {2}http:\/\/localhost:\d+\/ {2}`/);
     expect(texts[3]).toEqual([false, `Stopped dev-t-1 (\`${BUN} server.ts\`)`]);
@@ -712,7 +718,7 @@ describe("in sessions", () => {
     });
     const workerFile = join(root, "http.pid");
     // The launcher stays; its HTTP worker may end alone.
-    const command = `FAKE_PIDFILE=${workerFile} FAKE_PORT=${port} ${BUN} server.ts & sleep 1000`;
+    const command = `FAKE_PIDFILE=${sh(workerFile)} FAKE_PORT=${port} ${BUN} server.ts & sleep 1000`;
     let swap!: () => void;
     const swapped = new Promise<void>((r) => (swap = r));
     llm.reply(
@@ -728,11 +734,21 @@ describe("in sessions", () => {
     await manager.permissionReply(s.id, cards()[0]!.request.id, "once");
     for (let i = 0; i < 2000 && seen.length < 1; i++) await Bun.sleep(5);
     expect(seen.map((r) => r.action)).toEqual(["read_page"]);
-    // The worker ends; another program takes the port while the server still says running.
+    // The worker ends (by itself: no process is ended by its number on Windows); another program takes the port while the
+    // server still says running.
     const worker = await readPid(workerFile);
-    process.kill(worker, "SIGKILL");
+    await fetch(`${url}quit`).catch(() => {});
     expect(await gone(worker)).toBe(true);
-    const foreign = Bun.serve({ port, hostname: "127.0.0.1", fetch: () => new Response("other") });
+    // Windows gives the port back a moment after its process is gone.
+    let foreign!: ReturnType<typeof Bun.serve>;
+    for (let tries = 0; !foreign; tries++) {
+      try {
+        foreign = Bun.serve({ port, hostname: "127.0.0.1", fetch: () => new Response("other") });
+      } catch (err) {
+        if (!onWindows || tries >= 100) throw err;
+        await Bun.sleep(50);
+      }
+    }
     try {
       expect(manager.devServers.list(s.id)).toMatchObject([{ status: "running", url }]);
       swap();
