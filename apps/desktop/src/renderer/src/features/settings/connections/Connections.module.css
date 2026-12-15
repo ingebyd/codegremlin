@@ -9,12 +9,14 @@
 /* Header: title and subtitle on the left, the two buttons on the right, gap 8, centered. */
 .header {
   display: flex;
+  /* A narrow window: the buttons go under the title (CONN-252 added the third). */
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 .headerText {
   display: flex;
-  flex: 1;
+  flex: 1 1 240px;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
@@ -35,6 +37,19 @@
 /* «Добавить вручную»: the regular button, label 400 as in design.pen. */
 .header .manual {
   --fw: 400;
+}
+
+/* The search on the local network: its line and «Отменить» (CONN-252). */
+.lanStatus {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.lanText {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 /* The servers: stroke at the bottom; each server has its stroke on top. */

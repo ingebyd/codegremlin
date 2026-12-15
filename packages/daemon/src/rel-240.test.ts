@@ -223,7 +223,7 @@ describe("create.localOnly (finding 2, daemon side)", () => {
       path,
       JSON.stringify({
         connections: [
-          { id: "lan", type: "openai-compatible", url: "http://llm.test/v1", kind: "local" },
+          { id: "mac", type: "openai-compatible", url: "http://127.0.0.1:9/v1", kind: "local" },
           { id: "cloud", type: "openai-compatible", url: "http://llm.test/v1", kind: "cloud" },
         ],
       }),
@@ -260,12 +260,12 @@ describe("create.localOnly (finding 2, daemon side)", () => {
   test("its connection edited to a cloud one before the next run (the repair turn): the run fails, nothing sent", async () => {
     cLlm.reply({ text: ["first"] }, { text: ["must not go to the cloud"] });
     const c = await cClient();
-    c.send({ t: "create", reqId: "r1", cwd: cDir, prompt: "review", inPlace: true, model: "fake-model", connectionId: "lan", localOnly: true });
+    c.send({ t: "create", reqId: "r1", cwd: cDir, prompt: "review", inPlace: true, model: "fake-model", connectionId: "mac", localOnly: true });
     const { id } = await c.waitFor("created", (m) => m.reqId === "r1");
     await c.waitFor("session", (m) => m.session.id === id && m.session.status === "done", 5000);
     expect(cManager.get(id)!.localOnly).toBe(true);
     expect(cLlm.calls).toHaveLength(1);
-    await registry.update("lan", { kind: "cloud" });
+    await registry.update("mac", { kind: "cloud" });
     c.send({ t: "prompt", id, text: "repair" });
     await c.waitFor("session", (m) => m.session.id === id && m.session.status === "error", 5000);
     expect(cLlm.calls).toHaveLength(1);
@@ -275,10 +275,10 @@ describe("create.localOnly (finding 2, daemon side)", () => {
   test("without localOnly the same edit is fine (only review is held)", async () => {
     cLlm.reply({ text: ["first"] }, { text: ["second"] });
     const c = await cClient();
-    c.send({ t: "create", reqId: "r1", cwd: cDir, prompt: "go", inPlace: true, model: "fake-model", connectionId: "lan" });
+    c.send({ t: "create", reqId: "r1", cwd: cDir, prompt: "go", inPlace: true, model: "fake-model", connectionId: "mac" });
     const { id } = await c.waitFor("created", (m) => m.reqId === "r1");
     await c.waitFor("session", (m) => m.session.id === id && m.session.status === "done", 5000);
-    await registry.update("lan", { kind: "cloud" });
+    await registry.update("mac", { kind: "cloud" });
     c.send({ t: "prompt", id, text: "more" });
     await c.waitFor("session", (m) => m.session.id === id && m.session.status === "done" && cLlm.calls.length === 2, 5000);
     expect(cManager.get(id)!.localOnly).toBeUndefined();
@@ -294,7 +294,7 @@ test("the CLI maps start_deadline_passed to exit 4 at once", async () => {
     websocket: {
       message(ws, raw) {
         const msg = JSON.parse(String(raw)) as { t: string; reqId?: string };
-        if (msg.t === "hello") ws.send(JSON.stringify({ t: "init", protocolVersion: PROTOCOL_VERSION, sessions: [], connections: [{ id: "lan", kind: "local", displayName: "lan" }], defaultConnectionId: "lan", permissionRules: { default: "ask" } }));
+        if (msg.t === "hello") ws.send(JSON.stringify({ t: "init", protocolVersion: PROTOCOL_VERSION, sessions: [], connections: [{ id: "mac", kind: "local", displayName: "mac", url: "http://127.0.0.1:9/v1" }], defaultConnectionId: "mac", permissionRules: { default: "ask" } }));
         if (msg.t === "create") ws.send(JSON.stringify({ t: "error", reqId: msg.reqId, code: "start_deadline_passed", params: { ms: 1 } }));
       },
     },

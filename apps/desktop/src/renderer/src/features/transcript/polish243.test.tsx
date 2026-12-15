@@ -148,4 +148,17 @@ describe("a chip's report in its parent", () => {
     ]);
     expect(screen.getByText("Ответ чипа обрезан по лимиту длины")).toBeTruthy();
   });
+
+  test("a subagent's report names the subagent, not a chip (REL-242)", async () => {
+    await mount([
+      {
+        role: "user",
+        text: "The subagent finished.",
+        timestamp: 1,
+        origin: { kind: "taskReport", taskId: "c1", title: "Поиск", subagent: true, status: "done", branch: null, recap: "Половина отв", lengthCut: { tokens: 8192 } },
+      },
+    ]);
+    expect(screen.getByText("Ответ субагента обрезан по лимиту длины")).toBeTruthy();
+    expect(screen.queryByText("Ответ чипа обрезан по лимиту длины")).toBeNull();
+  });
 });

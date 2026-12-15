@@ -4,7 +4,8 @@
 // daemon's own copy of it comes (in the transcript or among the waiting messages: matched by text, pictures and time,
 // each copy once, never one that was there before the send), when the daemon refuses the prompt (its text goes back
 // to the draft, `send.ts`), when the link drops (the snapshot after the reconnect says what the daemon has) and when
-// the session is deleted. Otherwise the daemon puts an accepted prompt in the transcript (a failed start keeps it
+// the session is deleted, and when a client takes the message back from the waiting list (REL-242: the daemon tells every
+// client, also one that has another session open). Otherwise the daemon puts an accepted prompt in the transcript (a failed start keeps it
 // there too, and so does a stop, from this client or another, of the turn it waited for: REL-228), so an open
 // transcript waits for that copy; with the transcript of another session open, the
 // message goes once a turn of its session that began after the send ended (its snapshot has the copy then). Queued
@@ -15,7 +16,7 @@ import { supportsKeptStopPrompts, type ChatMessage, type DaemonClient, type Prom
 /** Statuses in which a turn is under way: a message sent then is a follow-up the daemon shows as waiting. */
 const BUSY: readonly SessionStatus[] = ["queued", "running", "waiting"];
 /** How much earlier than the send the daemon's copy may be stamped, ms: one clock, but it may be set back a little. */
-const CLOCK_SLACK_MS = 2_000;
+export const CLOCK_SLACK_MS = 2_000;
 /** The daemon's copies already matched, kept per session so another sent message never takes one again. */
 const MAX_CLAIMS = 20;
 
@@ -174,6 +175,33 @@ export function copiesBefore(client: DaemonClient, sessionId: string): string[] 
   return t?.sessionId === sessionId ? copiesSince(t, Date.now() - CLOCK_SLACK_MS).map((c) => c.key) : [];
 }
 
+/** Whether the pictures of `s` have the sizes `copy` names: a removed message comes without their data (codex round 2). */
+function sameSizes(s: SentMessage, copy: UserMessage): boolean {
+  return (s.images ?? []).every((x, i) => {
+    const bytes = copy.images?.[i]?.bytes;
+    return bytes === undefined || bytes === Math.floor((x.data.replace(/=+$/, "").length * 3) / 4);
+  });
+}
+
+/** The last removal of a waiting message (`waitingRemoval.seq`) the sent messages of a client were checked against. */
+const removalsSeen = new WeakMap<DaemonClient, number>();
+
+/**
+ * A waiting message was taken back (REL-242), by this client or another: the sent message it was goes too, the newest
+ * one like it whose transcript did not have this copy at the send. Once per removal, however many sent messages listen: two equal ones are two rows, one removal takes one.
+ */
+function dropTakenBack(client: DaemonClient): void {
+  const removal = client.getState().waitingRemoval;
+  if (!removal || removal.seq <= (removalsSeen.get(client) ?? 0)) return;
+  removalsSeen.set(client, removal.seq);
+  const { sessionId, message } = removal;
+  const key = `${baseKey(message)}#`;
+  const like = own(useSentStore.getState().sent, sessionId, EMPTY).filter((s) => !s.before?.some((k) => k.startsWith(key)) && message.timestamp >= s.sentAt - CLOCK_SLACK_MS && sameMessage(s, message) && sameSizes(s, message));
+  // One clock: the daemon stamped it after its own send and, as a rule, before the next one (codex round 2).
+  const mine = like.findLast((s) => s.sentAt <= message.timestamp) ?? like.at(-1);
+  if (mine) removeSent(sessionId, mine.id);
+}
+
 export interface TrackOptions {
   /** The `prompt` request: its error takes the message out. Null for the first prompt of `create`. */
   reqId: string | null;
@@ -187,6 +215,8 @@ export interface TrackOptions {
 
 /** Draws a message just sent to the session until the daemon's copy of it comes (or it refused it, the link dropped). */
 export function trackSent(client: DaemonClient, sessionId: string, text: string, images: readonly PromptImage[], opts: TrackOptions): void {
+  // A removal from before this send is not its own.
+  removalsSeen.set(client, client.getState().waitingRemoval?.seq ?? 0);
   const id = nextId++;
   const followUp = opts.followUp === true;
   const msg: SentMessage = { id, text, ...(images.length > 0 ? { images } : {}), sentAt: opts.sentAt, followUp, ...(opts.before?.length ? { before: opts.before } : {}) };
@@ -207,6 +237,7 @@ export function trackSent(client: DaemonClient, sessionId: string, text: string,
     const st = client.getState();
     if (st.connection.status !== "connected") return stop();
     if (opts.reqId !== null && st.errors.some((e) => e.reqId === opts.reqId)) return stop();
+    dropTakenBack(client);
     const list = own(useSentStore.getState().sent, sessionId, EMPTY);
     if (!list.some((m) => m.id === id)) return stop();
     const session = st.sessions.find((x) => x.id === sessionId);

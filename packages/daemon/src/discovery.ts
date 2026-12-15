@@ -1,7 +1,8 @@
-// Looks for model servers on 127.0.0.1 (SPEC 4.2): which program answers on each known port, and hints
+// Looks for model servers on 127.0.0.1 (SPEC 4.2; other computers: lan-scan.ts): which program answers on each known port, and hints
 // for installed apps whose server is off.
 import type { ConnectionConfig } from "./connections.ts";
 import { urlOf } from "./connections.ts";
+import { limitedJson, within } from "./http-body.ts";
 import { portOf } from "./models.ts";
 import { isInstalled, lmStudioList, offHint, type ServerApp } from "./model-scan.ts";
 import { detectOmlx } from "./omlx.ts";
@@ -26,6 +27,8 @@ export interface DiscoverOptions {
   ports?: readonly number[];
   /** Wait per request. Default 1500 ms: a local server answers at once. */
   timeoutMs?: number;
+  /** Ends every request of the look (a cancelled network scan, CONN-252). */
+  signal?: AbortSignal;
   /** Is the app installed here (tests replace it). Default: `isInstalled`. */
   installed?: (app: ServerApp) => boolean;
   /**
@@ -38,9 +41,9 @@ export interface DiscoverOptions {
 const record = (v: unknown): Record<string, unknown> | undefined =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 
-async function get(url: string, timeoutMs: number): Promise<Response | null> {
+async function get(url: string, timeoutMs: number, signal?: AbortSignal): Promise<Response | null> {
   try {
-    return await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    return await fetch(url, { redirect: "manual", signal: within(timeoutMs, signal) });
   } catch {
     return null;
   }
@@ -51,7 +54,7 @@ async function json(res: Response): Promise<Record<string, unknown> | undefined>
     await res.body?.cancel().catch(() => {});
     return undefined;
   }
-  return record(await res.json().catch(() => null));
+  return record(await limitedJson(res));
 }
 
 /**
@@ -68,25 +71,26 @@ async function json(res: Response): Promise<Record<string, unknown> | undefined>
  */
 export async function detectServer(host: string, port: number, opts: DiscoverOptions = {}): Promise<DiscoveredServer | "silent" | null> {
   const timeoutMs = opts.timeoutMs ?? 1500;
+  const signal = opts.signal;
   const root = `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
   const url = `${root}/v1`;
   const app = (opts.portApps ?? APP_PORTS)[port];
 
-  const native = await lmStudioList(url, undefined, timeoutMs);
+  const native = await lmStudioList(url, undefined, timeoutMs, signal);
   if (native.kind === "unreachable") return "silent";
   if (native.kind === "models") return { url, port, type: "lmstudio", server: "lmstudio", modelCount: native.models.length };
   // A refusal says "model server" only when the API alone wants a key: a service that refuses every path
   // (its own login) is no model server.
   const guardsApiOnly = async () => {
-    const other = await get(`${root}/gremlin-probe-${crypto.randomUUID()}`, timeoutMs);
+    const other = await get(`${root}/gremlin-probe-${crypto.randomUUID()}`, timeoutMs, signal);
     await other?.body?.cancel().catch(() => {});
     return !!other && other.status !== 401 && other.status !== 403;
   };
   if (native.kind === "auth" && app === "lmstudio" && (await guardsApiOnly())) return { url, port, type: "lmstudio", server: "lmstudio", authRequired: true };
 
   // oMLX by its own health answer, whatever its port (8000 is shared by many programs).
-  if (await detectOmlx(host, port, timeoutMs)) {
-    const list = await get(`${url}/models`, timeoutMs);
+  if (await detectOmlx(host, port, timeoutMs, signal)) {
+    const list = await get(`${url}/models`, timeoutMs, signal);
     const omlx = { url, port, type: "omlx" as const, server: "omlx" as const };
     if (list && (list.status === 401 || list.status === 403)) {
       await list.body?.cancel().catch(() => {});
@@ -96,11 +100,11 @@ export async function detectServer(host: string, port: number, opts: DiscoverOpt
     return Array.isArray(body?.data) ? { ...omlx, modelCount: body.data.length } : omlx;
   }
 
-  const version = await get(`${root}/api/version`, timeoutMs);
+  const version = await get(`${root}/api/version`, timeoutMs, signal);
   const ollama = version ? await json(version) : undefined;
   const isOllama = typeof ollama?.version === "string";
 
-  const res = await get(`${url}/models`, timeoutMs);
+  const res = await get(`${url}/models`, timeoutMs, signal);
   if (!res) return null;
   // Ollama answering on llama.app's port is still Ollama.
   const type: ConnectionType = app === "llama.app" && !isOllama ? "llama.app" : "openai-compatible";

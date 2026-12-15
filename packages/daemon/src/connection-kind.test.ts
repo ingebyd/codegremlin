@@ -48,7 +48,7 @@ describe("kind of an OpenAI-compatible connection (POLISH-066)", () => {
     expect(kindOf(lan)).toBe("local");
     expect(applyInput(lan, { kind: "cloud" }).kind).toBe("cloud");
     expect(applyInput(lan, { kind: null })).toEqual({ id: "lan", type: "openai-compatible", url: LAN });
-    expect(kindOf(applyInput(lan, { kind: null }))).toBe("cloud");
+    expect(kindOf(applyInput(lan, { kind: null }))).toBe("local");
     // Loopback made cloud (a tunnel to a provider): cloud rules.
     expect(kindOf(applyInput({ id: "t" }, { type: "openai-compatible", url: "http://127.0.0.1:8080/v1", kind: "cloud" }))).toBe("cloud");
     expect(await failure(() => applyInput(lan, { kind: "gpu" as never }))).toEqual({ code: "connection_invalid", params: { field: "kind" } });
@@ -76,7 +76,7 @@ describe("kind of an OpenAI-compatible connection (POLISH-066)", () => {
   test("the wire form shows the kind in effect and the one set (ownKind)", () => {
     expect(connectionInfo({ id: "lan", type: "openai-compatible", url: LAN, kind: "local" })).toMatchObject({ kind: "local", ownKind: "local", limit: 2 });
     const byAddress = connectionInfo({ id: "lan", type: "openai-compatible", url: LAN });
-    expect(byAddress).toMatchObject({ kind: "cloud", limit: 8 });
+    expect(byAddress).toMatchObject({ kind: "local", limit: 2 });
     expect(byAddress).not.toHaveProperty("ownKind");
   });
 
@@ -94,10 +94,10 @@ describe("kind of an OpenAI-compatible connection (POLISH-066)", () => {
     // Back to the address: the field leaves the file.
     await again.registry.update("lan", { kind: null });
     expect((await fileOf(path)).find((c) => c.id === "lan")).toEqual({ id: "lan", type: "openai-compatible", url: LAN });
-    expect(again.registry.kindOf("lan")).toBe("cloud");
+    expect(again.registry.kindOf("lan")).toBe("local");
   });
 
-  test("entries without the flag behave as before: by type and address", async () => {
+  test("entries without the flag: by type and address, a private one is local (CONN-252)", async () => {
     const { registry } = await load({
       connections: [
         { id: "local", type: "llama.app", url: LLM },
@@ -108,7 +108,7 @@ describe("kind of an OpenAI-compatible connection (POLISH-066)", () => {
     });
     expect(registry.all().map((c) => [c.id, kindOf(c), connectionLimit(c)])).toEqual([
       ["local", "local", 2],
-      ["lan", "cloud", 8],
+      ["lan", "local", 2],
       ["box", "local", 2],
       ["lm-lan", "local", 2],
     ]);
@@ -127,8 +127,16 @@ describe("kind of an OpenAI-compatible connection (POLISH-066)", () => {
 });
 
 describe("a LAN server made local gets the local rules", () => {
-  const lan: ConnectionConfig = { id: "lan", type: "openai-compatible", url: LAN };
+  const lan: ConnectionConfig = { id: "lan", type: "openai-compatible", url: LAN, kind: "cloud" };
   const local: ConnectionConfig = { ...lan, kind: "local" };
+
+  test("without a kind a private address gives the same as a chosen `local` (CONN-252)", () => {
+    const { kind: _, ...byAddress } = lan;
+    for (const format of ["chat", "responses", "messages"] as const) {
+      expect(profiledModel({ ...byAddress, format }, "qwen", undefined)).toEqual(profiledModel({ ...local, format }, "qwen", undefined));
+    }
+    expect(connectionLimit(byAddress)).toBe(2);
+  });
 
   test("no cloud cache parameters and no usage in streaming, in every format", () => {
     for (const format of ["chat", "responses", "messages"] as const) {

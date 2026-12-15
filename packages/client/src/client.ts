@@ -53,7 +53,7 @@ import type {
   ChipProposal,
 } from "@code-gremlin/daemon/src/protocol.ts";
 import { PROTOCOL_VERSION } from "@code-gremlin/daemon/src/protocol.ts";
-import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
+import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
 import type {
   BackoffOptions,
   DeleteOptions,
@@ -307,6 +307,7 @@ const EMPTY_STATE: ClientState = {
   connectionModels: {},
   modelLoads: {},
   discovery: { loaded: false, servers: [], hints: [] },
+  lanScan: null,
   transcript: null,
   errors: [],
   permissionRules: null,
@@ -321,10 +322,11 @@ const EMPTY_STATE: ClientState = {
   designShow: null,
   devServers: {},
   canvasChange: null,
+  waitingRemoval: null,
   canvasShow: null,
 };
 
-export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove };
+export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove };
 
 /** Key of a model of a connection in `ClientState.modelLoads` (CONN-120). */
 export function modelLoadKey(connectionId: string, modelId: string): string {
@@ -621,6 +623,7 @@ export class DaemonClient {
         return;
       case "waiting":
         this.onWaiting(msg.id, msg.messages);
+        if (msg.removed?.role === "user") this.update({ waitingRemoval: { sessionId: msg.id, message: msg.removed, waiting: msg.messages, seq: (this.state.waitingRemoval?.seq ?? 0) + 1 } });
         return;
       case "streamStart":
         this.lateStreams.delete(msg.id);
@@ -880,6 +883,11 @@ export class DaemonClient {
         if (p?.kind === "discovery.scan") p.resolve({ servers: msg.servers, hints: msg.hints });
         return;
       }
+      case "lanScan": {
+        const { t: _t, ...lanScan } = msg;
+        this.update({ lanScan });
+        return;
+      }
       case "modelLoaded": {
         const p = this.takePending(msg.reqId);
         if (p?.kind === "models.load") p.resolve(msg.contextLength === undefined ? { instanceId: msg.instanceId } : { instanceId: msg.instanceId, contextLength: msg.contextLength });
@@ -1028,7 +1036,7 @@ export class DaemonClient {
       }
       case "waitingRemoved": {
         const p = this.takePending(msg.reqId);
-        if (p?.kind === "waiting.remove") p.resolve({ text: msg.text, images: msg.images ?? [] });
+        if (p?.kind === "waiting.remove") p.resolve({ text: msg.text, images: msg.images ?? [], ...(msg.saveFailed === true ? { saveFailed: true as const } : {}) });
         return;
       }
       case "openRouterKey": {
@@ -1166,6 +1174,8 @@ export class DaemonClient {
       // What was known before the link dropped says nothing now (the daemon may even be one without MCP):
       // the global list is asked again below.
       mcp: { loaded: false, servers: [], status: {}, settings: null, logins: {} },
+      // A daemon that has looked on the local network sends what it found again after `init` (CONN-252).
+      lanScan: null,
       // Connectors may have changed while the link was down (LINK-104): asked again below when the daemon has them.
       connectors: { loaded: false, list: [] },
       // A daemon from before M6 sends no compaction settings.
@@ -1593,13 +1603,17 @@ export class DaemonClient {
     }
   }
 
-  /** Removes and returns a pending request; requests sent before it are settled too. */
+  /**
+   * Removes and returns a pending request. An `abort` sent before it is settled too: the daemon handles aborts in order.
+   * Not a `prompt` or a `resume` (REL-242): the daemon may hold them behind a model change and answer later commands
+   * first, so their late error must still find its request (`reqId` brings the message back into the draft).
+   */
   private takePending(reqId: string): Pending | undefined {
     const p = this.pending.get(reqId);
     if (!p) return undefined;
     this.pending.delete(reqId);
     for (const [id, q] of [...this.pending]) {
-      if ((q.kind === "prompt" || q.kind === "abort" || q.kind === "resume") && q.seq < p.seq) {
+      if (q.kind === "abort" && q.seq < p.seq) {
         this.pending.delete(id);
       }
     }
@@ -2334,7 +2348,8 @@ export class DaemonClient {
 
   /**
    * Takes back waiting message `waitingId` of session `id` (POLISH-244, its `ChatMessage.waitingId`): resolves with its
-   * text and pictures once the daemon took it out of the queue (the `waiting` event drops it from the list). Fails with
+   * text and pictures once the daemon took it out of the queue (the `waiting` event drops it from the list);
+   * `saveFailed` when the session could not be saved without it (REL-242). Fails with
    * `waiting_gone` when the model already took it (or the turn ended), `unknown_session`; a daemon before protocol 59:
    * `unsupported_by_daemon`.
    */
@@ -2765,6 +2780,22 @@ export class DaemonClient {
       const sent = this.sendCommand({ t: "discovery.scan", reqId: "" }, (seq) => ({ kind: "discovery.scan", seq, resolve, reject }));
       if (sent === null) reject(new CommandError("discovery.scan", { code: "not_connected" }));
     });
+  }
+
+  /**
+   * Looks for model servers on the local network (CONN-252), only when the user asks: `lanScan` in the state follows
+   * it. False: no link, or a daemon before protocol 61.
+   */
+  scanLan(): boolean {
+    if (!this.isReady() || !supportsLan(this.state.protocol)) return false;
+    this.sendRaw({ t: "discovery.lan" });
+    return true;
+  }
+
+  /** Ends the search on the local network; what it found stays in `lanScan`. */
+  cancelLanScan(): void {
+    if (!this.isReady() || !supportsLan(this.state.protocol)) return;
+    this.sendRaw({ t: "discovery.lanCancel" });
   }
 
   /**

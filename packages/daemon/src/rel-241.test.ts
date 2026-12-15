@@ -22,6 +22,7 @@ import { localModel } from "./models.ts";
 import { PermissionRules } from "./permissions/store.ts";
 import type { ChatMessage, SessionMeta } from "./protocol.ts";
 import { compareProtocol, supportsReviewTools } from "./protocol-compat.ts";
+import { systemPromptBuilder } from "./prompts/index.ts";
 import { REVIEW_TOOLS } from "./review-tools.ts";
 import { startServer, type DaemonServer } from "./server.ts";
 import { START_LOCK, processStartedAt, takeStartLock } from "./start-lock.ts";
@@ -92,7 +93,7 @@ describe("finding 1: a review on a named local connection is held to local conne
       path,
       JSON.stringify({
         connections: [
-          { id: "lan", type: "openai-compatible", url: "http://llm.test/v1", kind: "local" },
+          { id: "mac", type: "openai-compatible", url: "http://127.0.0.1:9/v1", kind: "local" },
           { id: "cloud", type: "openai-compatible", url: "http://llm.test/v1", kind: "cloud" },
         ],
       }),
@@ -109,18 +110,18 @@ describe("finding 1: a review on a named local connection is held to local conne
     });
   });
 
-  test("--connection lan: the session is localOnly for the review and the repair turn, and compacts with the summary, never Jev", async () => {
+  test("--connection mac: the session is localOnly for the review and the repair turn, and compacts with the summary, never Jev", async () => {
     const dir = await repo();
     // The first answer is not the JSON: the repair turn runs on the same session.
     llm.reply({ text: ["not json"] }, { text: [VALID] });
     let out = "";
-    const code = await runReview({ kind: "review", cwd: dir, target: "HEAD", connectionId: "lan", model: "fake-model" }, reviewRun(server.url), { out: (s) => void (out += s), err: () => {}, onInterrupt: () => () => {} });
+    const code = await runReview({ kind: "review", cwd: dir, target: "HEAD", connectionId: "mac", model: "fake-model" }, reviewRun(server.url), { out: (s) => void (out += s), err: () => {}, onInterrupt: () => () => {} });
     expect(code).toBe(0);
     const answer = JSON.parse(out.trim());
     expect(llm.calls).toHaveLength(2);
     const meta = manager.get(answer.sessionId)!;
     expect(meta.localOnly).toBe(true);
-    expect(meta.model.connectionId).toBe("lan");
+    expect(meta.model.connectionId).toBe("mac");
     // A compaction of that session (after the repair turn) never takes the configured method.
     let jevCalls = 0;
     manager.setCompactionMethod(() => ({
@@ -164,7 +165,7 @@ describe("finding 1: a review on a named local connection is held to local conne
 
   // Codex round 1: the daemon decides from the connection it picked, not from the client's earlier look.
   for (const [connectionId, held] of [
-    ["lan", true],
+    ["mac", true],
     ["cloud", false],
   ] as const) {
     test(`the daemon itself holds a review on ${connectionId} ${held ? "to local ones" : "nowhere"}, without localOnly from the client`, async () => {
@@ -187,7 +188,7 @@ describe("finding 1: a review on a named local connection is held to local conne
     stops.push(async () => app.close());
     app.send({ t: "hello", token: TEST_TOKEN });
     await app.waitFor("init");
-    app.send({ t: "create", reqId: "c1", cwd: dir, inPlace: true, prompt: "go", connectionId: "lan", model: "fake-model" });
+    app.send({ t: "create", reqId: "c1", cwd: dir, inPlace: true, prompt: "go", connectionId: "mac", model: "fake-model" });
     const { id } = await app.waitFor("created", (m) => m.reqId === "c1", 5000);
     await until(() => FINAL.includes(manager.get(id)!.status));
     // Done: not resumable.
@@ -205,7 +206,7 @@ describe("finding 1: a review on a named local connection is held to local conne
 // ---------------------------------------------------------------------------------------------------------------
 // Finding 2: review turns get a daemon-side tool allowlist.
 describe("finding 2: a review session has only its read-only tools", () => {
-  function setup(opts: { toolGroups?: boolean; mcp?: AgentTool<any>[] } = {}) {
+  function setup(opts: { toolGroups?: boolean; mcp?: AgentTool<any>[]; systemPrompt?: boolean } = {}) {
     const llm = createFakeLlm();
     const store = new MemoryStore(join(root, "memory"));
     let mcpAsked = 0;
@@ -217,6 +218,7 @@ describe("finding 2: a review session has only its read-only tools", () => {
       permissions: new PermissionRules(),
       worktreesDir: join(root, "worktrees"),
       ...(opts.toolGroups ? { toolGroups: {} } : {}),
+      ...(opts.systemPrompt ? { systemPrompt: systemPromptBuilder() } : {}),
       ...(opts.mcp
         ? {
             mcpTools: async (ctx: { cwd: string }) => {
@@ -255,6 +257,35 @@ describe("finding 2: a review session has only its read-only tools", () => {
       await until(() => llm.calls.length === 3 && FINAL.includes(manager.get(s.id)!.status));
       for (const n of toolNames(llm.calls[2])) expect(REVIEW_TOOLS.has(n)).toBe(true);
     });
+
+    test(`its system prompt names only the tools it has (REL-242; tool groups ${toolGroups ? "on" : "off"}); the repair turn too`, async () => {
+      const dir = await repo();
+      const { llm, manager, store } = setup({ toolGroups, systemPrompt: true });
+      await store.write("owner.md", "- Prefers tabs\n");
+      llm.reply({ text: ["not json"] }, { text: [VALID] }, { text: ["ordinary"] });
+      const s = await manager.create({ cwd: dir, prompt: "review", model: "m", inPlace: true, permissionMode: "ask", role: "reviewer", review: true });
+      await settled(manager, s.id);
+      await manager.prompt(s.id, "repair");
+      await until(() => llm.calls.length === 2 && FINAL.includes(manager.get(s.id)!.status));
+      // Every tool an ordinary session can have, with all groups.
+      const ordinary = await manager.create({ cwd: dir, prompt: "go", model: "m", inPlace: true });
+      await settled(manager, ordinary.id);
+      const others = [...toolNames(llm.calls[2]), "bash", "write", "edit", "ask_user", "propose_chip", "memory_write", "start_task", "web_search", "design_show", "tools_enable", "script"].filter((n) => !REVIEW_TOOLS.has(n));
+      for (const call of llm.calls.slice(0, 2)) {
+        const prompt = call.systemPrompt!;
+        for (const n of toolNames(call)) expect(prompt).toContain(`- \`${n}\`:`);
+        for (const n of others) expect([n, prompt.includes(`\`${n}\``)]).toEqual([n, false]);
+        // The role and the folder stay.
+        expect(prompt).toContain("# Role: Reviewer");
+        // No commands it cannot run, nobody to ask (codex round 1).
+        expect(prompt).not.toMatch(/git diff|git status|ask the user|means ask/);
+        expect(prompt).toContain("The change the task gives you, with its diff. Read the changed code");
+        expect(prompt).toContain(dir);
+        expect(prompt).toContain("Prefers tabs");
+        expect(prompt).not.toContain("{{");
+      }
+      expect(llm.calls[2]!.systemPrompt).toContain("`bash`");
+    });
   }
 
   test("a session without review keeps memory_write (only the review is limited)", async () => {
@@ -291,10 +322,11 @@ describe("finding 2: a review session has only its read-only tools", () => {
     expect(resultOf(manager, s.id, "mcp__notes__write")?.isError).toBe(true);
   });
 
-  test("protocol: 57 limits a review, 56 does not; the CLI sends review and refuses an older daemon", async () => {
+  test("protocol: 57 limits a review, 61 holds it to this Mac; the CLI sends review and refuses an older daemon", async () => {
     expect(supportsReviewTools(compareProtocol(57))).toBe(true);
     expect(supportsReviewTools(compareProtocol(56))).toBe(false);
-    for (const version of [56, 57]) {
+    // Protocol 61 since CONN-252: an older one takes a server on the network for one on this Mac.
+    for (const version of [56, 60, 61]) {
       const sent: Record<string, unknown>[] = [];
       const fake = Bun.serve({
         port: 0,
@@ -303,7 +335,7 @@ describe("finding 2: a review session has only its read-only tools", () => {
         websocket: {
           message(ws, raw) {
             const msg = JSON.parse(String(raw)) as { t: string; reqId?: string };
-            if (msg.t === "hello") ws.send(JSON.stringify({ t: "init", protocolVersion: version, sessions: [], connections: [{ id: "lan", kind: "local", displayName: "lan" }], defaultConnectionId: "lan", permissionRules: { default: "ask" } }));
+            if (msg.t === "hello") ws.send(JSON.stringify({ t: "init", protocolVersion: version, sessions: [], connections: [{ id: "mac", kind: "local", displayName: "mac", url: "http://127.0.0.1:9/v1" }], defaultConnectionId: "mac", permissionRules: { default: "ask" } }));
             if (msg.t === "create") {
               sent.push(msg);
               ws.send(JSON.stringify({ t: "error", reqId: msg.reqId, code: "invalid_message" }));
@@ -314,16 +346,16 @@ describe("finding 2: a review session has only its read-only tools", () => {
       try {
         let out = "";
         const code = await runCli(
-          { kind: "create", cwd: root, task: "review", inPlace: true, machine: "json", role: "reviewer", permissionMode: "ask", localOnly: true, review: true, connectionId: "lan" },
+          { kind: "create", cwd: root, task: "review", inPlace: true, machine: "json", role: "reviewer", permissionMode: "ask", localOnly: true, review: true, connectionId: "mac" },
           { url: `ws://127.0.0.1:${fake.port}`, token: TEST_TOKEN, out: (s) => void (out += s), err: () => {} },
         );
-        if (version === 56) {
+        if (version < 61) {
           expect(code).toBe(1);
           expect(JSON.parse(out.trim()).errors[0]).toMatchObject({ code: "daemon_too_old" });
           expect(sent).toHaveLength(0);
         } else {
           // A named local connection is held to local ones (finding 1) and the review is limited (finding 2).
-          expect(sent[0]).toMatchObject({ connectionId: "lan", localOnly: true, review: true });
+          expect(sent[0]).toMatchObject({ connectionId: "mac", localOnly: true, review: true });
         }
       } finally {
         fake.stop(true);
@@ -432,7 +464,7 @@ describe("finding 4: --resume answers pending requests only once the daemon took
     cwd: root,
     status,
     parentId: null,
-    model: { connectionId: "lan", modelId: "m" },
+    model: { connectionId: "mac", modelId: "m" },
     permissionMode: "ask",
     createdAt: 1,
     updatedAt: 1,
@@ -458,7 +490,7 @@ describe("finding 4: --resume answers pending requests only once the daemon took
         message(ws, raw) {
           const msg = JSON.parse(String(raw)) as { t: string; reqId?: string; id?: string };
           received.push(msg);
-          if (msg.t === "hello") ws.send(JSON.stringify({ t: "init", protocolVersion, sessions: [parent, chip], connections: [], defaultConnectionId: "lan", permissionRules: { default: "ask" } }));
+          if (msg.t === "hello") ws.send(JSON.stringify({ t: "init", protocolVersion, sessions: [parent, chip], connections: [], defaultConnectionId: "mac", permissionRules: { default: "ask" } }));
           if (msg.t === "resume") {
             const refusal = { t: "error", code: "not_resumable", params: { id: "S", status: "queued" }, ...(msg.reqId ? { reqId: msg.reqId } : {}) };
             if (mode === "refused") {
@@ -518,11 +550,6 @@ describe("finding 4: --resume answers pending requests only once the daemon took
     expect(received[replyAt]).toMatchObject({ id: "C", requestId: "perm-1", decision: "deny" });
   });
 
-  test("a daemon of protocol 56 (no resumed answer): the session leaving stopped still counts, no reqId is sent", async () => {
-    const { received } = await run("taken", 56);
-    expect(received.find((m) => m.t === "resume")).not.toHaveProperty("reqId");
-    expect(received.find((m) => m.t === "permissionReply")).toMatchObject({ id: "C", requestId: "perm-1", decision: "deny" });
-  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -531,7 +558,7 @@ describe("finding 4: --resume answers pending requests only once the daemon took
 describe("finding 6: Ctrl+C at any point of review is the interrupted JSON and 130", () => {
   const done = (text: string, sessionId = "S1"): { code: number; result: MachineResult } => ({
     code: 0,
-    result: { sessionId, outcome: "done", exitCode: 0, status: "done", role: "reviewer", model: { connectionId: "lan", modelId: "m" }, text, changedFiles: [], chips: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 }, denials: [], errors: [] } as unknown as MachineResult,
+    result: { sessionId, outcome: "done", exitCode: 0, status: "done", role: "reviewer", model: { connectionId: "mac", modelId: "m" }, text, changedFiles: [], chips: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 }, denials: [], errors: [] } as unknown as MachineResult,
   });
 
   async function review(onRun: (n: number, ctrlC: () => void) => { code: number; result: MachineResult | null }) {

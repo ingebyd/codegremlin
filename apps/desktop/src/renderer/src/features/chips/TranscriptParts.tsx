@@ -173,7 +173,7 @@ export function TaskReport({ report, source }: { report: TaskReportOrigin; at: n
       </div>
       {report.recap && <div className={s.reportText}>{report.recap}</div>}
       {report.status === "error" && report.error && <div className={`${s.reportText} ${s.reportError}`}>{turnErrorText(t, report.error)}</div>}
-      {report.status === "done" && report.lengthCut && <div className={s.reportText} data-length-cut="">{t("lengthCut.report")}</div>}
+      {report.status === "done" && report.lengthCut && <div className={s.reportText} data-length-cut="">{t(report.subagent || badge?.subagent ? "lengthCut.reportSubagent" : "lengthCut.report")}</div>}
     </div>
   );
 }

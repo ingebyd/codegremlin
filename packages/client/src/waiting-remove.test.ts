@@ -62,6 +62,35 @@ test("taken back: every client's list drops it, the answer brings its text and p
   expect(d.llm.calls).toHaveLength(1);
 });
 
+test("REL-242: a removal the daemon could not save says so; every client learns what was taken back, with another session open too", async () => {
+  const d = await startDaemon(home);
+  daemons.push(d);
+  const gate = deferred();
+  d.llm.reply({ text: ["one"], gate: gate.promise });
+  const a = await connected(d);
+  const id = await a.create({ cwd: home.project, inPlace: true, prompt: "first" });
+  await a.open(id);
+  // Another client, with no transcript open.
+  const b = await connected(d);
+  await waitFor(a, (s) => s.sessions.some((x) => x.id === id && x.status === "running"), "running");
+  a.prompt(id, "drop me", [{ name: "shot.png", mimeType: "image/png", data: PNG }]);
+  await waitFor(a, (s) => waiting(s).length === 1, "waiting");
+  const save = home.store.save.bind(home.store);
+  home.store.save = async () => {
+    throw new Error("disk full");
+  };
+  try {
+    expect(await a.removeWaiting(id, waiting(a.getState())[0]!.waitingId!)).toMatchObject({ text: "drop me", saveFailed: true });
+  } finally {
+    home.store.save = save;
+  }
+  const s = await waitFor(b, (x) => x.waitingRemoval !== null, "removal in b");
+  expect(s.waitingRemoval).toMatchObject({ sessionId: id, seq: 1, message: { role: "user", text: "drop me", images: [{ name: "shot.png", mimeType: "image/png" }] } });
+  expect(s.waitingRemoval!.message.images![0]).not.toHaveProperty("data");
+  gate.resolve();
+  await waitFor(a, (x) => x.sessions.some((y) => y.id === id && y.status === "done"), "done");
+});
+
 test("an older daemon: nothing is sent", async () => {
   const d = await startDaemon(home);
   daemons.push(d);

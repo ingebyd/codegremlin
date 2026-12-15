@@ -15,7 +15,7 @@ import type { ServerWebSocket } from "bun";
 import { getModels } from "@mariozechner/pi-ai";
 import { ConnectionRegistry } from "./connection-registry.ts";
 import { testConnection, type TestOptions } from "./connection-test.ts";
-import { kindOf, typeOf, urlOf, type ConnectionConfig } from "./connections.ts";
+import { isOnThisMac, kindOf, typeOf, urlOf, type ConnectionConfig } from "./connections.ts";
 import { tokenMatches } from "./daemon-info.ts";
 import { DaemonError, toUserError } from "./errors.ts";
 import { httpStatus, withConnections, type DiscoveryResult, type PortAnswer } from "./discovery.ts";
@@ -30,7 +30,7 @@ import { OAUTH_CALLBACK_PATH } from "./mcp/oauth.ts";
 import { sessionFolder } from "./mcp/tools.ts";
 import { McpRegistry } from "./mcp/registry.ts";
 import { Connectors, type ConnectorSpec } from "./mcp/connectors.ts";
-import { DRAIN_LEASE_MS, PROTOCOL_VERSION, type ClientMessage, type ConnectionInput, type McpServerInput, type MemoryFileState, type ModelInfo, type ModelProfile, type ModelProfileDefaults, type ModelProfileInput, type PromptImage, type ServerMessage } from "./protocol.ts";
+import { DRAIN_LEASE_MS, PROTOCOL_VERSION, type ClientMessage, type ConnectionInput, type LanScan, type McpServerInput, type MemoryFileState, type ModelInfo, type ModelProfile, type ModelProfileDefaults, type ModelProfileInput, type PromptImage, type ServerMessage } from "./protocol.ts";
 import type { SessionManager } from "./sessions.ts";
 import { workUnderWay } from "./idle-exit.ts";
 
@@ -57,6 +57,11 @@ export interface DaemonServerOptions {
    * re-check of the search (tests of other things).
    */
   discoverPing?: () => Promise<PortAnswer[]>;
+  /**
+   * Looks for model servers on the local network (`scanLan`, CONN-252): only on `discovery.lan`, never by itself.
+   * Absent: `discovery.lan` ends at once with nothing (tests).
+   */
+  scanLan?: (opts: { signal: AbortSignal; onProgress: (scan: LanScan) => void }) => Promise<LanScan>;
   /** How often `discoverPing` runs while a client is connected (CONN-134). Default 12 s. */
   serverRecheckMs?: number;
   /** For `models.load` / `models.unload` (tests shorten the timeout). */
@@ -518,6 +523,36 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
   /** `stop()` was called: a search ending later tells nobody. */
   let closing = false;
 
+  // ---- the search on the local network (CONN-252) ----
+  /** The scan under way, or the last one; null before the first. */
+  let lan: LanScan | null = null;
+  /** Set while a scan runs. */
+  let lanRun: AbortController | null = null;
+  const lanMessage = (scan: LanScan): ServerMessage => ({ t: "lanScan", ...scan, servers: withConnections(scan.servers, registry.all()) });
+  function publishLan(): void {
+    if (lan && !closing) server.publish(TOPIC, JSON.stringify(lanMessage(lan)));
+  }
+  /** Starts a scan; one at a time, every client sees it. */
+  function startLanScan(): void {
+    if (lanRun || closing) return;
+    const run = new AbortController();
+    lanRun = run;
+    const show = (scan: LanScan) => {
+      lan = scan;
+      publishLan();
+    };
+    const empty: LanScan = { state: "done", checked: 0, total: 0, networks: [], servers: [] };
+    void (opts.scanLan?.({ signal: run.signal, onProgress: show }) ?? Promise.resolve(empty))
+      .catch((err): LanScan => {
+        console.warn("the search on the local network failed:", err);
+        return { ...(lan ?? empty), state: "cancelled" };
+      })
+      .then((scan) => {
+        lanRun = null;
+        show(scan);
+      });
+  }
+
   // ---- re-check of servers that come up or go away (CONN-134) ----
   /** The answering ports the last search was made for; null before one. */
   let answeringKey: string | null = null;
@@ -621,6 +656,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     server.publish(TOPIC, JSON.stringify(connectionsMessage()));
     // A found server may be a connection now (or no longer).
     publishDiscovery();
+    if (lan?.servers.length) publishLan();
     if (change.defaultChanged) {
       void defaultState()
         .then(({ state }) => server.publish(TOPIC, JSON.stringify(modelsMessage(state))))
@@ -642,6 +678,8 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     if (ws.data.counted === ready) return;
     ws.data.counted = ready;
     readyCount += ready ? 1 : -1;
+    // Nobody is left to see what a scan of the network finds.
+    if (readyCount === 0) lanRun?.abort();
     updatePolling();
   }
 
@@ -884,6 +922,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       });
       ws.subscribe(TOPIC);
       if (discovered) send(ws, discoveryMessage(discovered));
+      if (lan) send(ws, lanMessage(lan));
       // What is known of every connection now; a connection not looked at yet is asked (its first
       // answer goes to every client as a change).
       for (const c of registry.all()) {
@@ -1058,6 +1097,9 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
           manager.resume(msg.id);
           // Protocol 57 (REL-241): the asking client learns its own resume was taken.
           if (reqId !== undefined) send(ws, { t: "resumed", reqId, id: msg.id });
+        }, () => {
+          // Stopped before it began (REL-242): the asking client hears that too, not only its `resumed`.
+          if (reqId !== undefined && sockets.has(ws)) fail(ws, reqId, new DaemonError("aborted"));
         });
         return;
       case "delete":
@@ -1300,6 +1342,12 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         recheckConnections();
         return;
       }
+      case "discovery.lan":
+        startLanScan();
+        return;
+      case "discovery.lanCancel":
+        lanRun?.abort();
+        return;
       case "discovery.scan": {
         const r = requireReqId(msg.reqId);
         detach(ws, r, async () => {
@@ -1825,15 +1873,21 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     });
   }
 
-  /** A prompt or resume: at once, or after the model changes of the session still being checked. */
-  function afterModelChange(ws: ServerWebSocket<WsData>, reqId: string | undefined, id: string, op: () => void): void {
+  /**
+   * A prompt or resume: at once, or after the model changes of the session still being checked. `onDropped`: an abort
+   * came while it waited, so it does not run.
+   */
+  function afterModelChange(ws: ServerWebSocket<WsData>, reqId: string | undefined, id: string, op: () => void, onDropped?: () => void): void {
     if (typeof id !== "string" || !modelChanges.has(id)) {
       op();
       return;
     }
     const aborts = stopped.get(id) ?? 0;
     chain(id, async () => {
-      if ((stopped.get(id) ?? 0) !== aborts) return;
+      if ((stopped.get(id) ?? 0) !== aborts) {
+        onDropped?.();
+        return;
+      }
       op();
     }).catch((err) => {
       if (sockets.has(ws)) fail(ws, reqId, err);
@@ -1859,13 +1913,17 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     // The probe above took a while: the connections may have gone meanwhile. Checked and reserved in one
     // go, so a `connections.remove` cannot slip in while the session's worktree is being made.
     for (const c of [connectionId, chipConnectionId]) if (c && !registry.has(c)) throw new DaemonError("unknown_connection", { id: c });
-    // A review without --connection (REL-240): refused here already when the connection is not local; every run checks again.
-    if (msg.localOnly === true && kindOf(registry.get(connectionId)) !== "local") throw new DaemonError("cloud_needs_connection", { id: connectionId });
+    // A review without --connection (REL-240): refused here already when the connection is not on this Mac; every run checks again.
+    if (msg.localOnly === true && !isOnThisMac(registry.get(connectionId))) throw new DaemonError("cloud_needs_connection", { id: connectionId });
+    const local = kindOf(registry.get(connectionId)) === "local";
+    if (msg.ownServersOnly === true && !local) throw new DaemonError("cloud_needs_connection", { id: connectionId });
     /**
-     * A review on a local connection (REL-241, codex round 1): held to local ones by the daemon, from the connection it
-     * actually picked, so a connection that turned local after the client looked still keeps compaction off the cloud.
+     * A review on a connection of this Mac (REL-241, codex round 1): held to this Mac by the daemon, from the connection
+     * it actually picked, whatever the client saw. One on a server of the local network is the user's opt-in for that
+     * server, not for the cloud: it is held to local connections (CONN-252).
      */
-    const localOnly = msg.localOnly === true || (msg.review === true && kindOf(registry.get(connectionId)) === "local");
+    const localOnly = msg.localOnly === true || (msg.review === true && isOnThisMac(registry.get(connectionId)));
+    const ownServersOnly = !localOnly && (msg.ownServersOnly === true || (msg.review === true && local));
     const release = manager.reserveConnections([connectionId, ...(chipConnectionId && msg.chipModel ? [chipConnectionId] : [])]);
     // `created` goes first so the client can match reqId before the session events arrive.
     try {
@@ -1886,6 +1944,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
           ...(msg.origin === "cli" ? { origin: "cli" as const } : {}),
           ...(deadline ? { signal: deadline.signal, deadline: { at: deadline.at, ms: deadline.ms } } : {}),
           ...(localOnly ? { localOnly: true as const } : {}),
+          ...(ownServersOnly ? { ownServersOnly: true as const } : {}),
           ...(msg.review === true ? { review: true as const } : {}),
         },
         (id) => {
@@ -1914,6 +1973,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
     lastClientAt: () => clientAt,
     async stop() {
       closing = true;
+      lanRun?.abort();
       if (recheckTimer !== null) clearTimeout(recheckTimer);
       recheckTimer = null;
       autoloader.stop();

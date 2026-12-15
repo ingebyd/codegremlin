@@ -107,7 +107,7 @@ describe("ensureDaemon", () => {
     const notes: string[] = [];
     const { info, started } = await ensureDaemon({ env: cliEnv(), command: fake, note: (l) => notes.push(l) });
     expect(started).toBe(true);
-    expect(notes).toEqual([`cli: no daemon is running, starting one (${join(home, "daemon.json")})`]);
+    expect(notes).toEqual([`gremlin: no daemon is running, starting one (${join(home, "daemon.json")})`]);
     const [s, ...more] = await starts();
     expect(more).toEqual([]);
     expect(info.pid).toBe(s!.pid);
@@ -342,14 +342,24 @@ describe("main", () => {
     expect(appVersion()).toMatch(/^\d+\.\d+\.\d+/);
     const help = await run(["--help"]);
     expect(help.code).toBe(0);
-    expect(help.out).toContain("cli --version");
+    expect(help.out).toContain("gremlin --version");
+    expect(help.out).toContain('gremlin "<task>"');
+    expect(help.out).not.toMatch(/\bcli (--|help|review)/);
     expect(help.err).toBe("");
   });
 
-  test("bad arguments: usage on stderr, exit 2; a failed start: its code, exit 2", async () => {
+  test("bad arguments: one line and where the help is on stderr, exit 2; a failed start: its code, exit 2", async () => {
     const bad = await run(["--nope"]);
     expect(bad.code).toBe(2);
-    expect(bad.err).toContain("Usage:");
+    expect(bad.err).toMatch(/^gremlin: [^\n]*--nope[^\n]*\nHelp: gremlin --help\n$/);
+    // A message of several lines (Node's parseArgs) is folded into one; control characters never reach the terminal.
+    expect((await run(["--cwd", "--json", "t"])).err).toMatch(/^gremlin: [^\n]+\nHelp: gremlin --help\n$/);
+    expect((await run(["\u001b[2J"])).err).not.toContain("\u001b");
+    const word = await run(["reveiw"]);
+    expect(word).toEqual({ code: 2, out: "", err: 'gremlin: no command "reveiw"; a task needs more than one word, or pass --cwd <folder>\nHelp: gremlin --help\n' });
+    const review = await run(["review", "--nope"]);
+    expect(review.code).toBe(2);
+    expect(review.err).toMatch(/^gremlin: [^\n]+\nHelp: gremlin --help\n$/);
     const failed = await run(["--list"]);
     expect(failed).toEqual({ code: 2, out: "", err: 'error: daemon_start_failed {"detail":"test"}\n' });
   });

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DaemonError } from "./errors.ts";
 import type { ConnectionInfo, ConnectionInput, ConnectionType, ConversationFormat } from "./protocol.ts";
+import { connectableUrl, onThisMac, placeOf } from "./server-place.ts";
 import { gremlinHome } from "./store.ts";
 
 /** Concurrent runs per connection by default (SPEC 4.4): a local server shares one GPU. */
@@ -81,22 +82,28 @@ export function urlOf(c: ConnectionConfig): string {
   return url.replace(/\/+$/, "");
 }
 
-const LOOPBACK = /^(127(\.\d+){3}|localhost|\[::1\])$/i;
-
-/** Anthropic and OpenAI are cloud; an OpenAI-compatible server is local on a loopback host, else cloud. */
+/**
+ * A model server of the user's own or a cloud provider: its run limit, waiting for it, cache parameters. Anthropic and
+ * OpenAI are cloud; an OpenAI-compatible server is local at a loopback or private address and a `*.local` name
+ * (CONN-252), else cloud. "Local" does not mean this Mac: what must not leave it asks `isOnThisMac`.
+ */
 export function kindOf(c: ConnectionConfig | undefined): ConnectionKind {
   if (!c) return "local";
   if (c.kind) return c.kind;
   const type = typeOf(c);
   if (type === "anthropic" || type === "openai") return "cloud";
   if (type === "openai-compatible") {
-    try {
-      return LOOPBACK.test(new URL(urlOf(c)).hostname) ? "local" : "cloud";
-    } catch {
-      return "local";
-    }
+    return placeOf(urlOf(c)) === "internet" ? "cloud" : "local";
   }
   return "local";
+}
+
+/**
+ * What is sent to this connection stays on this Mac (CONN-252): the rule of a review without `--connection` and of a
+ * `localOnly` session. A server on the local network is another computer.
+ */
+export function isOnThisMac(c: ConnectionConfig | undefined): boolean {
+  return !!c && onThisMac({ kind: kindOf(c), url: urlOf(c) });
 }
 
 /** Concurrent runs allowed on a connection: its own setting, else `fallback`, else the kind's default. */
@@ -157,13 +164,14 @@ function invalid(field: string, params: Record<string, string> = {}): DaemonErro
   return new DaemonError("connection_invalid", { field, ...params });
 }
 
+/** `value` as a connection keeps it, null when it is no http(s) URL. `0.0.0.0` and `[::]` become `127.0.0.1` (CONN-252). */
 export function httpUrl(value: string): string | null {
   try {
     const u = new URL(value);
     // Credentials in the URL would land in config.json, in every client's connection list and in logs:
     // a key goes into the key field (secrets.json) instead.
     if (u.username || u.password) return null;
-    return u.protocol === "http:" || u.protocol === "https:" ? value.replace(/\/+$/, "") : null;
+    return u.protocol === "http:" || u.protocol === "https:" ? connectableUrl(value.replace(/\/+$/, "")) : null;
   } catch {
     return null;
   }
@@ -192,8 +200,8 @@ export function applyInput(base: ConnectionConfig, changes: ConnectionInput): Co
   if (changes.url !== undefined) {
     if (changes.url !== null && typeof changes.url !== "string") throw invalid("url");
     // An old entry's kind was about the old server.
-    if ((changes.url ?? "").trim().replace(/\/+$/, "") !== (base.url ?? "")) delete next.kind;
     const raw = (changes.url ?? "").trim();
+    if (connectableUrl(raw.replace(/\/+$/, "")) !== (base.url ?? "")) delete next.kind;
     if (raw) {
       const url = httpUrl(raw);
       if (!url) throw invalid("url");

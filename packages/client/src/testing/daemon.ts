@@ -69,6 +69,8 @@ export interface DaemonOptions {
   probeConnection?: DaemonServerOptions["probeConnection"];
   /** Server discovery (`DaemonServerOptions.discover`). Default: none. */
   discover?: DaemonServerOptions["discover"];
+  /** The search on the local network (`DaemonServerOptions.scanLan`, CONN-252). Default: none. */
+  scanLan?: DaemonServerOptions["scanLan"];
   /** MCP servers (`DaemonServerOptions.mcp`). Default: in memory, without a key store; the test closes a passed one. */
   mcp?: DaemonServerOptions["mcp"];
   /** The OpenRouter key and its fetch (`DaemonServerOptions.openRouter`). Default: in memory, no key, the real fetch. */
@@ -129,6 +131,7 @@ export async function startDaemon(
     connections: opts.connections,
     probeConnection: opts.probeConnection,
     discover: opts.discover,
+    scanLan: opts.scanLan,
     mcp: opts.mcp,
     openRouter: opts.openRouter,
     ...(opts.connectorCatalog ? { connectorCatalog: opts.connectorCatalog } : {}),

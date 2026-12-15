@@ -14,6 +14,7 @@ import { LLM_URL } from "./models.ts";
 import { ProfileRegistry } from "./profiles.ts";
 import { sessionModelHooks } from "./session-models.ts";
 import { answeringPorts, discoverServers } from "./discovery.ts";
+import { scanLan } from "./lan-scan.ts";
 import { parseAllowedOrigins, startServer } from "./server.ts";
 import { systemPromptBuilder } from "./prompts/index.ts";
 import { ToolGroupsSettingsStore } from "./tool-groups-settings.ts";
@@ -182,6 +183,7 @@ const server = startServer({
   probeConnection: hooks.probeConnection,
   discover: () => discoverServers(),
   discoverPing: () => answeringPorts(),
+  scanLan,
   profiles,
   profileDefaults: hooks.profileDefaults,
   llmUrl: LLM_URL,

@@ -9,6 +9,8 @@ export const polish244Ru = {
     taken: "Модель уже прочитала сообщение, удалить его нельзя",
     /** Any other refusal (no link, the session went). */
     failed: "Не удалось удалить сообщение",
+    /** Removed, but the daemon could not save the session without it (REL-242). */
+    unsaved: "Сообщение удалено, но это не сохранилось на диск: после перезапуска демона оно может вернуться",
   },
 };
 
@@ -17,5 +19,6 @@ export const polish244En = {
     remove: "Remove",
     taken: "The model already read the message, it cannot be removed",
     failed: "Could not remove the message",
+    unsaved: "The message is removed, but this was not saved to disk: it may come back after a daemon restart",
   },
 };

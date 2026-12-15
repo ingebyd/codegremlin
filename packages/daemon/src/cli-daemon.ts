@@ -38,6 +38,8 @@ export const HEADLESS_IDLE_MS = 30 * 60 * 1000;
 export const HEADLESS_LOG = "daemon-headless.log";
 
 const POLL_MS = 100;
+/** How long a probe of a daemon's port waits for an answer. */
+const PROBE_MS = 1000;
 /** After a start timeout: SIGTERM, then SIGKILL after this long, as the app stops its daemon. */
 const STOP_TIMEOUT_MS = 5000;
 /**
@@ -64,13 +66,18 @@ export function ownDaemonCommand(): DaemonCommand {
 }
 
 /** Whether something accepts TCP connections on 127.0.0.1:port within the timeout. */
-export function portOpen(port: number, timeoutMs = 1000): Promise<boolean> {
+export function portOpen(port: number, timeoutMs = 1000, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
   return new Promise((resolve) => {
     const socket = connect({ host: "127.0.0.1", port });
     const done = (open: boolean) => {
+      signal?.removeEventListener("abort", onAbort);
       socket.destroy();
       resolve(open);
     };
+    // No open socket keeps an interrupted CLI alive (REL-242).
+    const onAbort = () => done(false);
+    signal?.addEventListener("abort", onAbort, { once: true });
     socket.setTimeout(timeoutMs, () => done(false));
     socket.once("connect", () => done(true));
     socket.once("error", () => done(false));
@@ -78,8 +85,8 @@ export function portOpen(port: number, timeoutMs = 1000): Promise<boolean> {
 }
 
 /** A record is live when its process exists and its port accepts connections (the app's rule: a reused pid listens nowhere). */
-export async function isLive(info: DaemonInfo): Promise<boolean> {
-  return processAlive(info.pid) && (await portOpen(info.port));
+export async function isLive(info: DaemonInfo, probe: () => Promise<boolean> = () => portOpen(info.port)): Promise<boolean> {
+  return processAlive(info.pid) && (await probe());
 }
 
 /** A free TCP port on 127.0.0.1, picked by the OS. */
@@ -126,6 +133,8 @@ export interface EnsureOptions {
   command?: DaemonCommand;
   /** How long to wait for daemon.json (and for another launcher's start). Default 15 s, as the app. */
   timeoutMs?: number;
+  /** Whether a daemon listens on the port, asked for at most `timeoutMs` or until `signal`; default `portOpen` (tests pass their own). */
+  portOpen?(port: number, timeoutMs: number, signal?: AbortSignal): Promise<boolean>;
   /** A line for the user (stderr) when the CLI starts a daemon. */
   note?(line: string): void;
 }
@@ -144,6 +153,12 @@ export class DaemonWaitTimeout extends Error {
     super("timeout");
     this.name = "DaemonWaitTimeout";
   }
+}
+
+/** Throws when the command's wait is over (REL-241): Ctrl+C, or `--timeout` (`deadline`) passed. */
+function throwIfOver(deadline: number | undefined, signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new DaemonWaitInterrupted();
+  if (deadline !== undefined && Date.now() >= deadline) throw new DaemonWaitTimeout();
 }
 
 export interface EnsuredDaemon {
@@ -171,7 +186,7 @@ export async function ensureDaemon(opts: EnsureOptions = {}): Promise<EnsuredDae
   let migrated = false;
   for (;;) {
     if (opts.signal?.aborted) throw new DaemonWaitInterrupted();
-    const live = await liveInfo(infoPath);
+    const live = await liveInfo(infoPath, opts);
     if (live) return { info: live, started: false };
     // The data folder of the old version moves first (GUI-018), as the daemon would move it: the lock below makes
     // the new folder, and the daemon would then leave the old one where it is.
@@ -185,9 +200,9 @@ export async function ensureDaemon(opts: EnsureOptions = {}): Promise<EnsuredDae
       let started = false;
       try {
         // Another launcher may have finished its start between our read and the lock.
-        const again = await liveInfo(infoPath);
+        const again = await liveInfo(infoPath, opts);
         if (again) return { info: again, started: false };
-        opts.note?.(`cli: no daemon is running, starting one (${infoPath})`);
+        opts.note?.(`gremlin: no daemon is running, starting one (${infoPath})`);
         const info = await startDaemon(infoPath, env, opts.command ?? ownDaemonCommand(), timeoutMs, opts.deadline, (pid) => lock.setHolder(pid), opts.signal);
         started = true;
         return { info, started: true };
@@ -248,7 +263,11 @@ async function migrateDefaultHome(home: string): Promise<void> {
   if (blocked) throw new DaemonStartError("daemon_start_failed", { detail: blocked });
 }
 
-async function liveInfo(infoPath: string): Promise<DaemonInfo | null> {
+/**
+ * The live record of daemon.json, or null. The probe of its port takes at most what is left of the command's --timeout and
+ * ends with Ctrl+C (REL-242): a cut probe says nothing about the daemon, so the wait is over then (`throwIfOver`).
+ */
+async function liveInfo(infoPath: string, opts: EnsureOptions): Promise<DaemonInfo | null> {
   let info: DaemonInfo | null;
   try {
     info = await readDaemonInfo(infoPath);
@@ -256,7 +275,15 @@ async function liveInfo(infoPath: string): Promise<DaemonInfo | null> {
     if (err instanceof InvalidDaemonInfo) throw new DaemonStartError("daemon_info_invalid", { file: infoPath });
     throw err;
   }
-  return info && (await isLive(info)) ? info : null;
+  const { deadline, signal } = opts;
+  const probe = (): Promise<boolean> => {
+    throwIfOver(deadline, signal);
+    const left = deadline === undefined ? PROBE_MS : Math.min(PROBE_MS, Math.max(1, deadline - Date.now()));
+    return (opts.portOpen ?? portOpen)(info!.port, left, signal);
+  };
+  if (info && (await isLive(info, probe))) return info;
+  throwIfOver(deadline, signal);
+  return null;
 }
 
 async function startDaemon(
@@ -274,6 +301,8 @@ async function startDaemon(
   const port = await freePort();
   // The CLI's own GREMLIN_TOKEN (meant for daemon.json's daemon) goes to the new one, so the CLI can still use it.
   const token = env.GREMLIN_TOKEN || randomBytes(32).toString("hex");
+  // Right before the start (REL-242): a command that is over starts no daemon.
+  throwIfOver(callerDeadline, signal);
   const origins = env.GREMLIN_ALLOWED_ORIGINS?.trim() ? env.GREMLIN_ALLOWED_ORIGINS : (command.origins ?? [APP_ORIGIN]).join(",");
   // Output to a file, not a pipe: the daemon outlives the CLI, and a write to a pipe nobody reads would fail.
   const logFd = openSync(logPath, "w", 0o600);

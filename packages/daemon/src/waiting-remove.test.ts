@@ -131,7 +131,7 @@ describe("a follow-up taken back", () => {
     const removed = manager.removeWaiting(s.id, drop!.waitingId!);
     expect({ text: removed.text, images: removed.images }).toEqual({ text: "drop me", images: [] });
     // Every client hears of it at once; the other one keeps its id.
-    expect(events.slice(before).filter((e) => e.t === "waiting")).toEqual([{ t: "waiting", id: s.id, messages: [expect.objectContaining({ text: "keep me", waitingId: keep!.waitingId })] }]);
+    expect(events.slice(before).filter((e) => e.t === "waiting")).toEqual([{ t: "waiting", id: s.id, messages: [expect.objectContaining({ text: "keep me", waitingId: keep!.waitingId })], removed: expect.objectContaining({ role: "user", text: "drop me" }) }]);
 
     gate.resolve();
     await status(manager, s.id, "done");
@@ -188,7 +188,7 @@ describe("a follow-up taken back", () => {
   });
 
   test("gives back its pictures with their data; its files stay (a freed name could go to another picture)", async () => {
-    const { llm, manager } = setup();
+    const { llm, manager, events } = setup();
     llm.reply({ hang: true });
     const s = await manager.create({ cwd, inPlace: true, prompt: "first", model: "m" });
     await llm.waitForCall(1);
@@ -199,6 +199,10 @@ describe("a follow-up taken back", () => {
     expect(existsSync(join(dir, "shot.png"))).toBe(true);
     const removed = manager.removeWaiting(s.id, waitingOf(manager, s.id)[0]!.waitingId!);
     expect({ text: removed.text, images: removed.images }).toEqual({ text: "look", images: [{ name: "shot.png", mimeType: "image/png", data: PNG }] });
+    // The event names the message for every client, its picture without the data (protocol 60, REL-242).
+    const said = events.findLast((e) => e.t === "waiting" && e.id === s.id && e.removed !== undefined);
+    expect(said).toMatchObject({ messages: [{ text: "keep" }], removed: { role: "user", text: "look", images: [{ name: "shot.png", mimeType: "image/png" }] } });
+    expect(JSON.stringify(said?.t === "waiting" && said.removed)).not.toContain(PNG);
     expect(await removed.saved).toBe(true);
     expect(existsSync(join(dir, "shot.png"))).toBe(true);
     // Resent from the input: a picture of its own name, never the old one's.

@@ -66,11 +66,13 @@ const pick = (scope: HTMLElement, control: string, item: string) => {
   fireEvent.click(within(scope).getByRole("menuitem", { name: item }));
 };
 
-test("the kind by address: local only on a loopback host, as the daemon's", () => {
+test("the kind by address, as the daemon's: local on this Mac and on the local network", () => {
   expect(addressKind("http://127.0.0.1:8080/v1")).toBe("local");
   expect(addressKind("http://localhost:8080/v1")).toBe("local");
   expect(addressKind("http://[::1]:8080/v1")).toBe("local");
-  expect(addressKind("http://192.168.1.5:8080/v1")).toBe("cloud");
+  expect(addressKind("http://192.168.1.5:8080/v1")).toBe("local");
+  // A daemon from before CONN-252 makes it a cloud one.
+  expect(addressKind("http://192.168.1.5:8080/v1", false)).toBe("cloud");
   expect(addressKind("https://openrouter.ai/api/v1")).toBe("cloud");
   expect(addressKind("")).toBe("local");
 });
@@ -83,7 +85,7 @@ describe("«Где сервер» in the connection form", () => {
     const form = screen.getByRole("form", { name: "Новое подключение" });
     const value = () => within(form).getByRole("button", { name: "Где сервер" }).textContent;
     expect(value()).toBe("Локальныйпо адресу");
-    fireEvent.change(within(form).getByLabelText("URL"), { target: { value: "http://192.168.1.5:8080/v1" } });
+    fireEvent.change(within(form).getByLabelText("URL"), { target: { value: "http://llm.example.com/v1" } });
     expect(value()).toBe("Облакопо адресу");
     expect(hintOf(within(form).getByRole("button", { name: "Где сервер" }))).toMatch(/Провайдер в интернете/);
 
@@ -92,9 +94,9 @@ describe("«Где сервер» in the connection form", () => {
     expect(hintOf(within(form).getByRole("button", { name: "Где сервер" }))).toMatch(/Свой сервер, в том числе в локальной сети/);
     // A check sends the pick too (the daemon checks the draft as it would save it).
     fireEvent.click(within(form).getByRole("button", { name: "Проверить связь" }));
-    expect(d.of("connections.test").at(-1)).toMatchObject({ connection: { type: "openai-compatible", url: "http://192.168.1.5:8080/v1", kind: "local" } });
+    expect(d.of("connections.test").at(-1)).toMatchObject({ connection: { type: "openai-compatible", url: "http://llm.example.com/v1", kind: "local" } });
     fireEvent.click(within(form).getByRole("button", { name: "Добавить" }));
-    expect(d.of("connections.add").at(-1)).toMatchObject({ connection: { type: "openai-compatible", url: "http://192.168.1.5:8080/v1", kind: "local" } });
+    expect(d.of("connections.add").at(-1)).toMatchObject({ connection: { type: "openai-compatible", url: "http://llm.example.com/v1", kind: "local" } });
   });
 
   test("without a pick nothing goes: the daemon takes the address; other types have no such row", async () => {
@@ -142,7 +144,7 @@ describe("«Где сервер» in the connection form", () => {
     fireEvent.click(screen.getByRole("button", { name: "Показать модели 192.168.1.5:8080" }));
     fireEvent.click(within(region("192.168.1.5:8080")).getByRole("button", { name: "Настроить" }));
     const box = region("192.168.1.5:8080");
-    fireEvent.change(within(box).getByLabelText("URL"), { target: { value: "http://192.168.1.9:8080/v1" } });
+    fireEvent.change(within(box).getByLabelText("URL"), { target: { value: "https://llm.example.com/v1" } });
     expect(within(box).getByRole("button", { name: "Где сервер" }).textContent).toBe("Облакопо адресу");
   });
 

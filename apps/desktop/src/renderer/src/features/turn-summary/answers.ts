@@ -2,6 +2,8 @@
 // in the queue the queue itself says so (`QueuedMessage.answers`); once it was sent the item is gone, and until
 // the next turn shows in the transcript only this mark tells a sent answer from one the user took out of the queue.
 import { create } from "zustand";
+import type { ClientState } from "@code-gremlin/client";
+import { CLOCK_SLACK_MS } from "@/features/composer/sent";
 
 export interface SentAnswer {
   /** The summary's item key. */
@@ -9,6 +11,8 @@ export interface SentAnswer {
   option: string;
   /** Its `prompt` request: an error that answers it is the daemon's refusal. */
   reqId: string | null;
+  /** When it left for the daemon (`Date.now()`). */
+  sentAt: number;
 }
 
 interface AnswersState {
@@ -30,6 +34,19 @@ export const useSummaryAnswers = create<AnswersState>((set) => ({
     }),
   clearAll: () => set((s) => (Object.keys(s.sent).length === 0 ? s : { sent: {} })),
 }));
+
+/**
+ * Whether the last waiting message taken back (REL-242) is the answer `option` sent to the session at `sentAt`: the model
+ * never gets it, so the question is open again. Not while another copy of it still waits (the user typed the same words).
+ */
+export function answerTakenBack(state: ClientState, sessionId: string, answer: Pick<SentAnswer, "option" | "sentAt">): boolean {
+  const removal = state.waitingRemoval;
+  if (!removal || removal.sessionId !== sessionId) return false;
+  // An answer has no pictures: a message with some is never one (codex round 2).
+  const isAnswer = (m: { text: string; timestamp: number; images?: readonly unknown[] }) => !m.images?.length && m.text === answer.option && m.timestamp >= answer.sentAt - CLOCK_SLACK_MS;
+  if (!isAnswer(removal.message)) return false;
+  return !removal.waiting.some((m) => m.role === "user" && isAnswer(m));
+}
 
 /**
  * The open turn summary of each session whose transcript is shown, by its `turn_summary` call (REL-224); absent: the

@@ -243,10 +243,35 @@ describe("runCli in machine mode", () => {
     expect(errors).toBe("error: llm_error\n  detail: model crashed\n");
   });
 
+  test("CLI-251: a text alone runs in the current folder: a new worktree, or the folder itself with --in-place", async () => {
+    const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }).exitCode).toBe(0);
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "init");
+    llm.reply({ text: ["one"] });
+    expect(await cli(["what is this"])).toBe(0);
+    expect(output).toContain("one");
+    const fresh = manager.list()[0]!;
+    expect(fresh.cwd).toStartWith(join(dir, ".worktrees"));
+
+    output = "";
+    llm.reply({ text: ["two"] });
+    expect(await cli(["--in-place", "--json", "what is this"])).toBe(0);
+    const r = result();
+    expect(r).toMatchObject({ outcome: "done", exitCode: 0, text: "two" });
+    expect(manager.list().find((s) => s.id === r.sessionId)?.cwd).toBe(dir);
+
+    output = "";
+    errors = "";
+    expect(await cli(["--json", "reveiw"])).toBe(2);
+    expect(result()).toMatchObject({ sessionId: null, outcome: "bad_arguments", exitCode: 2, errors: [{ code: "bad_arguments" }] });
+    expect(errors).toEndWith("Help: gremlin --help\n");
+    expect(manager.list()).toHaveLength(2);
+  });
+
   test("exit 2: bad arguments, an unknown session, a missing folder, an unknown connection print a result too", async () => {
     expect(await cli(["--cwd", ".", "--json", "--timeout", "never", "t"])).toBe(2);
     expect(result()).toMatchObject({ sessionId: null, outcome: "bad_arguments", exitCode: 2, status: null, errors: [{ code: "bad_arguments", detail: "--timeout needs a number of seconds above 0" }] });
-    expect(errors).toContain("cli: --timeout needs a number");
+    expect(errors).toContain("gremlin: --timeout needs a number");
 
     output = "";
     expect(await cli(["--session", "nope", "--json-stream", "go"])).toBe(2);
@@ -282,7 +307,7 @@ describe("runCli in machine mode", () => {
         reasons: [expect.objectContaining({ code: expect.any(String) })],
       },
     ]);
-    expect(errors).toContain("cli: denied permission for write (no one answers in a CLI run; widen the rights with --mode auto|bypass or --answer)");
+    expect(errors).toContain("gremlin: denied permission for write (no one answers in a CLI run; widen the rights with --mode auto|bypass or --answer)");
     // The daemon got the denial: nothing was written, the model read a refusal.
     expect(existsSync(join(dir, "a.txt"))).toBe(false);
     const refusal = llm.calls[1]!.messages.find((m) => m.role === "toolResult");
@@ -328,7 +353,7 @@ describe("runCli in machine mode", () => {
     // The model read the reason as the answer.
     const answer = llm.calls[1]!.messages.find((m) => m.role === "toolResult");
     expect(JSON.stringify(answer)).toContain(QUESTION_DENIED_TEXT.slice(0, 40));
-    expect(errors).toContain('cli: denied question "Which file?" (no one answers in a CLI run)');
+    expect(errors).toContain('gremlin: denied question "Which file?" (no one answers in a CLI run)');
   });
 
   test("a role switch to a wider role gets no; with an error after it the exit is 3", async () => {
@@ -349,7 +374,7 @@ describe("runCli in machine mode", () => {
     const r = result();
     expect(r).toMatchObject({ outcome: "timeout", exitCode: 4, status: "stopped", errors: [{ code: "timeout", params: { seconds: 0.3 } }] });
     expect(manager.get(r.sessionId!)!.status).toBe("stopped");
-    expect(errors).toContain("cli: timeout after 0.3s: stopping the session");
+    expect(errors).toContain("gremlin: timeout after 0.3s: stopping the session");
   });
 
   test("--timeout in the readable mode: the same stop, a line in the stream, exit 4", async () => {

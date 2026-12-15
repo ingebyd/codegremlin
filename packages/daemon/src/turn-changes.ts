@@ -3,7 +3,7 @@
 // tree is made with a temporary index (a copy of the real one, `git add -A`, `git write-tree`): the work tree, the
 // real index, branches, stash and history stay as they were; only unreferenced objects land in the object store
 // (git's own gc drops them). Commits made during the turn do not matter: the trees are of the files themselves.
-import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, stat, utimes } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { diffFiles } from "./changes.ts";
@@ -32,7 +32,7 @@ export async function snapshotTree(top: string): Promise<string | null> {
     const index = join(dir, "index");
     // The real index as a start: git then re-reads only the files whose stat changed.
     const real = await git(top, ["rev-parse", "--git-path", "index"]);
-    if (real.code === 0 && real.stdout.trim()) await copyFile(resolve(top, real.stdout.trim()), index).catch(() => {});
+    if (real.code === 0 && real.stdout.trim()) await copyIndex(resolve(top, real.stdout.trim()), index);
     // External clean or process filters (Git LFS) would run on `add` and may write outside the repository's object
     // store: no snapshot (and no summary of the turn's changes) in such a repository.
     if (await usesExternalFilter(top)) return null;
@@ -45,6 +45,23 @@ export async function snapshotTree(top: string): Promise<string | null> {
     return null;
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Copies the index at `from` to `to` with its time (REL-242). Git trusts an entry's stat only when the file is older than
+ * the index itself; one changed in the second the index was written is read again ("racily clean"). A copy with a time of
+ * its own looked newer than such a file, so a change of the same size in that second was missed by the snapshot. The time
+ * is read before the copy and rounded down: too old only makes git read more. No copy (no index yet): git starts empty; a
+ * copy whose time cannot be set is dropped, so git reads every file.
+ */
+async function copyIndex(from: string, to: string): Promise<void> {
+  try {
+    const at = Math.floor((await stat(from)).mtimeMs / 1000);
+    await copyFile(from, to);
+    await utimes(to, at, at);
+  } catch {
+    await rm(to, { force: true });
   }
 }
 

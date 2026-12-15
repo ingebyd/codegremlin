@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 59;
+export const PROTOCOL_VERSION = 61;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -84,7 +84,11 @@ export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, Ca
 // the daemon; `resume.reqId` and its `resumed` answer); 58 POLISH-243 (a reply cut by the reply length limit: `LengthCut`,
 // `ChatMessage.lengthCut` of the cut reply, `SessionMeta.lengthCut` of a turn that ended `done` on it, `lengthCut` of a
 // `taskReport` origin); 59 POLISH-244 (a waiting message taken back: `ChatMessage.waitingId` of a waiting user message,
-// `waiting.remove`, the `waitingRemoved` answer with `saveFailed`, error `waiting_gone`).
+// `waiting.remove`, the `waitingRemoved` answer with `saveFailed`, error `waiting_gone`); 60 REL-242 (`removed` of the
+// `waiting` event: the message a client took back, for the other clients; `aborted` with the `reqId` of a resume a stop dropped);
+// 61 CONN-252 (`discovery.lan`, `discovery.lanCancel` and the `lanScan` event: model servers on the local network; an
+// OpenAI-compatible server at a private address is local by default; `localOnly` means a connection on this Mac, a
+// loopback address; `create.ownServersOnly` and `SessionMeta.ownServersOnly`: any local connection, no cloud).
 
 /** Who made a root session (CLI-234): `cli`, the command line (`code-gremlin-daemon cli`). */
 export type SessionOrigin = "cli";
@@ -400,7 +404,7 @@ export type ErrorCode =
   | "shutting_down"
   /** `create` with `startWithinMs` that took longer (REL-240): no session, no turn. params: { ms } */
   | "start_deadline_passed"
-  /** A run of a `localOnly` session (REL-240) whose connection is not local: nothing was sent. params: { id } */
+  /** A run of a `localOnly` session (REL-240) whose connection is not on this Mac: nothing was sent. params: { id } */
   | "cloud_needs_connection"
   /** The daemon confirmed `drain` (REL-240): it is about to be replaced and takes no request until the drain ends. */
   | "daemon_draining"
@@ -1253,11 +1257,17 @@ export interface SessionMeta {
    */
   origin?: SessionOrigin;
   /**
-   * The session may only run on a local connection (REL-240: `gremlin review` without `--connection`): a run whose
-   * connection is not local at its start fails with `cloud_needs_connection` and sends nothing. Saved with the session; its
+   * The session may only run on a connection on this Mac, a loopback address (REL-240, CONN-252: `gremlin review`
+   * without `--connection`): a run whose connection is elsewhere at its start fails with `cloud_needs_connection` and sends nothing. Saved with the session; its
    * chips and subagents carry it too. Absent: any connection.
    */
   localOnly?: true;
+  /**
+   * The session may only run on a local connection, on this Mac or on the local network (protocol 61, CONN-252: a review
+   * whose `--connection` names a server there): a run on a cloud one fails with `cloud_needs_connection` and sends
+   * nothing. Saved with the session; its chips and subagents carry it too.
+   */
+  ownServersOnly?: true;
   /**
    * A read-only code review (REL-241: `gremlin review`): every run of the session gets only its review tools (`read`,
    * `skill_read`, `memory_read`, `update_plan`, `chapter`, `turn_summary`), no MCP tools and no web tools; any other call is
@@ -1800,6 +1810,22 @@ export interface DiscoveredServer {
   connectionId?: string;
 }
 
+/**
+ * The search for model servers on the local network (protocol 61, CONN-252): under way, or the last one. Only on
+ * `discovery.lan`. The devices are unknown ones: nothing they wrote is here, only addresses, our own names and counts.
+ */
+export interface LanScan {
+  /** `cancelled`: ended early; `servers` is what it had found. */
+  state: "running" | "done" | "cancelled";
+  /** Addresses asked so far, of `total`. */
+  checked: number;
+  total: number;
+  /** The networks asked (`192.168.1.0/24`). Empty: the Mac is on no private IPv4 network. */
+  networks: string[];
+  /** Found servers by address and port, `connectionId` as in `discovery`. */
+  servers: DiscoveredServer[];
+}
+
 /** Model list of one connection (SPEC 4.2 scan). */
 export interface ConnectionModels {
   id: string;
@@ -1847,7 +1873,8 @@ export interface ConnectionInfo {
   kind: "local" | "cloud";
   /**
    * The kind set in the connection (POLISH-066: chosen for an OpenAI-compatible server, or kept from an
-   * entry before M4); absent: by type and address (an OpenAI-compatible server on a loopback host is local).
+   * entry before M4); absent: by type and address (an OpenAI-compatible server is local at a
+   * loopback or private address and a `*.local` name).
    */
   ownKind?: "local" | "cloud";
   /** The user's own run limit; absent: the default. */
@@ -2720,8 +2747,10 @@ export type ClientMessage =
        * machine's clock, so a create that waited in the daemon's queue past it starts no turn. The earlier of the two counts.
        */
       startBy?: number;
-      /** Protocol 56 (REL-240): the session runs only on a local connection (`SessionMeta.localOnly`). */
+      /** Protocol 56 (REL-240): the session runs only on a connection on this Mac (`SessionMeta.localOnly`). */
       localOnly?: boolean;
+      /** Protocol 61 (CONN-252): the session runs only on a local connection (`SessionMeta.ownServersOnly`). */
+      ownServersOnly?: boolean;
       /** Protocol 57 (REL-241): a read-only review session, only its review tools at every run (`SessionMeta.review`). */
       review?: boolean;
     }
@@ -2763,7 +2792,7 @@ export type ClientMessage =
    * Continues a `stopped` (or failed, `error`) session, a chip or not: a new turn with a short "continue"
    * message (`origin: { kind: "resume" }`). Other statuses: `not_resumable`. A chip notifies its parent
    * again when the turn ends. With `reqId` (protocol 57, REL-241) a taken resume is answered by `resumed`, a refused one by
-   * an `error` with that reqId.
+   * an `error` with that reqId; one a stop dropped while it waited behind a model change by `aborted` (REL-242).
    */
   | { t: "resume"; reqId?: string; id: string }
   /**
@@ -2969,6 +2998,14 @@ export type ClientMessage =
   | { t: "connections.models"; reqId: string; id: string }
   /** Looks for model servers on `127.0.0.1` again ("find again"). Answered by `discovery` with this `reqId`. */
   | { t: "discovery.scan"; reqId: string }
+  /**
+   * Looks for model servers on the Mac's own private IPv4 networks (protocol 61, CONN-252): the known ports, at most
+   * 256 addresses per network, no keys. Only when the user asks. No answer: `lanScan` goes to every client, at the
+   * start, as it goes on and at the end. With one under way nothing new starts.
+   */
+  | { t: "discovery.lan" }
+  /** Ends the search under way (`lanScan` with `cancelled`). */
+  | { t: "discovery.lanCancel" }
   /**
    * The model menu or the new session form opened (CONN-134): the daemon looks at once whether a server on a
    * known port (or of a local connection) that did not answer answers now, or one that answered went away, as
@@ -3280,6 +3317,8 @@ export type ServerMessage =
    * daemon has looked, to every client when the result changes, and to the requester of `discovery.scan`.
    */
   | { t: "discovery"; reqId?: string; servers: DiscoveredServer[]; hints: ServerHint[] }
+  /** The search on the local network (protocol 61, CONN-252): to every client as it goes on, and after `hello` when there was one. */
+  | ({ t: "lanScan" } & LanScan)
   | { t: "modelLoaded"; reqId: string; connectionId: string; modelId: string; instanceId: string; contextLength?: number }
   | { t: "modelUnloaded"; reqId: string; connectionId: string; instanceIds: string[] }
   /** A load the daemon started on a pick (CONN-120, protocol 21): to every client when its state changes. */
@@ -3331,8 +3370,11 @@ export type ServerMessage =
   /**
    * The waiting messages of session `id` changed (POLISH-121, protocol 20): the whole list from now on (empty:
    * none). A message the agent took comes as `message` first, then this event without it.
+   * `removed` (protocol 60, REL-242): the list changed because a client took this message back (`waiting.remove`); its
+   * pictures without their data. Every client gets the event, so the one that sent the message learns it also while
+   * another session is open there.
    */
-  | { t: "waiting"; id: string; messages: ChatMessage[] }
+  | { t: "waiting"; id: string; messages: ChatMessage[]; removed?: ChatMessage }
   | { t: "streamStart"; id: string }
   | { t: "delta"; id: string; kind: "text" | "thinking"; delta: string }
   /**

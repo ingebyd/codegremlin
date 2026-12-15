@@ -2,7 +2,7 @@
 // daemon's entry point and the tests, so both run the same wiring.
 import type { Model } from "@mariozechner/pi-ai";
 import type { ConnectionRegistry } from "./connection-registry.ts";
-import { kindOf, typeOf, type ConnectionConfig } from "./connections.ts";
+import { isOnThisMac, kindOf, typeOf, type ConnectionConfig } from "./connections.ts";
 import type { RunConstraints } from "./sessions.ts";
 import { DaemonError } from "./errors.ts";
 import { DEFAULT_CONTEXT_WINDOW, LLM_URL, localModel, type ModelsProbe } from "./models.ts";
@@ -70,9 +70,10 @@ export function sessionModelHooks(
       // URL and key from one snapshot of the settings: a key change in between never mixes the two.
       const c = registry.get(connectionId);
       if (!c) throw new DaemonError("unknown_connection", { id: connectionId });
-      // A local-only session (REL-240): judged on the same snapshot the request is built from, so a connection edited to a
-      // cloud one meanwhile is caught.
-      if (constraints?.localOnly && kindOf(c) !== "local") throw new DaemonError("cloud_needs_connection", { id: connectionId });
+      // A session held to this Mac (REL-240, CONN-252): judged on the same snapshot the request is built from, so a connection edited to a
+      // cloud one or to another computer meanwhile is caught.
+      if (constraints?.localOnly && !isOnThisMac(c)) throw new DaemonError("cloud_needs_connection", { id: connectionId });
+      if (constraints?.ownServersOnly && kindOf(c) !== "local") throw new DaemonError("cloud_needs_connection", { id: connectionId });
       const { model, run } = profiledModel(c, modelId, opts.profiles?.get(connectionId, modelId), windows.get(key(connectionId, modelId)));
       const apiKey = await registry.keyOf(c);
       const type = typeOf(c);

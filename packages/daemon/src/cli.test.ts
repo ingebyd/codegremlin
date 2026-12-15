@@ -85,7 +85,7 @@ describe("parseCli", () => {
   test("rejects missing text, mixed modes and unknown options", () => {
     expect(() => parseCli(["--cwd", "x"], "/")).toThrow("task text");
     expect(() => parseCli(["--cwd", "x", "--session", "y", "t"], "/")).toThrow("exactly one");
-    expect(() => parseCli(["task"], "/")).toThrow("exactly one");
+    expect(() => parseCli([], "/")).toThrow("a task is missing");
     expect(() => parseCli(["--list", "extra"], "/")).toThrow("no text");
     expect(() => parseCli(["--session", "s", "--in-place", "t"], "/")).toThrow("--in-place works only with --cwd");
     expect(() => parseCli(["--list", "--in-place"], "/")).toThrow("--in-place works only with --cwd");
@@ -95,6 +95,25 @@ describe("parseCli", () => {
     expect(() => parseCli(["--list", "--wait-tasks"], "/")).toThrow("--wait-tasks does not work with --list");
     expect(() => parseCli(["--bogus"], "/")).toThrow();
     expect(() => parseCli(["--list", "--url", "not-a-url"], "/")).toThrow("ws:// address");
+  });
+
+  test("CLI-251: a text without a mode flag is --cwd <base dir>, with every flag of a new session", () => {
+    const same = (args: string[]) => expect(parseCli(args, "/home/u")).toEqual(parseCli(["--cwd", "/home/u", ...args], "/elsewhere"));
+    same(["what is this project"]);
+    same(["fix", "it"]);
+    same(["--in-place", "--model", "m", "--connection", "lm", "--mode", "auto", "--role", "reviewer", "--wait-tasks", "--answer", "once", "--timeout", "5", "--json", "fix it"]);
+    same(["--json-stream", "fix it"]);
+    expect(parseCli(["fix it"], "/home/u").command).toEqual({ kind: "create", cwd: "/home/u", task: "fix it", model: undefined });
+  });
+
+  test("CLI-251: one word or a misplaced command starts nothing; --cwd takes one word as before", () => {
+    for (const args of [["reveiw"], [" reveiw "], ["--in-place", "reveiw"], ["--", "reveiw"]]) expect(() => parseCli(args, "/")).toThrow('no command "reveiw"; a task needs more than one word, or pass --cwd');
+    for (const args of [["--json", "review", "HEAD"], ["--json", "", "review", "HEAD"], ["--json", "review"], ["help", "agents", "--json"]]) expect(() => parseCli(args, "/")).toThrow("is a command");
+    expect(parseCli(["--json", "--", "review", "HEAD"], "/p")).toEqual(parseCli(["--cwd", "/p", "--json", "--", "review", "HEAD"], "/"));
+    expect(parseCli(["review the last commit"], "/p").command).toMatchObject({ kind: "create", task: "review the last commit" });
+    expect(parseCli(["--cwd", "/p", "fix"], "/").command).toMatchObject({ kind: "create", cwd: "/p", task: "fix" });
+    expect(() => parseCli(["--request", "r", "two words"], "/")).toThrow("--request works only with --reply");
+    expect(() => parseCli(["   "], "/")).toThrow("a task is missing");
   });
 
   test("formatError prints the code, params and detail without localization", () => {
@@ -469,21 +488,21 @@ describe("POLISH-073: the CLI against an older daemon", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  const WARNING = `cli: warning: the daemon is older than this CLI (no protocol version, the CLI has ${PROTOCOL_VERSION}); restart it from this checkout to get every feature\n`;
+  const WARNING = `gremlin: warning: the daemon is older than this CLI (no protocol version, the CLI has ${PROTOCOL_VERSION}); restart it from this checkout to get every feature\n`;
 
   test("--mode is refused: nothing is sent, the reason goes to stderr, exit 1", async () => {
     const code = await runCli({ kind: "create", cwd: dir, task: "t", permissionMode: "ask" }, { url: url(), token: TEST_TOKEN, ...io });
     expect(code).toBe(1);
     expect(received.map((m) => m.t)).toEqual(["hello"]);
     expect(output).toBe("");
-    expect(errors).toBe(`${WARNING}cli: this daemon is too old for --mode (it would ignore it); nothing was sent. Update and restart the daemon.\n`);
+    expect(errors).toBe(`${WARNING}gremlin: this daemon is too old for --mode (it would ignore it); nothing was sent. Update and restart the daemon.\n`);
   });
 
   test("--mode and --connection together name both flags", async () => {
     const code = await runCli({ kind: "create", cwd: dir, task: "t", permissionMode: "auto", connectionId: "lm" }, { url: url(), token: TEST_TOKEN, ...io });
     expect(code).toBe(1);
     expect(received.map((m) => m.t)).toEqual(["hello"]);
-    expect(errors).toContain("cli: this daemon is too old for --connection, --mode (it would ignore them)");
+    expect(errors).toContain("gremlin: this daemon is too old for --connection, --mode (it would ignore them)");
   });
 
   test("an M4 daemon without permission rules still refuses --mode, but takes --connection", async () => {
@@ -516,14 +535,14 @@ describe("POLISH-073: the CLI against an older daemon", () => {
     const code = await runCli({ kind: "setMode", session: "s1", mode: "ask" }, { url: url(), token: TEST_TOKEN, ...io });
     expect(code).toBe(1);
     expect(received.map((m) => m.t)).toEqual(["hello"]);
-    expect(errors).toBe(`${WARNING}cli: this daemon is too old for --set-mode (it would ignore it); nothing was sent. Update and restart the daemon.\n`);
+    expect(errors).toBe(`${WARNING}gremlin: this daemon is too old for --set-mode (it would ignore it); nothing was sent. Update and restart the daemon.\n`);
   });
 
   test("a newer daemon gets the other warning, and the command still runs", async () => {
     init = { ...init, protocolVersion: 99, connections: [], defaultConnectionId: "local", permissionRules: { defaultMode: "ask", auto: { allow: [], deny: [] }, projects: [] } };
     expect(await runCli({ kind: "create", cwd: dir, task: "t", permissionMode: "ask" }, { url: url(), token: TEST_TOKEN, ...io })).toBe(0);
     expect(received.find((m) => m.t === "create")).toMatchObject({ permissionMode: "ask" });
-    expect(errors).toBe(`cli: warning: the daemon is newer than this CLI (protocol 99, the CLI has ${PROTOCOL_VERSION}); update this checkout\n`);
+    expect(errors).toBe(`gremlin: warning: the daemon is newer than this CLI (protocol 99, the CLI has ${PROTOCOL_VERSION}); update this checkout\n`);
   });
 });
 

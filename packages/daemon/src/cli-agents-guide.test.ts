@@ -54,10 +54,11 @@ describe("CLI-237: gremlin help agents", () => {
     expect(plain.out).toContain("help agents");
     const flag = await run(["--help"]);
     expect(flag.out).toBe(plain.out);
-    const other = await run(["help", "\u001b[2Jnope"]);
+    const other = await run(["help", "\u001b[2Jno\npe"]);
     expect(other.code).toBe(2);
     expect(other.out).toBe("");
-    expect(other.err).toContain("try: help agents");
+    expect(other.err).toContain("try: gremlin help agents");
+    expect(other.err).toMatch(/^gremlin: [^\n]+\nHelp: gremlin --help\n$/);
     expect(other.err).not.toContain("\u001b");
   });
 });
@@ -105,7 +106,7 @@ describe("CLI-237: the guide matches the machine mode of CLI-235 (cli-machine.ts
 
   test("--mode, --role, --model, --connection, --in-place only with --cwd; --timeout also in human mode", () => {
     const fresh = section("Options of a new session");
-    expect(fresh).toContain("--cwd only");
+    expect(fresh).toContain("(a task or --cwd;");
     for (const flag of ["--mode", "--role", "--model", "--connection", "--in-place"]) expect(fresh).toContain(flag);
     expect(section("Options of a run")).toMatch(/--timeout <s> .*also without --json/);
     expect(section("Exit codes")).toContain("--timeout exits 4 in human mode too");

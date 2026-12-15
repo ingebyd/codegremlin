@@ -38,6 +38,8 @@ export interface RoleDef {
   description: { ru: string; en: string };
   /** The role's text for the system prompt; "" for a base role (the prompt does not grow). */
   text: string;
+  /** The text in a read-only review session (`SessionMeta.review`, REL-242); absent: `text`. */
+  reviewText?: string;
   /**
    * Tool groups turned on when the role starts (those the session has), as the start groups are (TOOL-173): only when
    * the model's window is over `SMALL_WINDOW`; else they come on demand.
@@ -73,6 +75,14 @@ export type RoleToolName = "color_contrast";
  */
 export function withoutHeader(text: string): string {
   return text.replace(/^\s*<!--[\s\S]*?-->\s*/, "");
+}
+
+/**
+ * A role text with `{{#commands}}` parts (ordinary sessions) or `{{#review}}` ones (a read-only review, REL-242: it runs no
+ * commands and gets the diff in its task); the other parts go whole.
+ */
+function roleText(text: string, kind: "commands" | "review"): string {
+  return withoutHeader(text).replace(/\{\{#(commands|review)\}\}([\s\S]*?)\{\{\/\1\}\}/g, (_m, k: string, body: string) => (k === kind ? body : ""));
 }
 
 /** The registry, in picker order (`ROLE_IDS`). */
@@ -130,7 +140,8 @@ export const ROLES: readonly RoleDef[] = [
     id: "reviewer",
     name: { ru: "Ревьюер", en: "Reviewer" },
     description: { ru: "Проверяет код и пишет отчёт, файлы не меняет", en: "Reviews code and reports, changes no files" },
-    text: withoutHeader(reviewerText),
+    text: roleText(reviewerText, "commands"),
+    reviewText: roleText(reviewerText, "review"),
     groups: [],
     writes: "none",
     skills: [
@@ -252,9 +263,9 @@ export function roleInfos(): RoleInfo[] {
  * The role's part of the system prompt: its text and the list of its skills; "" for a base role. `canSwitch`: the
  * session has `role_switch` (ROLE-197), so the text ends with the role's line on when to switch.
  */
-export function rolePrompt(id: RoleId, canSwitch = false): string {
+export function rolePrompt(id: RoleId, canSwitch = false, review = false): string {
   const def = roleDef(id);
-  const body = withoutHeader(def.text).trim();
+  const body = withoutHeader((review ? def.reviewText : undefined) ?? def.text).trim();
   const text = canSwitch && def.switchHint && body ? `${body}\n\n${def.switchHint}` : body;
   if (def.skills.length === 0) return text;
   const lines = def.skills.map((k) => `- \`${k.name}\`: ${k.line}`).join("\n");

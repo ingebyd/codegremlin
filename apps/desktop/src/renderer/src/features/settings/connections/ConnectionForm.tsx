@@ -4,6 +4,7 @@
 // server is local or cloud (POLISH-066): by its address until the user picks one, which is then stored.
 import { useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { connectableUrl, isUnencrypted, isWildcardUrl, placeOf } from "@code-gremlin/client";
 import type { ClientError, ConnectionInfo, ConnectionInput, ConnectionTestResult, ConnectionType, ConversationFormat } from "@code-gremlin/client";
 import { Button, type MenuEntry } from "@/ui";
 import { Dropdown } from "../Dropdown";
@@ -51,6 +52,8 @@ export interface ConnectionFormProps {
   knowsKind?: boolean;
   /** The daemon knows type `omlx` (protocol 43, CONN-169): else the type is not offered. Default true. */
   knowsOmlx?: boolean;
+  /** The daemon takes a server at a private address for a local one (protocol 61, CONN-252). Default true. */
+  knowsLan?: boolean;
   /**
    * A new connection starts with this type and address (CONN-169: a found server that wants a key), the focus in
    * the key field: the user types their own key.
@@ -59,20 +62,19 @@ export interface ConnectionFormProps {
 }
 
 type ConnectionKind = "local" | "cloud";
-const LOOPBACK = /^(127(\.\d+){3}|localhost|\[::1\])$/i;
 
-/** The kind the daemon gives an OpenAI-compatible server it has no kind for (`kindOf`): local only on a loopback host. */
-export function addressKind(url: string): ConnectionKind {
-  try {
-    return LOOPBACK.test(new URL(url.trim()).hostname) ? "local" : "cloud";
-  } catch {
-    return "local";
-  }
+/**
+ * The kind the daemon gives an OpenAI-compatible server it has no kind for (`kindOf`): local on this Mac and on the
+ * local network, where a daemon from before CONN-252 says cloud.
+ */
+export function addressKind(url: string, knowsLan = true): ConnectionKind {
+  const place = placeOf(connectableUrl(url));
+  return place === "internet" || (place === "network" && !knowsLan) ? "cloud" : "local";
 }
 
 type KeyState = { kind: "keep" } | { kind: "new"; value: string } | { kind: "remove" };
 
-export function ConnectionForm({ connection: c, busy, error, test, onTest, onSubmit, onCancel, onRemove, onEdit, knowsKind = true, knowsOmlx = true, initial }: ConnectionFormProps) {
+export function ConnectionForm({ connection: c, busy, error, test, onTest, onSubmit, onCancel, onRemove, onEdit, knowsKind = true, knowsOmlx = true, knowsLan = true, initial }: ConnectionFormProps) {
   const { t } = useTranslation();
   const ids = useId();
   const draft = c ? undefined : initial;
@@ -81,6 +83,8 @@ export function ConnectionForm({ connection: c, busy, error, test, onTest, onSub
   const [name, setName] = useState(c?.name ?? "");
   const [url, setUrlState] = useState(c?.url ?? draft?.url ?? DEFAULT_URLS["openai-compatible"]);
   const [urlTouched, setUrlTouched] = useState(!!c || !!draft);
+  // `0.0.0.0` was typed: the note about it stays after the field has become 127.0.0.1.
+  const [wildcard, setWildcard] = useState(false);
   const [format, setFormatState] = useState<ConversationFormat>(c?.format ?? defaultFormat(startType));
   const [key, setKeyState] = useState<KeyState>(c?.hasKey ? { kind: "keep" } : { kind: "new", value: "" });
   // The kind picked in this form; until then the saved one, which the daemon drops with a new URL or type.
@@ -93,9 +97,9 @@ export function ConnectionForm({ connection: c, busy, error, test, onTest, onSub
 
   const formats = formatsOf(type);
   const kindRow = knowsKind && type === "openai-compatible";
-  const savedKind = c && type === c.type && url.trim().replace(/\/+$/, "") === c.url ? c.ownKind : undefined;
+  const savedKind = c && type === c.type && connectableUrl(url.trim().replace(/\/+$/, "")) === c.url ? c.ownKind : undefined;
   const kindSet = kindPicked ?? savedKind;
-  const kind = kindSet ?? addressKind(url);
+  const kind = kindSet ?? addressKind(url, knowsLan);
   const pickKind = (x: ConnectionKind) => (setKindPicked(x), onEdit?.());
   const pickType = (next: ConnectionType) => {
     setType(next);
@@ -109,7 +113,7 @@ export function ConnectionForm({ connection: c, busy, error, test, onTest, onSub
     if (all || type !== c?.type) out.type = type;
     const nameNow = name.trim();
     if (all ? nameNow : nameNow !== (c?.name ?? "")) out.name = nameNow || null;
-    const urlNow = url.trim();
+    const urlNow = connectableUrl(url.trim());
     if (all ? urlNow : urlNow !== c?.url) out.url = urlNow || null;
     if (all || format !== c?.format) out.format = format;
     // Only a pick goes out: the saved kind stays by itself, an address kind is the daemon's own default.
@@ -211,7 +215,21 @@ export function ConnectionForm({ connection: c, busy, error, test, onTest, onSub
             />
           </span>
         </SettingsRow>
-        <SettingsRow label={t("settingsConnections.form.url")} labelFor={`${ids}-url`}>
+        <SettingsRow
+          label={t("settingsConnections.form.url")}
+          labelFor={`${ids}-url`}
+          error={
+            wildcard ? (
+              <span className={s.note} role="note">
+                {t("lan.wildcard")}
+              </span>
+            ) : isUnencrypted(url) ? (
+              <span className={s.note} data-warn role="note">
+                {t("lan.unencrypted")}
+              </span>
+            ) : undefined
+          }
+        >
           <span className={s.box} data-stroke="line-strong">
             <input
               id={`${ids}-url`}
@@ -222,7 +240,10 @@ export function ConnectionForm({ connection: c, busy, error, test, onTest, onSub
               onChange={(e) => {
                 setUrl(e.target.value);
                 setUrlTouched(true);
+                setWildcard(isWildcardUrl(e.target.value));
               }}
+              // The same server for a check: its answer stays.
+              onBlur={() => setUrlState(connectableUrl(url))}
             />
           </span>
         </SettingsRow>

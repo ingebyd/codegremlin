@@ -15,12 +15,12 @@ How it runs
     questions to the user get "no one can answer", a role switch gets "no".
 
 Commands
+  gremlin [options] "<task>"                  the same as --cwd . (the task: more than one word)
   gremlin --cwd <folder> [options] "<task>"   start a session in <folder>
   gremlin --session <id> [options] "<text>"   continue a session
   gremlin --resume <id> [options]             continue a stopped session
   gremlin --list                              list sessions
-  gremlin --version                           version and protocol number
-  gremlin --help                              full human help (every flag)
+  gremlin --version | --help                  version and protocol; full human help (every flag)
   gremlin help agents                         this guide
   gremlin review [<commit>|<a>..<b>]          review a commit, a range (a...b: from the merge base),
                                               or by default the branch over main (else master)
@@ -30,13 +30,13 @@ Commands
   gremlin review --base <ref>                 the default target over <ref> instead of main
                                               (its merge base); not with a commit or range
 
-Options of a run (with --cwd, --session or --resume)
+Options of a run (with a task, --cwd, --session or --resume)
   --json            print one JSON object at the end, nothing else on stdout
   --json-stream     print NDJSON events as they come, the result object as the last line
   --timeout <s>     stop the turn after s seconds, exit 4 (also without --json)
   --answer <d>      answer every permission request with once, always or deny (also in --json)
   --wait-tasks      also wait for the session's chips (parallel sub-tasks) and subagents
-Options of a new session (--cwd only; with --session or --resume they are bad arguments)
+Options of a new session (a task or --cwd; with --session or --resume they are bad arguments)
   --mode <m>        rights: ask, auto (safe actions allowed) or bypass (everything allowed; only in
                     a throwaway folder). With --json/--json-stream the default is ask, which
                     denies every request; without them, the daemon's default.
@@ -86,7 +86,7 @@ Review answer (gremlin review: one JSON object on stdout, always)
   1 the answer was not valid JSON after one repair turn (its text in "raw"), or agent error;
   2 bad ref (also of --base), folder outside git, nothing to review, history a shallow clone
   lacks, no merge base, --base with a commit or range, bad arguments, cloud_needs_connection (the
-  default connection is a cloud one); 3, 4, 5, 130 as above. --timeout: one deadline, git too.
+  default connection is not on this Mac); 3, 4, 5, 130 as above. --timeout: one deadline, git too.
   The reviewer only reads: no commands, edits, memory writes, MCP or web; the CLI gives the diff.
 
 Examples

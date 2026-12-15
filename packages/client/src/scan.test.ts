@@ -5,6 +5,8 @@ import { ConnectionRegistry } from "@code-gremlin/daemon/src/connection-registry
 import type { DiscoveryResult } from "@code-gremlin/daemon/src/discovery.ts";
 import { MemoryKeyStore } from "@code-gremlin/daemon/src/keystore.ts";
 import { scanModels } from "@code-gremlin/daemon/src/model-scan.ts";
+import type { LanScan } from "@code-gremlin/daemon/src/protocol.ts";
+import type { DaemonServerOptions } from "@code-gremlin/daemon/src/server.ts";
 import { writeFile, mkdir } from "node:fs/promises";
 import { DaemonClient } from "./client.ts";
 import { TEST_TOKEN, lmModel, makeHome, startDaemon, startFakeServer, waitFor, type FakeServer, type TestDaemon, type TestHome } from "./testing/daemon.ts";
@@ -22,7 +24,7 @@ afterEach(async () => {
   d = home = lm = undefined;
 });
 
-async function connect(discover?: () => Promise<DiscoveryResult>) {
+async function connect(discover?: () => Promise<DiscoveryResult>, scanLan?: DaemonServerOptions["scanLan"]) {
   home = await makeHome();
   lm = startFakeServer("lmstudio", { token: "lm-token", lmModels: [lmModel("qwen"), lmModel("nomic", { type: "embedding", max_context_length: 2048 })] });
   const keys = new MemoryKeyStore();
@@ -35,6 +37,7 @@ async function connect(discover?: () => Promise<DiscoveryResult>) {
     connections: registry,
     probeConnection: async (c) => scanModels(c, await registry.keyOf(c), { timeoutMs: 500, installed: () => false }),
     discover,
+    scanLan,
   });
   const client = async () => {
     const c = new DaemonClient({ port: d!.port, token: TEST_TOKEN, backoff: { initialMs: 20, maxMs: 200 } });
@@ -114,4 +117,25 @@ test("discovery: state after hello, findServers resolves", async () => {
   // It is the `lm` connection already.
   expect(found).toEqual({ servers: [{ url: lm!.url, port: lm!.port, type: "lmstudio", server: "lmstudio", modelCount: 2, connectionId: "lm" }], hints: [] });
   expect(a.getState().discovery.servers).toEqual(found.servers);
+});
+
+test("the search on the local network: only when asked, its state follows, cancel (CONN-252)", async () => {
+  const runs: AbortSignal[] = [];
+  const scan = (state: LanScan["state"], checked: number): LanScan => ({ state, checked, total: 253, networks: ["192.168.50.0/24"], servers: [] });
+  const { client } = await connect(undefined, (o) => {
+    runs.push(o.signal);
+    o.onProgress(scan("running", 10));
+    return new Promise((resolve) => o.signal.addEventListener("abort", () => resolve(scan("cancelled", 10))));
+  });
+  const a = await client();
+  expect(a.getState().lanScan).toBeNull();
+  expect(runs).toHaveLength(0);
+  expect(a.scanLan()).toBe(true);
+  await waitFor(a, (s) => s.lanScan?.state === "running", "running");
+  expect(a.getState().lanScan).toEqual(scan("running", 10));
+  a.cancelLanScan();
+  await waitFor(a, (s) => s.lanScan?.state === "cancelled", "cancelled");
+  expect(runs).toHaveLength(1);
+  a.stop();
+  expect(a.scanLan()).toBe(false);
 });

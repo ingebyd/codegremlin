@@ -41,7 +41,7 @@ import {
   type Fill,
 } from "./compaction/core.ts";
 import { contextUsage, sameContextUsage } from "./compaction/context-usage.ts";
-import { createSummaryMethod, type SummaryMark } from "./compaction/summary.ts";
+import { createSummaryMethod, splitInlineThinking, type SummaryMark } from "./compaction/summary.ts";
 import {
   applyCut,
   latestStep,
@@ -384,6 +384,8 @@ export interface SessionManagerOptions {
         groups?: readonly { name: string; line: string }[];
         /** With `groups`: the groups whose rules go in the prompt. */
         groupDocs?: readonly ToolGroupName[];
+        /** A read-only review session (REL-242): the names of the tools it has; its prompt names no other. */
+        reviewTools?: readonly string[];
         /** The session's role (ROLE-186): its text and skill list; absent for a base role. */
         role?: string;
       }) => string);
@@ -587,8 +589,10 @@ export interface CreateSessionInput {
   connectionId?: string;
   /** Who made the session (CLI-234): `cli` for the command line. Ignored for chips. */
   origin?: SessionOrigin;
-  /** The session runs only on a local connection (REL-240, `SessionMeta.localOnly`). A chip of such a parent does too. */
+  /** The session runs only on a connection on this Mac (REL-240, `SessionMeta.localOnly`). A chip of such a parent does too. */
   localOnly?: true;
+  /** The session runs only on a local connection, on this Mac or not (CONN-252, `SessionMeta.ownServersOnly`). A chip too. */
+  ownServersOnly?: true;
   /** A read-only review (REL-241, `SessionMeta.review`): only the review tools at every run. A chip of such a parent too. */
   review?: true;
   /**
@@ -1386,22 +1390,26 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
         s.autoResume = resume;
       }
     }
-    this.syncWaiting(s);
-    const saved = this.persist(s).then((failed) => failed === null, () => false);
     const chat = toChatMessage(m, s.agent.state.model.baseUrl);
+    this.syncWaiting(s, chat);
+    const saved = this.persist(s).then((failed) => failed === null, () => false);
     const text = chat?.role === "user" ? chat.text : "";
     const images = userImagesOf(m).flatMap((x) => (x.data === undefined ? [] : [{ name: x.name, mimeType: x.mimeType, data: x.data }]));
     return { text, images, saved };
   }
 
-  /** Tells the clients when the waiting messages of `s` changed (POLISH-121), or which of them the user may take back. */
-  private syncWaiting(s: LiveSession): void {
+  /**
+   * Tells the clients when the waiting messages of `s` changed (POLISH-121), or which of them the user may take back.
+   * `removed`: the message a client just took back (REL-242); its pictures go without their data.
+   */
+  private syncWaiting(s: LiveSession, removed?: ChatMessage | null): void {
     if (s.deleted) return;
     const now = this.waitingOf(s).map((message) => ({ message, removable: this.removableWaiting(s, message) }));
     const was = s.waitingShown;
     if (now.length === was.length && now.every((x, i) => x.message === was[i]!.message && x.removable === was[i]!.removable)) return;
     s.waitingShown = now;
-    this.emit({ t: "waiting", id: s.meta.id, messages: this.waitingChat(s, now.map((x) => x.message)) });
+    const gone = removed?.role === "user" ? { ...removed, ...(removed.images ? { images: removed.images.map(({ data: _data, ...x }) => x) } : {}) } : undefined;
+    this.emit({ t: "waiting", id: s.meta.id, messages: this.waitingChat(s, now.map((x) => x.message)), ...(gone ? { removed: gone } : {}) });
   }
 
   /**
@@ -1575,6 +1583,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       role,
       ...(!parent && input.origin === "cli" ? { origin: "cli" as const } : {}),
       ...(input.localOnly || parent?.meta.localOnly ? { localOnly: true as const } : {}),
+      ...(input.ownServersOnly || parent?.meta.ownServersOnly ? { ownServersOnly: true as const } : {}),
       ...(input.review || parent?.meta.review ? { review: true as const } : {}),
       status: "queued",
       recap: "",
@@ -1996,6 +2005,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       ...(parent.meta.worktree !== undefined ? { worktree: parent.meta.worktree } : {}),
       model: { ...parent.meta.model },
       ...(parent.meta.localOnly ? { localOnly: true as const } : {}),
+      ...(parent.meta.ownServersOnly ? { ownServersOnly: true as const } : {}),
       ...(parent.meta.review ? { review: true as const } : {}),
       // The parent's mode, now and whenever it changes (`setPermissionMode`).
       permissionMode: parent.meta.permissionMode,
@@ -2736,6 +2746,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       // Only the one known origin (CLI-234), and only on a root session.
       if (meta.origin !== undefined && (meta.origin !== "cli" || meta.parentId !== null)) delete meta.origin;
       if (meta.localOnly !== undefined && meta.localOnly !== true) delete meta.localOnly;
+      if (meta.ownServersOnly !== undefined && meta.ownServersOnly !== true) delete meta.ownServersOnly;
       if (meta.review !== undefined && meta.review !== true) delete meta.review;
       if (meta.status === "running" || meta.status === "queued" || meta.status === "waiting") {
         meta.status = "stopped";
@@ -4567,10 +4578,11 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
 
   /**
    * The method for this session: a local-only one (REL-240, codex round 2) always gets the summary by its own model, which
-   * `prepareRun` holds to a local connection; another method (Jev) sends the history through a client of its own.
+   * `prepareRun` holds to this Mac; another method (Jev) sends the history through a client of its own. So does a session
+   * held to local connections (CONN-252): naming a server of the local network sends the code there, not to the cloud.
    */
   private methodFor(s: LiveSession): CompactionMethod {
-    return s.meta.localOnly ? this.defaultMethod : this.method();
+    return s.meta.localOnly || s.meta.ownServersOnly ? this.defaultMethod : this.method();
   }
 
   /** A run ended with `compact` commands it did not get to: they run now, or fail when the turn was stopped. */
@@ -4782,8 +4794,9 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
   private replyLimit(s: LiveSession): number | undefined {
     const model = s.agent.state.model;
     // With reasoning on, pi's Anthropic and Bedrock requests add the thinking budget to the reply length (codex round
-    // 1): the limit the request asked for is not known here.
-    if (s.run?.reasoning && (model.api === "anthropic-messages" || model.api === "bedrock-converse-stream")) return undefined;
+    // 1): the limit the request asked for is not known here. A model with adaptive thinking gets the reply length as it is
+    // (REL-242).
+    if (s.run?.reasoning && (model.api === "anthropic-messages" || model.api === "bedrock-converse-stream") && !adaptiveThinking(model)) return undefined;
     if (s.run?.maxTokens !== undefined) return s.run.maxTokens;
     return model.maxTokens > 0 ? Math.min(model.maxTokens, PI_MAX_TOKENS_CAP) : undefined;
   }
@@ -6591,6 +6604,8 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     const prompt = this.opts.systemPrompt;
     if (typeof prompt !== "function") return undefined;
     const ctx = this.promptContext(s);
+    // A read-only review (REL-242): a prompt of its own, with the tools it has now (`composeTools` set them).
+    if (s.meta.review) return prompt({ ...ctx, reviewTools: s.agent.state.tools.map((t) => t.name) });
     if (this.opts.toolGroups) {
       const available = this.availableGroups(s);
       const given = enabledByResult(messages);
@@ -6612,11 +6627,10 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       ...roleOfPrompt(s.meta, this.switchableRoles(s).length > 0),
       ...(s.memory !== undefined ? { memory: s.memory } : {}),
       ...(s.meta.chat && this.opts.chatIndex ? { search: true } : {}),
-      ...(s.webOn && !s.meta.review ? { web: true } : {}),
-      // A review session (REL-241) has none of these tools: its prompt does not offer them.
-      ...(this.opts.browserTools === true && !s.subagent && !s.meta.review ? { browser: true } : {}),
-      ...(this.opts.canvasTools === true && !s.subagent && !s.meta.review ? { canvas: true } : {}),
-      ...(this.opts.imageTools === true && !s.meta.review ? { imageGen: true } : {}),
+      ...(s.webOn ? { web: true } : {}),
+      ...(this.opts.browserTools === true && !s.subagent ? { browser: true } : {}),
+      ...(this.opts.canvasTools === true && !s.subagent ? { canvas: true } : {}),
+      ...(this.opts.imageTools === true ? { imageGen: true } : {}),
     };
   }
 
@@ -7701,9 +7715,19 @@ export function taskReportText(o: TaskReportOrigin): string {
 export const REASONING_CUT_TEXT_MAX = 200;
 
 /**
+ * Whether pi asks `model` for adaptive thinking (REL-242): the model decides how much to think inside the reply length. The
+ * rule of `supportsAdaptiveThinking` in pi-ai's Anthropic and Bedrock providers (not exported there): the id, for Bedrock
+ * the name too (an inference profile's ARN does not name the model).
+ */
+export function adaptiveThinking(model: Model<any>): boolean {
+  const names = model.api === "bedrock-converse-stream" ? [model.id, model.name] : [model.id];
+  return names.some((n) => /(opus-4[-.][67]|sonnet-4[-.]6)/.test(model.api === "bedrock-converse-stream" ? n.toLowerCase().replace(/[\s_.:]+/g, "-") : n));
+}
+
+/**
  * The length cut of reply `m` that stopped at `length` (POLISH-243): its tokens (the server's count of its output, else
  * `limit`), and whether the limit went to reasoning (thinking, no tool call, at most `REASONING_CUT_TEXT_MAX` visible
- * characters). Undefined for a reply with a tool call: the turn went on with it, nothing ended there.
+ * characters). Reasoning a server left in the text (`<think>`, closed or cut) is thinking, not visible text (REL-242). Undefined for a reply with a tool call: the turn went on with it, nothing ended there.
  */
 export function replyLengthCut(m: AssistantMessage, limit: number | undefined): LengthCut | undefined {
   if (m.content.some((c) => c.type === "toolCall")) return undefined;
@@ -7718,17 +7742,24 @@ export function replyLengthCut(m: AssistantMessage, limit: number | undefined): 
     if (c.type === "text") text += c.text;
     else if (c.type === "thinking" && (c.thinking.trim() || c.thinkingSignature)) thought = true;
   }
-  if (thought && text.trim().length <= REASONING_CUT_TEXT_MAX) cut.reasoning = true;
+  const inline = splitInlineThinking(text);
+  if ((thought || inline.thinking) && inline.text.length <= REASONING_CUT_TEXT_MAX) cut.reasoning = true;
   return cut;
 }
 
-/** A saved length cut (POLISH-243) the client can read: records come from disk. */
+/** A saved length cut (POLISH-243) the client can read: records come from disk. One with a bad field is no cut (REL-242). */
 export function lengthCutOf(x: unknown): LengthCut | undefined {
   if (!x || typeof x !== "object" || Array.isArray(x)) return undefined;
   const c = x as { tokens?: unknown; reasoning?: unknown };
   const cut: LengthCut = {};
-  if (typeof c.tokens === "number" && Number.isSafeInteger(c.tokens) && c.tokens > 0) cut.tokens = c.tokens;
-  if (c.reasoning === true) cut.reasoning = true;
+  if (c.tokens !== undefined) {
+    if (typeof c.tokens !== "number" || !Number.isSafeInteger(c.tokens) || c.tokens <= 0) return undefined;
+    cut.tokens = c.tokens;
+  }
+  if (c.reasoning !== undefined) {
+    if (c.reasoning !== true) return undefined;
+    cut.reasoning = true;
+  }
   return cut;
 }
 
@@ -8488,7 +8519,7 @@ function placeOf(meta: Pick<SessionMeta, "scratch" | "chat">): { chat: true } | 
 
 /** The role part of a session's prompt context (ROLE-186): absent for a base role, so its prompt stays as it was. */
 function roleOfPrompt(meta: SessionMeta, canSwitch = false): { role?: string } {
-  const text = meta.role ? rolePrompt(meta.role, canSwitch) : "";
+  const text = meta.role ? rolePrompt(meta.role, canSwitch, meta.review === true) : "";
   return text ? { role: text } : {};
 }
 
@@ -8561,10 +8592,13 @@ function throwIfCancelled(signal: AbortSignal | undefined, deadline?: { at: numb
 
 /** What a run of a session must keep to (`SessionManagerOptions.prepareRun`). */
 export interface RunConstraints {
-  /** Only a local connection (REL-240, `SessionMeta.localOnly`): checked on the same settings the model is built from. */
+  /** Only a connection on this Mac (REL-240, `SessionMeta.localOnly`): checked on the same settings the model is built from. */
   localOnly?: boolean;
+  /** Only a local connection, on this Mac or on the local network (CONN-252, `SessionMeta.ownServersOnly`). */
+  ownServersOnly?: boolean;
 }
 
 function runConstraints(meta: SessionMeta): RunConstraints | undefined {
-  return meta.localOnly ? { localOnly: true } : undefined;
+  if (!meta.localOnly && !meta.ownServersOnly) return undefined;
+  return { ...(meta.localOnly ? { localOnly: true } : {}), ...(meta.ownServersOnly ? { ownServersOnly: true } : {}) };
 }

@@ -73,6 +73,15 @@
   font-size: 13.5px;
   line-height: 18px;
 }
+/* Under the URL: what 0.0.0.0 became, or that the address is not encrypted (CONN-252). */
+.note {
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.note[data-warn] {
+  color: var(--warn-text);
+}
 .result,
 .error {
   margin: 0;

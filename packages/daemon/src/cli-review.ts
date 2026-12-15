@@ -611,7 +611,7 @@ export async function runReview(
   try {
     if (!statSync(command.cwd).isDirectory()) throw new Error("not a directory");
   } catch {
-    io.err(`cli: --cwd is not a folder: ${command.cwd}\n`);
+    io.err(`gremlin: --cwd is not a folder: ${command.cwd}\n`);
     return fail({ target: null, model: null, sessionId: null, exitCode: EXIT.badArguments, errors: [{ code: "cwd_not_folder", params: { cwd: command.cwd } }] });
   }
   // Ctrl+C at any point of the review (REL-241): one handler from here to the end, so the review always ends with its
@@ -639,7 +639,7 @@ async function reviewSteps(
   let target: ReviewTarget | undefined;
   /** Ctrl+C came (REL-241): the review's `interrupted` failure, whatever step it came in. */
   const interrupted = (where: string, sessionId: string | null, model: string | null): number => {
-    io.err(`cli: interrupted ${where}\n`);
+    io.err(`gremlin: interrupted ${where}\n`);
     return fail({ target: target?.label ?? command.target ?? null, model, sessionId, exitCode: EXIT.interrupted, errors: [{ code: "interrupted" }] });
   };
   try {
@@ -648,11 +648,11 @@ async function reviewSteps(
     target = await resolveReviewTarget(command.cwd, command.target, command.base, { ...(deadline !== undefined ? { deadline } : {}), now, signal });
   } catch (e) {
     if (e instanceof ReviewInterruptedError) {
-      io.err("cli: interrupted while git worked out the target\n");
+      io.err("gremlin: interrupted while git worked out the target\n");
       return fail({ target: command.target ?? null, model: command.model ?? null, sessionId: null, exitCode: EXIT.interrupted, errors: [{ code: "interrupted" }] });
     }
     if (e instanceof ReviewTimeoutError) {
-      io.err(`cli: timeout after ${command.timeoutSec}s while git worked out the target\n`);
+      io.err(`gremlin: timeout after ${command.timeoutSec}s while git worked out the target\n`);
       return fail({ target: command.target ?? null, model: command.model ?? null, sessionId: null, exitCode: EXIT.timeout, errors: [{ code: "timeout", params: { seconds: command.timeoutSec } }] });
     }
     if (e instanceof ReviewTargetError) {
@@ -671,7 +671,7 @@ async function reviewSteps(
     fail({ target: target.label, model, sessionId, exitCode: EXIT.timeout, errors: [{ code: "timeout", params: { seconds: command.timeoutSec } }] });
   const firstLeft = remaining();
   if (firstLeft === 0) {
-    io.err(`cli: timeout after ${command.timeoutSec}s\n`);
+    io.err(`gremlin: timeout after ${command.timeoutSec}s\n`);
     return timedOut(null, command.model ?? null);
   }
   const first = await run({
@@ -684,9 +684,9 @@ async function reviewSteps(
     machine: "json",
     ...(command.model ? { model: command.model } : {}),
     ...(command.connectionId ? { connectionId: command.connectionId } : {}),
-    // No --connection: only a local default connection (REL-240, docs/prd/cli.md Decisions). A named local one holds the
-    // session to local connections too, so no compaction goes through a cloud provider (REL-241); a named cloud one is
-    // the opt-in. The daemon keeps the hold for the repair turn (`SessionMeta.localOnly`).
+    // No --connection: only a default connection on this Mac (REL-240, CONN-252, docs/prd/cli.md Decisions). A named one
+    // on this Mac holds the session here too, so no compaction goes through a cloud provider (REL-241); any other named
+    // one is the opt-in. The daemon keeps the hold for the repair turn (`SessionMeta.localOnly`).
     localOnly: true,
     // Read-only review tools only, for both turns (REL-241, review-tools.ts): no `memory_write`, no MCP, no web.
     review: true,
@@ -707,7 +707,7 @@ async function reviewSteps(
   };
   const checked = parseReviewReply(first.result.text);
   if (checked.ok) return answer(checked.findings, checked.summary, first.result);
-  io.err(`cli: the review is not valid JSON (${checked.problem}): asking the model once to repair it\n`);
+  io.err(`gremlin: the review is not valid JSON (${checked.problem}): asking the model once to repair it\n`);
   const left = remaining();
   if (left === 0) return timedOut(sessionId, modelOf(first.result));
   if (!sessionId) return fail({ target: target.label, model: modelOf(first.result), sessionId, exitCode: EXIT.error, errors: [{ code: "review_invalid_json", detail: checked.problem, raw: first.result.text }] });

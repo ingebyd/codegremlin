@@ -36,6 +36,8 @@ export function watchRunErrors(client: DaemonClient): () => void {
     for (const e of st.errors) {
       if (e.id <= seen) continue;
       seen = e.id;
+      // A resume the stop dropped before it began (REL-242): the user's own stop, not a failure to show.
+      if (e.command === "resume" && e.error.code === "aborted") continue;
       if ((e.command === "abort" || e.command === "resume") && e.sessionId !== undefined) {
         const status = st.sessions.find((x) => x.id === e.sessionId)?.status;
         setRunError(e.sessionId, { command: e.command, error: e.error, status });

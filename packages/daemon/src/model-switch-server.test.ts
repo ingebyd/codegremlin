@@ -259,6 +259,23 @@ describe("setModel over the socket", () => {
     expect(m.snapshot(s.id).map((x) => x.role)).toEqual(["user", "assistant", "modelChange"]);
   });
 
+  test("an abort drops a resume waiting behind a model change: the asking client gets an error with its reqId (REL-242)", async () => {
+    const c = conns();
+    const { manager: m, client } = await start([c.local, { ...c.local, id: "slow" }], { local: ["m"], slow: ["m"] }, { slow: 300 });
+    cloud.queues.chat!.push(CHAT_REASONING, CHAT_REASONING);
+    const s = await m.create({ cwd: root, prompt: "hi", model: "m", connectionId: "local", inPlace: true });
+    await settled(m, s.id);
+    (m as unknown as { setStatus(s: unknown, st: string): void }).setStatus((m as unknown as { require(id: string): unknown }).require(s.id), "stopped");
+    client.send({ t: "setModel", reqId: "change", id: s.id, connectionId: "slow", modelId: "m" });
+    client.send({ t: "resume", reqId: "r", id: s.id });
+    client.send({ t: "abort", reqId: "a", id: s.id });
+    expect(await client.waitFor("error", (x) => x.reqId === "r", 5000)).toMatchObject({ code: "aborted" });
+    await Bun.sleep(50);
+    expect(client.received.some((x) => x.t === "resumed")).toBe(false);
+    expect(cloud.seen).toHaveLength(1);
+    expect(m.get(s.id)!.status).toBe("stopped");
+  });
+
   test("errors by code: unknown session and connection, a model the server does not list, no key, a cloud model not in the catalog", async () => {
     const c = conns();
     const { manager: m, client } = await start([c.local, c.oa, c.nokey], { local: ["m"], oa: [GPT], nokey: [GPT] });

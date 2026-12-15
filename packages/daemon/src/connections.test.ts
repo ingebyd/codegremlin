@@ -56,7 +56,7 @@ describe("connection rules (SPEC 4.1, 4.4)", () => {
     expect(connectionLimit({ id: "a", maxConcurrent: 0 })).toBe(1);
   });
 
-  test("kind: Anthropic and OpenAI are cloud; an OpenAI-compatible server is local only on a loopback host", () => {
+  test("kind: Anthropic and OpenAI are cloud; an OpenAI-compatible server is local by its address", () => {
     expect(kindOf({ id: "a", type: "openai" })).toBe("cloud");
     expect(kindOf({ id: "a", type: "lmstudio", url: "http://127.0.0.1:1234/v1" })).toBe("local");
     expect(kindOf({ id: "a", type: "openai-compatible", url: "http://localhost:8080/v1" })).toBe("local");

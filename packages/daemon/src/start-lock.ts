@@ -48,6 +48,20 @@ async function holderOf(path: string): Promise<number | null> {
   return Number.isInteger(pid) && pid > 0 ? pid : 0;
 }
 
+/**
+ * The pid the lock of `home` names: null when there is no lock, 0 when it names no process. Unlike the checks here it
+ * throws when the lock cannot be read (REL-242): the app must not stop a daemon without knowing who holds the lock.
+ */
+export async function startLockHolder(home: string): Promise<number | null> {
+  try {
+    const pid = Number((await readFile(join(home, START_LOCK), "utf8")).trim());
+    return Number.isInteger(pid) && pid > 0 ? pid : 0;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
 /** Whether the lock's holder is a live process that took it during this boot, and was running when the lock was written. */
 async function held(path: string, holder: number, signal?: AbortSignal): Promise<boolean> {
   if (holder <= 0 || !alive(holder)) return false;
@@ -156,8 +170,8 @@ function ownLock(path: string, pid: number): StartLock {
   return {
     async setHolder(next: number): Promise<void> {
       if ((await holderOf(path)) !== holder) return;
-      await replace(path, next).catch(() => {});
-      holder = next;
+      // Not written (an I/O error): the lock still names the holder before, and `release` still finds it (REL-242).
+      await replace(path, next).then(() => (holder = next), () => {});
     },
     async release(): Promise<void> {
       if ((await holderOf(path)) === holder) await unlink(path).catch(() => {});

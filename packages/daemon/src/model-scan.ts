@@ -5,9 +5,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { typeOf, urlOf, type ConnectionConfig } from "./connections.ts";
 import { DaemonError } from "./errors.ts";
+import { limitedJson, within } from "./http-body.ts";
 import { bearer, guessedWindow, portOf, positiveInt, probeModels, type ModelsProbe } from "./models.ts";
 import { omlxStatus, withOmlxState } from "./omlx.ts";
 import type { ModelCapabilities, ModelInfo, ModelInstance, ServerHint } from "./protocol.ts";
+import { placeOf } from "./server-place.ts";
 
 /** Desktop apps whose server the daemon can tell is installed but off. */
 export type ServerApp = "lmstudio" | "llama.app";
@@ -26,15 +28,9 @@ export function isInstalled(app: ServerApp): boolean {
   return installPaths(app).some((p) => existsSync(p));
 }
 
-const LOOPBACK = /^(127(\.\d+){3}|localhost|\[::1\])$/i;
-
 /** A loopback URL: an app installed here may be the server behind it. */
 export function isLoopbackUrl(url: string): boolean {
-  try {
-    return LOOPBACK.test(new URL(url).hostname);
-  } catch {
-    return false;
-  }
+  return placeOf(url) === "mac";
 }
 
 /** Hint for a server of `type` at `url` that does not answer at all, when its app is installed here. */
@@ -124,13 +120,13 @@ type NativeList =
   | { kind: "unreachable" };
 
 /** `GET /api/v1/models` of LM Studio (0.4+). With a key a redirect is never followed. */
-export async function lmStudioList(url: string, apiKey: string | undefined, timeoutMs: number): Promise<NativeList> {
+export async function lmStudioList(url: string, apiKey: string | undefined, timeoutMs: number, signal?: AbortSignal): Promise<NativeList> {
   let res: Response;
   try {
     res = await fetch(`${serverRoot(url)}/api/v1/models`, {
       headers: bearer(apiKey),
       redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: within(timeoutMs, signal),
     });
   } catch {
     return { kind: "unreachable" };
@@ -139,7 +135,7 @@ export async function lmStudioList(url: string, apiKey: string | undefined, time
     await res.body?.cancel().catch(() => {});
     return { kind: "auth" };
   }
-  const body = res.ok ? record(await res.json().catch(() => null)) : (await res.body?.cancel().catch(() => {}), undefined);
+  const body = res.ok ? record(await limitedJson(res)) : (await res.body?.cancel().catch(() => {}), undefined);
   if (!body || !Array.isArray(body.models)) return { kind: "other" };
   const models: ModelInfo[] = [];
   for (const m of body.models) {

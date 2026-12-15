@@ -4,8 +4,8 @@
 // (`DaemonUpgrade`) runs on fakes.
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, writeFileSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -166,6 +166,84 @@ describe("DaemonController.upgrade", () => {
     expect(await c.upgrade()).toMatchObject({ state: "ready", connection: { owned: true } });
     expect(lockedAtCheck.length).toBeGreaterThan(0);
     expect(lockedAtCheck.every(Boolean)).toBe(true);
+  });
+
+  test("REL-242: a `gremlin` that takes the freed lock first starts the daemon; the app attaches to it and starts none", async () => {
+    const old = await oldDaemon(undefined);
+    const entry = await newDaemon();
+    const cliPort = await freePort();
+    let cli: ChildProcess | null = null;
+    const c = controller({
+      appVersion: "0.11.0",
+      entry,
+      bun: process.execPath,
+      // Runs between the old daemon's exit and the app's start: the waiting CLI is faster.
+      drain: async () => ({
+        kind: "drained",
+        release: () => {
+          expect(processAlive(old.pid)).toBe(false);
+          cli = spawn(process.execPath, [entry], { env: { ...process.env, GREMLIN_HOME: home, GREMLIN_PORT: String(cliPort), GREMLIN_TOKEN: "cli-token" }, stdio: "ignore" });
+          children.push(cli);
+          writeFileSync(join(home, "daemon-start.lock"), String(cli.pid));
+        },
+      }),
+    });
+    await c.start();
+    const status = await c.upgrade();
+    expect(status).toMatchObject({ state: "ready", connection: { owned: false, port: cliPort, token: "cli-token", pid: cli!.pid } });
+    expect((await readFile(join(home, "daemon-start.lock"), "utf8")).trim()).toBe(String(cli!.pid));
+  });
+
+  test("REL-242: the lock names the old daemon before the idle checks: nothing but the signal follows the last one", async () => {
+    const old = await oldDaemon(undefined);
+    const holders: string[] = [];
+    const c = controller({
+      appVersion: "0.11.0",
+      entry: await newDaemon(),
+      bun: process.execPath,
+      foreignClients: async () => (holders.push(await readFile(join(home, "daemon-start.lock"), "utf8")), 0),
+    });
+    await c.start();
+    expect(await c.upgrade()).toMatchObject({ state: "ready", connection: { owned: true } });
+    expect(holders).toEqual([String(old.pid), String(old.pid)]);
+    // Refused by a check: the lock does not stay behind.
+    await c.stop();
+    await rm(join(home, "daemon-start.lock"), { force: true });
+    const again = await oldDaemon(undefined);
+    const d = controller({ appVersion: "0.11.0", entry: await newDaemon(), bun: process.execPath, foreignClients: async () => 1 });
+    await d.start();
+    expect(d.outdated).toBe(true);
+    await d.upgrade();
+    expect(processAlive(again.pid)).toBe(true);
+    expect(existsSync(join(home, "daemon-start.lock"))).toBe(false);
+  });
+
+  test("REL-242: the lock cannot be taken or read, or another launcher has it: the old daemon is kept, a later try replaces it", async () => {
+    const old = await oldDaemon(undefined);
+    const c = controller({ appVersion: "0.11.0", entry: await newDaemon(), bun: process.execPath });
+    const before = await c.start();
+    const lock = join(home, "daemon-start.lock");
+    const kept = async () => {
+      expect(await c.upgrade()).toEqual(before);
+      expect(processAlive(old.pid)).toBe(true);
+    };
+    // The folder cannot be written.
+    await chmod(home, 0o500);
+    try {
+      await kept();
+    } finally {
+      await chmod(home, 0o700);
+    }
+    // The lock cannot be read.
+    await mkdir(lock);
+    await kept();
+    await rm(lock, { recursive: true });
+    // This test's process stands for a launcher that holds it.
+    await writeFile(lock, String(process.pid));
+    await kept();
+    await rm(lock);
+    expect(await c.upgrade()).toMatchObject({ state: "ready", connection: { owned: true } });
+    expect(processAlive(old.pid)).toBe(false);
   });
 
   test("an attached daemon of an older version stops and the app's own takes its port and token", async () => {

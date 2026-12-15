@@ -381,12 +381,12 @@ function WaitingRemoveButton({ sessionId, waitingId }: { sessionId: string; wait
   );
 }
 
-/** The short line after a removal the daemon refused (POLISH-244): the message stays as sent. */
+/** The short line after a removal the daemon refused (POLISH-244): the message stays as sent; or could not save (REL-242). */
 function RemoveNoticeLine({ code }: { code: RemoveNotice["code"] }) {
   const { t } = useTranslation();
   return (
     <div className={s.waitingRemoveNotice} data-waiting-remove-notice role="status">
-      {t(code === "taken" ? "waitingRemove.taken" : "waitingRemove.failed")}
+      {t(`waitingRemove.${code}`)}
     </div>
   );
 }

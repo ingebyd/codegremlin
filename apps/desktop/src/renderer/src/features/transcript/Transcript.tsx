@@ -54,7 +54,7 @@ import { useQuestionActions } from "@/features/questions/connected";
 import { ChipProposalContext } from "@/features/chip-proposal/ChipProposalCard";
 import { useChipProposalActions } from "@/features/chip-proposal/connected";
 import { TurnSummaryContext, type TurnSummaryActions } from "@/features/turn-summary/TurnSummaryBlock";
-import { useOpenSummaries, useSummaryAnswers } from "@/features/turn-summary/answers";
+import { answerTakenBack, useOpenSummaries, useSummaryAnswers } from "@/features/turn-summary/answers";
 import { TurnChangesContext, type TurnChangesActions } from "@/features/turn-changes/TurnChangesBlock";
 import { useChangesOpenable } from "@/features/changes/Changes";
 import { changesActions } from "@/features/changes/store";
@@ -300,6 +300,24 @@ export function Transcript({ sessionId }: TranscriptProps) {
   // Sent replies whose refusal is still heard (POLISH-084), by request id: one listener for all of them, the
   // oldest forgotten past a few (an accepted prompt gets no answer to end its watch).
   const replyWatches = useRef(new Map<string, (error: ClientError) => void>());
+  // The turn summary's option sent at once (no queue), until its message is taken back (REL-242).
+  const answerWatch = useRef<{ option: string; sentAt: number; onTakenBack: () => void } | null>(null);
+  useEffect(() => {
+    let seen = client.getState().waitingRemoval?.seq ?? 0;
+    const unsubscribe = client.subscribe(() => {
+      const st = client.getState();
+      if ((st.waitingRemoval?.seq ?? 0) <= seen) return;
+      seen = st.waitingRemoval!.seq;
+      const answer = answerWatch.current;
+      if (!answer || !answerTakenBack(st, sessionId, answer)) return;
+      answerWatch.current = null;
+      answer.onTakenBack();
+    });
+    return () => {
+      unsubscribe();
+      answerWatch.current = null;
+    };
+  }, [client, sessionId]);
   useEffect(() => {
     const watches = replyWatches.current;
     let seen = client.getState().errors.reduce((m, e) => Math.max(m, e.id), 0);
@@ -388,12 +406,14 @@ export function Transcript({ sessionId }: TranscriptProps) {
           const summary = openSummary;
           useQueueStore.getState().add(sessionId, option, undefined, {
             answers: summary,
-            onSent: (reqId) => useSummaryAnswers.getState().mark(sessionId, { summary, option, reqId }),
+            onSent: (reqId) => useSummaryAnswers.getState().mark(sessionId, { summary, option, reqId, sentAt: Date.now() }),
           });
           return "queued";
         }
+        const sentAt = Date.now();
         const reqId = client.prompt(sessionId, option);
         if (reqId === null) return false;
+        answerWatch.current = { option, sentAt, onTakenBack: onRejected };
         const watches = replyWatches.current;
         watches.set(reqId, () => onRejected());
         while (watches.size > MAX_REPLY_WATCHES) watches.delete(watches.keys().next().value!);

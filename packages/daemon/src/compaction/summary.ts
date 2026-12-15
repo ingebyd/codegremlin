@@ -169,12 +169,18 @@ function findLastIndex<T>(list: readonly T[], pred: (x: T) => boolean): number {
 
 /** The answer text of a reply, without inline reasoning (`<think>` blocks some servers leave in the text). */
 function replyText(reply: AssistantMessage): string {
-  return reply.content
+  const text = reply.content
     .filter((c) => c.type === "text")
     .map((c) => (c as { text: string }).text)
-    .join("")
-    .replace(/<think>[\s\S]*?(<\/think>|$)/g, "")
-    .trim();
+    .join("");
+  return splitInlineThinking(text).text;
+}
+
+/** `text` without the reasoning some servers leave in it (`<think>` blocks, the last one maybe not closed), and that reasoning. */
+export function splitInlineThinking(text: string): { text: string; thinking: string } {
+  let thinking = "";
+  const rest = text.replace(/<think>([\s\S]*?)(?:<\/think>|$)/g, (_m, t: string) => ((thinking += t), ""));
+  return { text: rest.trim(), thinking: thinking.trim() };
 }
 
 /** One message as text for the summary request; a tool result keeps at most about `resultTokens`. */

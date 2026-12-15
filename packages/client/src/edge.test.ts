@@ -434,6 +434,28 @@ describe("edge cases", () => {
     expect(client.getState().errors.map((e) => e.command)).toEqual([undefined, "prompt"]);
   });
 
+  test("REL-242: a later command's answer does not settle an earlier prompt or resume: its late error keeps its request", async () => {
+    const { client, sockets } = scripted();
+    client.start();
+    const ws = sockets[0]!;
+    ws.open();
+    ws.serve({ ...INIT, protocolVersion: 60 } as ServerMessage);
+    // Held by the daemon behind a model change; the removal sent after it is answered first.
+    const prompt = client.prompt("s1", "the draft")!;
+    client.resume("s1");
+    const resume = ws.sent.findLast((m) => m.t === "resume")!.reqId as string;
+    const removed = client.removeWaiting("s1", "w1");
+    const reqId = ws.sent.findLast((m) => m.t === "waiting.remove")!.reqId as string;
+    ws.serve({ t: "waitingRemoved", reqId, id: "s1", waitingId: "w1", text: "other" });
+    expect(await removed).toEqual({ text: "other", images: [] });
+    ws.serve({ t: "error", reqId: prompt, code: "worktree_missing", params: { id: "s1" } });
+    ws.serve({ t: "error", reqId: resume, code: "not_resumable", params: { id: "s1" } });
+    expect(client.getState().errors).toMatchObject([
+      { command: "prompt", sessionId: "s1", reqId: prompt },
+      { command: "resume", sessionId: "s1", reqId: resume },
+    ]);
+  });
+
   test("a second delete of the same session shares the first one's outcome", async () => {
     const { client, sockets } = scripted();
     client.start();

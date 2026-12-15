@@ -236,6 +236,54 @@ describe("connected", () => {
     expect(option("Коммит").getAttribute("aria-pressed")).toBe("false");
   });
 
+  describe("REL-242: the answer taken back while it waited", () => {
+    const answer = (timestamp: number, waitingId: string): ChatMessage => ({ role: "user", text: "Коммит", timestamp, waitingId });
+    const disabled = (name: string) => (option(name) as HTMLButtonElement).disabled;
+
+    test("sent at once: the buttons are active again, the choice is not marked", async () => {
+      const d = new FakeDaemon({ sessions: [session({ status: "done" })], messages: { s1: turn(FULL) } });
+      await mount(d);
+      fireEvent.click(option("Коммит"));
+      await settle();
+      const mine = answer(Date.now(), "w1");
+      const same = answer(Date.now() + 1, "w2");
+      await d.push({ t: "waiting", id: "s1", messages: [mine, same] });
+      // Another message, then one with the same words: the answer still waits.
+      await d.push({ t: "waiting", id: "s1", messages: [mine, same], removed: { role: "user", text: "другое", timestamp: Date.now() } });
+      await d.push({ t: "waiting", id: "s1", messages: [mine], removed: same });
+      expect(disabled("Не сейчас")).toBe(true);
+      await d.push({ t: "waiting", id: "s1", messages: [], removed: mine });
+      expect(disabled("Коммит")).toBe(false);
+      expect(disabled("Не сейчас")).toBe(false);
+      expect(option("Коммит").getAttribute("aria-pressed")).toBe("false");
+      fireEvent.click(option("Не сейчас"));
+      await settle();
+      expect(d.of("prompt").map((m) => m.text)).toEqual(["Коммит", "Не сейчас"]);
+    });
+
+    test("sent from the queue: its mark goes, also while the transcript is not shown", async () => {
+      const d = new FakeDaemon({ sessions: [session({ status: "done" })] });
+      render(
+        <DaemonProvider client={d.client}>
+          <QueueDispatcher />
+        </DaemonProvider>,
+      );
+      await settle();
+      act(() => useSummaryAnswers.getState().mark("s1", { summary: "x", option: "Коммит", reqId: "r1", sentAt: Date.now() }));
+      await d.push({ t: "waiting", id: "s2", messages: [], removed: answer(Date.now(), "w1") });
+      expect(useSummaryAnswers.getState().sent).toHaveProperty("s1");
+      // The same words taken back while the answer still waits, with the transcript closed (codex round 1).
+      await d.push({ t: "waiting", id: "s1", messages: [answer(Date.now(), "w1")], removed: answer(Date.now(), "w2") });
+      expect(useSummaryAnswers.getState().sent).toHaveProperty("s1");
+      // A picture with the same words is not a copy of the answer (codex round 2).
+      const picture = { ...answer(Date.now(), "w3"), images: [{ name: "a.png", mimeType: "image/png", bytes: 3 }] } as ChatMessage;
+      await d.push({ t: "waiting", id: "s1", messages: [], removed: picture });
+      expect(useSummaryAnswers.getState().sent).toHaveProperty("s1");
+      await d.push({ t: "waiting", id: "s1", messages: [picture], removed: answer(Date.now(), "w1") });
+      expect(useSummaryAnswers.getState().sent).toEqual({});
+    });
+  });
+
   describe("POLISH-221: while the turn still runs the option joins the composer's queue", () => {
     /** The bug's turn: `turn_summary` called beside a long tool that is still running. */
     const runningTurn: ChatMessage[] = [

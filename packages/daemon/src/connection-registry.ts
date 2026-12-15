@@ -19,6 +19,7 @@ import { DaemonError } from "./errors.ts";
 import { checkKey, type KeyStore } from "./keystore.ts";
 import { LOCAL_CONNECTION_ID } from "./models.ts";
 import type { ConnectionInfo, ConnectionInput } from "./protocol.ts";
+import { connectableUrl } from "./server-place.ts";
 
 /** Same type and the same origin (scheme, host, port) in effect: a stored key may go there. */
 function sameServer(a: ConnectionConfig, b: ConnectionConfig): boolean {
@@ -90,7 +91,11 @@ export class ConnectionRegistry {
 
   private readonly keys: KeyStore;
 
-  private constructor(private readonly opts: ConnectionRegistryOptions) {
+  private readonly opts: ConnectionRegistryOptions;
+
+  private constructor(opts: ConnectionRegistryOptions) {
+    // `GREMLIN_LLM_URL=http://0.0.0.0:...` means this Mac, as a typed address does (CONN-252).
+    this.opts = { ...opts, llmUrl: connectableUrl(opts.llmUrl) };
     this.keys = opts.keys ?? NO_KEYS;
   }
 

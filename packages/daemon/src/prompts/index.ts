@@ -5,6 +5,7 @@ import { join } from "node:path";
 // Embedded at build time: the daemon compiled into one executable (`bun build --compile`) has no
 // files next to it, so the shipped templates come from the bundle, not from disk.
 import chatText from "./chat.md" with { type: "text" };
+import reviewText from "./review.md" with { type: "text" };
 import scriptText from "./script.md" with { type: "text" };
 import systemText from "./system.md" with { type: "text" };
 import browserDoc from "./groups/browser.md" with { type: "text" };
@@ -39,6 +40,8 @@ const LEGACY_DOC_ORDER: readonly ToolGroupName[] = ["tasks", "drawing", "canvas"
 export const SYSTEM_PROMPT_PATH = join(import.meta.dir, "system.md");
 /** The system prompt of a chat session (POLISH-113): no folder; file tools with full paths only (POLISH-222). */
 export const CHAT_PROMPT_PATH = join(import.meta.dir, "chat.md");
+/** The system prompt of a read-only review session (REL-242): only the tools such a session has. */
+export const REVIEW_PROMPT_PATH = join(import.meta.dir, "review.md");
 /** Added to the system prompt in Code Mode (MCP-050): how to find MCP tools and call them from `script`. */
 export const CODE_MODE_PROMPT_PATH = join(import.meta.dir, "script.md");
 
@@ -87,6 +90,7 @@ export interface PromptVars {
 const EMBEDDED: Record<string, string> = {
   [SYSTEM_PROMPT_PATH]: systemText,
   [CHAT_PROMPT_PATH]: chatText,
+  [REVIEW_PROMPT_PATH]: reviewText,
   [CODE_MODE_PROMPT_PATH]: scriptText,
 };
 
@@ -181,6 +185,11 @@ export interface PromptContext {
    * empty (a base role): the prompt is as without roles.
    */
   role?: string;
+  /**
+   * A read-only review session (REL-242): the names of the tools it has (review-tools.ts). Its prompt is `review.md` with
+   * the lines of these tools only; nothing of the ordinary prompt, the groups or Code Mode goes in.
+   */
+  reviewTools?: readonly string[];
 }
 
 /** The rules of group `name` for a session like `ctx` (TOOL-173): what `tools_enable` returns. */
@@ -224,7 +233,14 @@ export function systemPromptBuilder(
   // A chat session (POLISH-113) has a prompt of its own: nothing about files, folders or a repository.
   const chat = loadPromptTemplate(chatPath);
   const chatWithCode = insertSection(chat, code);
+  const review = loadPromptTemplate(REVIEW_PROMPT_PATH);
   return (ctx) => {
+    if (ctx.reviewTools) {
+      const has = new Set(ctx.reviewTools);
+      const own = review.replace(/^- `(\w+)`:.*\n/gm, (line, name: string) => (has.has(name) ? line : ""));
+      const text = renderPrompt(own, { cwd: ctx.cwd, memory: ctx.memory });
+      return ctx.role?.trim() ? insertSection(text, ctx.role).trimEnd() : text;
+    }
     const { cwd, isChip, subagent, editMode, codeMode, scratch, chat: isChat, memory, search, web, browser } = ctx;
     const groups = ctx.groups?.map((g) => `- \`${g.name}\`: ${g.line}`).join("\n");
     const groupDocs = docsOf(ctx);

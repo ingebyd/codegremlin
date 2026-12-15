@@ -277,7 +277,7 @@ export type TranscriptItem =
   /** Something another feature draws in the column (the stand puts later tasks' blocks here). */
   | { kind: "custom"; key: string; node: ReactNode }
   /** A removal of a waiting message the daemon refused (POLISH-244): a short line at the end for a few seconds. */
-  | { kind: "waitingRemoveNotice"; key: string; code: "taken" | "failed" }
+  | { kind: "waitingRemoveNotice"; key: string; code: "taken" | "failed" | "unsaved" }
   /**
    * A message the model has not read yet (POLISH-121): after everything else, muted, with «the model sees it
    * after the current reply». `item` is the message as it shows once read (a user message, a brief, a chip's report,

@@ -16,7 +16,7 @@ import { FakeDaemon, session, settle } from "./fakeDaemon.test-util";
 import { useQueueStore } from "./queue";
 import { QueueDispatcher } from "./QueueDispatcher";
 import { NewSessionChat } from "./NewSessionChat";
-import { matchSent, stopSession, useSentStore } from "./sent";
+import { matchSent, stopSession, trackSent, useSentStore } from "./sent";
 import { SessionComposer } from "./SessionComposer";
 
 const ru = createI18n("ru");
@@ -468,5 +468,78 @@ describe("REL-228", () => {
     expect(d.of("abort")).toHaveLength(2);
     expect(count("передумал")).toBe(0);
     expect(useSentStore.getState()).toEqual({ sent: {}, claims: {} });
+  });
+});
+
+describe("REL-242: a waiting message another client takes back", () => {
+  test("with another session open here: the sender's row goes; of two equal ones, one", async () => {
+    const d = await setup("running", [earlier], [session({ id: "s2", title: "Other" })]);
+    type("лишнее");
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    type("лишнее");
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    // Before the daemon's waiting copies came here the user opened another session.
+    await act(async () => {
+      await d.client.open("s2");
+    });
+    const copy = (timestamp: number, waitingId: string): ChatMessage => ({ role: "user", text: "лишнее", timestamp, waitingId });
+    const [first, second] = [copy(Date.now(), "w1"), copy(Date.now() + 1, "w2")];
+    await d.push({ t: "waiting", id: "s1", messages: [first, second] });
+    expect(useSentStore.getState().sent.s1).toHaveLength(2);
+    await d.push({ t: "waiting", id: "s1", messages: [second], removed: first });
+    expect(useSentStore.getState().sent.s1).toHaveLength(1);
+    await d.push({ t: "waiting", id: "s1", messages: [], removed: second });
+    expect(useSentStore.getState().sent.s1).toBeUndefined();
+    await act(async () => {
+      await d.client.open("s1");
+    });
+    await flush();
+    expect(count("лишнее")).toBe(0);
+  });
+
+  test("an equal message that waited before the send is taken back: the new one stays (codex round 1)", async () => {
+    const d = await setup("running", [earlier], [session({ id: "s2", title: "Other" })]);
+    const old: ChatMessage = { role: "user", text: "ещё раз", timestamp: Date.now(), waitingId: "w1" };
+    await d.push({ t: "waiting", id: "s1", messages: [old] });
+    type("ещё раз");
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await flush();
+    await d.push({ t: "waiting", id: "s1", messages: [], removed: old });
+    expect(useSentStore.getState().sent.s1).toHaveLength(1);
+  });
+
+  test("of two sends with the same words the removed one goes: by its pictures' sizes, then by time (codex round 2)", async () => {
+    const d = await setup("running", [earlier], [session({ id: "s2", title: "Other" })]);
+    await act(async () => {
+      await d.client.open("s2");
+    });
+    const picture = (data: string) => [{ name: "a.png", mimeType: "image/png", data }];
+    const now = Date.now();
+    const send = (sentAt: number, data?: string) => act(() => trackSent(d.client, "s1", "вот", data ? picture(data) : [], { reqId: null, sentAt, followUp: true }));
+    const removed = (timestamp: number, bytes?: number): ChatMessage => ({ role: "user", text: "вот", timestamp, ...(bytes ? { images: [{ name: "a.png", mimeType: "image/png", bytes }] } : {}) });
+    const left = () => useSentStore.getState().sent.s1;
+    // Both reached the daemon after the second send.
+    send(now - 500, "AAAA");
+    send(now - 400, "BBBBBBA=");
+    await d.push({ t: "waiting", id: "s1", messages: [], removed: removed(now, 3) });
+    expect(left()?.map((m) => m.images?.[0]?.data)).toEqual(["BBBBBBA="]);
+    await d.push({ t: "waiting", id: "s1", messages: [], removed: removed(now, 5) });
+    expect(left()).toBeUndefined();
+    send(now - 500);
+    send(now - 100);
+    await d.push({ t: "waiting", id: "s1", messages: [], removed: removed(now - 450) });
+    expect(left()?.map((m) => m.sentAt)).toEqual([now - 100]);
+  });
+
+  test("a removal from before the send, or of another message, takes nothing out", async () => {
+    const d = await setup("running", [earlier], [session({ id: "s2", title: "Other" })]);
+    await d.push({ t: "waiting", id: "s1", messages: [], removed: { role: "user", text: "лишнее", timestamp: Date.now() } });
+    type("лишнее");
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await act(async () => {
+      await d.client.open("s2");
+    });
+    await d.push({ t: "waiting", id: "s1", messages: [], removed: { role: "user", text: "другое", timestamp: Date.now() } });
+    expect(useSentStore.getState().sent.s1).toHaveLength(1);
   });
 });

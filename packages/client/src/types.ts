@@ -11,6 +11,7 @@ import type {
   ConnectionModels,
   ConnectorInfo,
   DiscoveredServer,
+  LanScan,
   ErrorCode,
   McpScope,
   McpServerInfo,
@@ -126,6 +127,7 @@ export type {
   ProfileCompat,
   ResponsesCompat,
   DiscoveredServer,
+  LanScan,
   ErrorCode,
   Isolation,
   MessageOrigin,
@@ -208,6 +210,8 @@ export interface SessionImage {
 export interface RemovedWaiting {
   text: string;
   images: SessionImage[];
+  /** The daemon could not save the session without it: after a daemon restart the message may come back (REL-242). */
+  saveFailed?: true;
 }
 
 /**
@@ -730,6 +734,8 @@ export interface ClientState {
    */
   modelLoads: Readonly<Record<string, ModelLoadState>>;
   discovery: DiscoveryState;
+  /** The search on the local network (`scanLan`); null: none since the daemon started. */
+  lanScan: LanScan | null;
   /** The open session's transcript, or null when none is open. */
   transcript: TranscriptState | null;
   /**
@@ -784,7 +790,21 @@ export interface ClientState {
    * relative to its drawings root and `seq`, which grows with every event. Null until one comes; live only.
    */
   canvasShow: CanvasShowAsk | null;
+  /**
+   * The last waiting message a client took back (REL-242, `removed` of the `waiting` event, protocol 60), of any session,
+   * open here or not; `seq` grows with every one. Null until one comes; live only.
+   */
+  waitingRemoval: WaitingRemoval | null;
   errors: readonly ErrorEntry[];
+}
+
+/** A waiting message some client took back (REL-242); its pictures come without their data. */
+export interface WaitingRemoval {
+  sessionId: string;
+  message: Extract<ChatMessage, { role: "user" }>;
+  /** The messages of the session that still wait after it. */
+  waiting: readonly ChatMessage[];
+  seq: number;
 }
 
 /** A canvas as the daemon answers it (CNV-169): its path relative to the session's drawings root, its version, the canvas. */

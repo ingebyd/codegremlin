@@ -285,5 +285,5 @@ export function denialText(d: Denial): string {
         ? `question "${d.question}"`
         : `role switch to ${d.to}`;
   const why = d.reason === "answer_deny" ? "--answer deny" : d.kind === "permission" ? "no one answers in a CLI run; widen the rights with --mode auto|bypass or --answer" : "no one answers in a CLI run";
-  return `cli: denied ${what} (${why})`;
+  return `gremlin: denied ${what} (${why})`;
 }

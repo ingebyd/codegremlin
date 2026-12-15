@@ -2,7 +2,7 @@
 // new and deleted files, a commit made during the turn, no git, a session without a folder, restart, protocol.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitOk } from "./git.ts";
@@ -121,6 +121,23 @@ describe("snapshots", () => {
     await writeFile(join(repo, "new.txt"), "n\nm\n");
     const after = await snapshotTree(repo);
     expect(brief(await turnChanges(repo, before!, after!))).toEqual(["new.txt:modified:+1:-0"]);
+  });
+
+  test("a change of the same size in the second the index was written is in every snapshot, also a later one (REL-242)", async () => {
+    // The same time, set by hand, for the file before and after the edit and for the index (and no look at the ctime):
+    // git's stat cache cannot tell the two apart, also in a build that compares nanoseconds (codex round 1).
+    await gitOk(repo, ["config", "core.trustctime", "false"]);
+    const at = Math.floor(Date.now() / 1000) - 10;
+    await writeFile(join(repo, "a.txt"), "1ne\ntwo\n");
+    await utimes(join(repo, "a.txt"), at, at);
+    await gitOk(repo, ["commit", "-q", "-a", "-m", "same second"]);
+    await writeFile(join(repo, "a.txt"), "1ne\nTWO\n");
+    await utimes(join(repo, "a.txt"), at, at);
+    await utimes(join(repo, ".git", "index"), at, at);
+    const before = await snapshotTree(repo);
+    const after = await snapshotTree(repo);
+    expect(await gitOk(repo, ["show", `${after}:a.txt`])).toBe("1ne\nTWO\n");
+    expect(await turnChanges(repo, before!, after!)).toEqual({ files: [], added: 0, deleted: 0 });
   });
 
   test("a repository with an external clean filter (Git LFS) gets no snapshot: the filter never runs (PANEL-095)", async () => {

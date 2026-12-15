@@ -5,11 +5,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AssistantMessage } from "@mariozechner/pi-ai";
+import type { AssistantMessage, Model } from "@mariozechner/pi-ai";
 import { localModel } from "./models.ts";
 import { PROTOCOL_VERSION, type ChatMessage, type SessionMeta } from "./protocol.ts";
 import { startServer, type DaemonServer } from "./server.ts";
-import { SessionManager, lengthCutOf, lengthCutText, replyLengthCut, subagentReportText, taskReportText, type SessionRecord } from "./sessions.ts";
+import type { RunSettings } from "./profiles.ts";
+import { SessionManager, adaptiveThinking, lengthCutOf, lengthCutText, replyLengthCut, subagentReportText, taskReportText, type SessionRecord } from "./sessions.ts";
+import { streamSimpleAnthropic } from "@mariozechner/pi-ai/anthropic";
 import { SessionStore } from "./store.ts";
 import { createFakeLlm, type FakeLlm } from "./testing/fake-llm.ts";
 import { TEST_TOKEN, TestClient } from "./testing/ws-client.ts";
@@ -49,14 +51,27 @@ describe("length cut: pure helpers", () => {
     expect(replyLengthCut(reply([{ type: "text", text: "" }]), 8192)).toEqual({ tokens: 8192 });
   });
 
+  test("reasoning left in the text (<think>) is reasoning, not visible text (REL-242)", () => {
+    const thinking = "x".repeat(24_000);
+    expect(replyLengthCut(reply([{ type: "text", text: `<think>${thinking}` }], 8192), 8192)).toEqual({ tokens: 8192, reasoning: true });
+    expect(replyLengthCut(reply([{ type: "text", text: `<think>${thinking}</think>\nSure, here` }], 8192), 8192)).toEqual({ tokens: 8192, reasoning: true });
+    // A real answer after it, or an empty block: an ordinary cut.
+    expect(replyLengthCut(reply([{ type: "text", text: `<think>${thinking}</think>${"a".repeat(201)}` }], 8192), 8192)).toEqual({ tokens: 8192 });
+    expect(replyLengthCut(reply([{ type: "text", text: "<think>\n</think>Half" }], 8192), 8192)).toEqual({ tokens: 8192 });
+  });
+
   test("a reply with a tool call is no cut: the turn went on with the call", () => {
     expect(replyLengthCut(reply([{ type: "text", text: "a" }, { type: "toolCall", id: "c", name: "read", arguments: {} }]), 8192)).toBeUndefined();
   });
 
   test("a saved cut is checked field by field", () => {
     expect(lengthCutOf({ tokens: 8192, reasoning: true })).toEqual({ tokens: 8192, reasoning: true });
-    expect(lengthCutOf({ tokens: -1, reasoning: "yes" })).toEqual({});
-    expect(lengthCutOf({ tokens: 1.5 })).toEqual({});
+    expect(lengthCutOf({})).toEqual({});
+    // A bad field: not a cut of unknown length, no cut at all (REL-242).
+    expect(lengthCutOf({ tokens: -1 })).toBeUndefined();
+    expect(lengthCutOf({ tokens: 1.5 })).toBeUndefined();
+    expect(lengthCutOf({ tokens: "8192" })).toBeUndefined();
+    expect(lengthCutOf({ tokens: 8192, reasoning: "yes" })).toBeUndefined();
     expect(lengthCutOf(null)).toBeUndefined();
     expect(lengthCutOf("cut")).toBeUndefined();
     expect(lengthCutOf([])).toBeUndefined();
@@ -139,6 +154,55 @@ async function snapshot(d: Awaited<ReturnType<typeof startDaemon>>, id: string):
   return (await d.client.waitFor("snapshot", (m) => m.id === id)).messages;
 }
 
+describe("length cut: the request's limit with reasoning on (REL-242)", () => {
+  const claude = (id: string): Model<"anthropic-messages"> => ({ ...localModel(id, 200_000, "http://llm.test"), api: "anthropic-messages", provider: "anthropic", reasoning: true, maxTokens: 64_000 }) as Model<"anthropic-messages">;
+
+  test("pi's own requests: only a model without adaptive thinking gets more than the reply length", async () => {
+    for (const id of ["claude-opus-4-7", "claude-opus-4-6-20260101", "claude-opus-4.6", "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"]) {
+      let sent: number | undefined;
+      const stream = streamSimpleAnthropic(claude(id), { messages: [{ role: "user", content: "hi", timestamp: 0 }] }, {
+        apiKey: "test",
+        reasoning: "medium",
+        maxTokens: 5000,
+        maxRetries: 0,
+        onPayload: (p) => {
+          sent = (p as { max_tokens: number }).max_tokens;
+          throw new Error("not sent");
+        },
+      });
+      await stream.result();
+      expect([id, sent]).toEqual([id, adaptiveThinking(claude(id)) ? 5000 : 5000 + 8192]);
+    }
+    const bedrock = { ...claude("arn:aws:bedrock:eu:1:application-inference-profile/x"), api: "bedrock-converse-stream" } as Model<any>;
+    expect(adaptiveThinking({ ...bedrock, name: "Claude Opus 4.7" })).toBe(true);
+    expect(adaptiveThinking({ ...bedrock, name: "Claude Sonnet 4.5" })).toBe(false);
+  });
+
+  for (const [id, cut] of [
+    ["claude-opus-4-7", { tokens: 5000 }],
+    ["claude-sonnet-4-5", {}],
+  ] as const) {
+    test(`${id}, no count from the server: ${"tokens" in cut ? "the limit is known" : "no number"}`, async () => {
+      const llm = createFakeLlm();
+      llm.reply({ text: ["Half"], length: true });
+      const manager = new SessionManager({
+        streamFn: llm.streamFn,
+        modelFactory: () => claude(id),
+        prepareRun: async () => ({ model: claude(id), run: { reasoning: true, editMode: "edit", maxTokens: 5000 } as RunSettings }),
+        toolsFactory: createTools,
+        taskTools: false,
+      });
+      try {
+        const s = await manager.create({ cwd: root, prompt: "go", model: id, inPlace: true });
+        for (let i = 0; i < 500 && manager.get(s.id)!.status !== "done"; i++) await Bun.sleep(5);
+        expect(manager.get(s.id)!.lengthCut).toEqual(cut);
+      } finally {
+        await manager.shutdown();
+      }
+    });
+  }
+});
+
 describe("length cut: the session manager", () => {
   test("protocol 58 says so", async () => {
     expect(PROTOCOL_VERSION).toBeGreaterThanOrEqual(58);
@@ -178,11 +242,13 @@ describe("length cut: the session manager", () => {
     const d = await startDaemon(llm);
     const first = await turn(d, "go");
     expect(first.lengthCut).toEqual({ tokens: 100 });
+    const seen = d.client.received.length;
     d.client.send({ t: "prompt", id: first.id, text: "продолжай" });
-    // Running: the cut of the finished turn is gone at once.
-    const running = await d.client.waitFor("session", (m) => m.session.id === first.id && m.session.status === "running");
-    expect(running.session.lengthCut).toBeUndefined();
-    const second = await d.client.waitFor("session", (m) => m.session.id === first.id && m.session.status === "done" && m.session.updatedAt > first.updatedAt);
+    const second = await d.client.waitFor("session", (m) => d.client.received.indexOf(m) >= seen && m.session.id === first.id && m.session.status === "done");
+    // Only the second turn's events (REL-242: the first turn's `running` never had a cut). Gone as soon as it runs.
+    const running = d.client.received.slice(seen).flatMap((m) => (m.t === "session" && m.session.id === first.id && m.session.status === "running" ? [m.session] : []));
+    expect(running.length).toBeGreaterThan(0);
+    expect(running.map((x) => x.lengthCut)).toEqual(running.map(() => undefined));
     expect(second.session.lengthCut).toBeUndefined();
     const list = assistants(await snapshot(d, first.id));
     expect(list.map((m) => m.lengthCut)).toEqual([{ tokens: 100 }, undefined]);

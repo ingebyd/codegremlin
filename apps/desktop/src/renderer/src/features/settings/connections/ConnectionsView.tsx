@@ -6,7 +6,8 @@
 import type { ReactNode } from "react";
 import { ChevronDown, ChevronRight, Radar } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { ConnectionInfo, ConnectionModels, DiscoveredServer, ModelInfo, ModelProfileEntry, ServerHint, ClientError } from "@code-gremlin/client";
+import { placeOf } from "@code-gremlin/client";
+import type { ConnectionInfo, ConnectionModels, DiscoveredServer, LanScan, ModelInfo, ModelProfileEntry, ServerHint, ClientError } from "@code-gremlin/client";
 import { profileContext } from "@/features/composer/catalog";
 import { useFormat } from "@/i18n/format";
 import { Button, Icon, type MenuEntry } from "@/ui";
@@ -39,6 +40,13 @@ export interface ConnectionsViewProps {
   models: Readonly<Record<string, ConnectionModels>>;
   /** Servers found on 127.0.0.1; those with `connectionId` are shown as their connection. */
   found: readonly DiscoveredServer[];
+  /** The search on the local network (CONN-252): its servers are listed, its progress while `lanStatus`. */
+  lan?: LanScan | null;
+  /** Show how the search on the local network goes, or how it ended. */
+  lanStatus?: boolean;
+  /** Absent: the daemon cannot look there (before protocol 61), no button. */
+  onFindLan?(): void;
+  onCancelLan?(): void;
   /** Installed servers that are off and have no connection. */
   hints: readonly ServerHint[];
   expanded: ReadonlySet<string>;
@@ -104,7 +112,9 @@ export function contextLabel(tokens: number): string {
 export function ConnectionsView(p: ConnectionsViewProps) {
   const { t } = useTranslation();
   const known = new Set(p.connections.map((c) => c.id));
-  const found = p.found.filter((x) => !x.connectionId || !known.has(x.connectionId));
+  const fresh = (list: readonly DiscoveredServer[]) => list.filter((x) => !x.connectionId || !known.has(x.connectionId));
+  const found = fresh(p.found);
+  const lanFound = fresh(p.lan?.servers ?? []);
   // A hint about a port that a found server or a connection to this computer already shows is left out.
   const shownPorts = new Set([...found.map((x) => x.port), ...p.connections.map(loopbackPort).filter((x): x is number => x !== null)]);
   const hints = p.hints.filter((h) => !shownPorts.has(Number(h.params?.port)));
@@ -120,6 +130,11 @@ export function ConnectionsView(p: ConnectionsViewProps) {
             <Button className={s.manual} onClick={p.onAddManual}>
               {t("settingsConnections.addManual")}
             </Button>
+            {p.onFindLan && (
+              <Button className={s.manual} disabled={p.lan?.state === "running"} onClick={p.onFindLan}>
+                {t("lan.find")}
+              </Button>
+            )}
             <Button variant="primary" icon={Radar} disabled={p.busy?.finding} onClick={p.onFindServers}>
               {t(p.busy?.finding ? "settingsConnections.findingServers" : "settingsConnections.findServers")}
             </Button>
@@ -131,6 +146,7 @@ export function ConnectionsView(p: ConnectionsViewProps) {
           {t("connectionKind.outdated")}
         </p>
       )}
+      {p.lan && p.lanStatus && <LanStatus scan={p.lan} onCancel={p.onCancelLan} />}
       {p.findError && (
         <p className={s.error} role="alert">
           {errorText(t, p.findError)}
@@ -144,11 +160,38 @@ export function ConnectionsView(p: ConnectionsViewProps) {
         {found.map((x) => (
           <FoundRow key={x.url} server={x} adding={p.busy?.adding?.has(x.url)} error={p.foundErrors?.[x.url]} onAdd={() => p.onAddFound(x)} />
         ))}
+        {lanFound.map((x) => (
+          <FoundRow key={x.url} server={x} lan adding={p.busy?.adding?.has(x.url)} error={p.foundErrors?.[x.url]} onAdd={() => p.onAddFound(x)} />
+        ))}
         {hints.map((h) => (
           <HintRow key={`${h.code}:${String(h.params?.port)}`} hint={h} />
         ))}
       </div>
       {p.defaults}
+    </div>
+  );
+}
+
+/** One line: how far the search on the local network is, with «Отменить», then what it ended with. */
+function LanStatus({ scan, onCancel }: { scan: LanScan; onCancel?(): void }) {
+  const { t } = useTranslation();
+  const count = scan.servers.length;
+  let text: string;
+  if (scan.state === "running") text = t("lan.running", { checked: scan.checked, total: scan.total });
+  else if (scan.state === "cancelled") text = count > 0 ? `${t("lan.cancelled")}. ${t("lan.found", { count })}` : t("lan.cancelled");
+  else if (count > 0) text = t("lan.found", { count });
+  else text = t(scan.networks.length === 0 ? "lan.noNetwork" : "lan.nothing");
+  return (
+    <div className={s.lanStatus}>
+      {/* The count changes several times a second: read out only how the search ended. */}
+      <p className={s.lanText} role="status" aria-live={scan.state === "running" ? "off" : "polite"}>
+        {text}
+      </p>
+      {scan.state === "running" && onCancel && (
+        <button type="button" className={s.link} onClick={onCancel}>
+          {t("lan.cancel")}
+        </button>
+      )}
     </div>
   );
 }
@@ -159,6 +202,7 @@ function Head({
   dot,
   name,
   url,
+  lan,
   state,
   warn,
   expanded,
@@ -168,6 +212,8 @@ function Head({
   dot: Dot;
   name: string;
   url: string;
+  /** The server is on another computer of the local network (CONN-252). */
+  lan?: boolean;
   state?: ReactNode;
   warn?: boolean;
   /** Absent: the row does not expand. */
@@ -197,6 +243,7 @@ function Head({
       <span className={s.dot} data-dot={dot} />
       <span className={s.name}>{name}</span>
       <span className={s.url}>{url}</span>
+      {lan && <span className={s.state}>{t("lan.place")}</span>}
       {state != null && (
         <span className={s.state} data-warn={warn || undefined}>
           {state}
@@ -245,7 +292,7 @@ function ConnectionRow({ connection: c, scan, ...p }: ConnectionsViewProps & { c
   }
   return (
     <section className={s.server} data-stroke="line" data-edge="top" aria-label={c.displayName}>
-      <Head dot={dot} name={c.displayName} url={c.url} state={state} warn={warn} expanded={expanded} onToggle={() => p.onToggle(c.id)} />
+      <Head dot={dot} name={c.displayName} url={c.url} lan={placeOf(c.url) === "network"} state={state} warn={warn} expanded={expanded} onToggle={() => p.onToggle(c.id)} />
       {c.kind === "local" && scan && !scan.online && <Hint hint={scan.hint} />}
       {expanded && (
         <div className={s.body}>
@@ -429,7 +476,7 @@ function Footer({ connection: c, ...p }: ConnectionsViewProps & { connection: Co
   );
 }
 
-function FoundRow({ server, adding, error, onAdd }: { server: DiscoveredServer; adding?: boolean; error?: ClientError; onAdd(): void }) {
+function FoundRow({ server, lan, adding, error, onAdd }: { server: DiscoveredServer; lan?: boolean; adding?: boolean; error?: ClientError; onAdd(): void }) {
   const { t } = useTranslation();
   const state = server.authRequired
     ? t("settingsConnections.state.authRequired")
@@ -442,10 +489,11 @@ function FoundRow({ server, adding, error, onAdd }: { server: DiscoveredServer; 
         dot="ring"
         name={t(`settingsConnections.servers.${server.server}`)}
         url={server.url}
+        lan={lan}
         state={state}
         action={
           <Button size="xs" className={s.addFound} disabled={adding} onClick={onAdd}>
-            {t("settingsConnections.add")}
+            {t(lan ? "lan.connect" : "settingsConnections.add")}
           </Button>
         }
       />

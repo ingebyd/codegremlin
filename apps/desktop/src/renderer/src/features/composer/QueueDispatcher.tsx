@@ -8,7 +8,7 @@ import { useConnection, useDaemonClient, useSessions } from "@code-gremlin/clien
 import { useModelChange } from "@/features/model-change/store";
 import { useRoleChange } from "@/features/roles/SessionRole";
 import { useCommentsStore } from "@/features/html-preview/comments/model";
-import { answerStillOpen, useOpenSummaries, useSummaryAnswers } from "@/features/turn-summary/answers";
+import { answerStillOpen, answerTakenBack, useOpenSummaries, useSummaryAnswers } from "@/features/turn-summary/answers";
 import { useQueueStore } from "./queue";
 import { sendPrompt } from "./send";
 
@@ -34,6 +34,21 @@ export function QueueDispatcher() {
   useEffect(() => {
     if (!connected && anySent) useSummaryAnswers.getState().clearAll();
   }, [connected, anySent]);
+
+  // An answer sent from the queue and then taken back as a waiting message (REL-242), by any client: its question is open
+  // again. Every removal is looked at as it comes, also one of a session that is not shown.
+  useEffect(() => {
+    let seen = client.getState().waitingRemoval?.seq ?? 0;
+    return client.subscribe(() => {
+      const st = client.getState();
+      const removal = st.waitingRemoval;
+      if (!removal || removal.seq <= seen) return;
+      seen = removal.seq;
+      const { sent, clear } = useSummaryAnswers.getState();
+      const answer = Object.hasOwn(sent, removal.sessionId) ? sent[removal.sessionId] : undefined;
+      if (answer && answerTakenBack(st, removal.sessionId, answer)) clear(removal.sessionId);
+    });
+  }, [client]);
 
   useEffect(() => {
     const seen = last.current;

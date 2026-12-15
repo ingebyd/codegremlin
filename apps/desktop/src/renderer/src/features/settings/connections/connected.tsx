@@ -2,7 +2,7 @@
 // run limits. Errors of an action stay under its connection until the next action there.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CommandError, type ClientError, type ConnectionInfo, type ConnectionInput, type ConnectionModels, type ConnectionTestResult, type DiscoveredServer } from "@code-gremlin/client";
+import { CommandError, supportsLan, type ClientError, type ConnectionInfo, type ConnectionInput, type ConnectionModels, type ConnectionTestResult, type DiscoveredServer } from "@code-gremlin/client";
 import { useConnection, useDaemonClient, useDaemonState, useProviderConnections } from "@code-gremlin/client/react";
 import { create } from "zustand";
 import { Button, Dialog } from "@/ui";
@@ -20,8 +20,12 @@ const useExpanded = create<{ ids: ReadonlySet<string> | null }>(() => ({ ids: nu
 /** Model loads and unloads under way (a load may take minutes): kept outside the section, so leaving it keeps them. */
 const useModelOps = create<{ ops: Readonly<Record<string, "loading" | "unloading">> }>(() => ({ ops: {} }));
 
+/** This window asked for a search on the local network: it shows how that ended. An old result alone says nothing. */
+const useLanAsked = create<{ asked: boolean }>(() => ({ asked: false }));
+
 /** Test hook: forget which servers are open and the loads under way. */
 export function resetConnectionsUi() {
+  useLanAsked.setState({ asked: false });
   useExpanded.setState({ ids: null });
   useModelOps.setState({ ops: {} });
 }
@@ -48,6 +52,10 @@ export function ConnectedConnections({ defaults }: ConnectedConnectionsProps) {
   const knowsKind = (useDaemonState((st) => st.protocol?.daemon) ?? 0) >= 2;
   // Type `omlx`: protocol 43 (CONN-169).
   const knowsOmlx = (useDaemonState((st) => st.protocol?.daemon) ?? 0) >= 43;
+  // The search on the local network, and a private address taken for a local server: protocol 61 (CONN-252).
+  const knowsLan = useDaemonState((st) => supportsLan(st.protocol));
+  const lan = useDaemonState((st) => st.lanScan);
+  const lanAsked = useLanAsked((x) => x.asked);
   const profiles = useDaemonState((st) => st.profiles.list);
   const models = useDaemonState((s) => s.connectionModels);
   const discovery = useDaemonState((s) => s.discovery);
@@ -260,6 +268,7 @@ export function ConnectedConnections({ defaults }: ConnectedConnectionsProps) {
           key={form.draft ? `draft:${form.draft.type}:${form.draft.url}` : "add"}
           initial={form.draft}
           knowsOmlx={knowsOmlx}
+          knowsLan={knowsLan}
           busy={formBusy}
           error={formError}
           test={test}
@@ -282,6 +291,7 @@ export function ConnectedConnections({ defaults }: ConnectedConnectionsProps) {
           key={id}
           connection={c}
           knowsOmlx={knowsOmlx}
+          knowsLan={knowsLan}
           busy={formBusy}
           error={formError}
           test={test}
@@ -307,6 +317,10 @@ export function ConnectedConnections({ defaults }: ConnectedConnectionsProps) {
       models={models}
       found={discovery.servers}
       hints={discovery.hints}
+      lan={lan}
+      lanStatus={lanAsked || lan?.state === "running"}
+      onFindLan={knowsLan ? () => useLanAsked.setState({ asked: client.scanLan() }) : undefined}
+      onCancelLan={() => client.cancelLanScan()}
       expanded={expanded}
       busy={{ ...busy, models: modelOps }}
       errors={errors}

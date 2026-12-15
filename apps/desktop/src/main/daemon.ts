@@ -12,7 +12,7 @@ import { request } from "node:http";
 import { connect, createServer } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { migrateBeforeLock, takeStartLock, type StartLock } from "@code-gremlin/client/node";
+import { migrateBeforeLock, startLockHolder, takeStartLock, type StartLock } from "@code-gremlin/client/node";
 import type { DaemonConnection, DaemonErrorCode, DaemonStatus } from "../shared/api";
 import { drainDaemon, foreignClients, gitDescendants, type DrainResult } from "./daemonDrain";
 
@@ -247,11 +247,6 @@ export class DaemonController {
   private restarting: Promise<DaemonStatus> | null = null;
   /** The record of the daemon the app attached to, while that is the current daemon (CLI-234: its version). */
   private attachedInfo: DaemonInfo | null = null;
-  /**
-   * The start lock `upgrade()` took before it stopped a daemon from before CLI-234 (REL-241), which holds none: kept
-   * through the old daemon's stop and handed to the next start, so no `gremlin` starts a second daemon meanwhile.
-   */
-  private heldLock: StartLock | null = null;
 
   constructor(private readonly opts: DaemonOptions) {}
 
@@ -278,21 +273,6 @@ export class DaemonController {
   }
 
   private async resolve(): Promise<DaemonConnection> {
-    // The lock `upgrade()` already holds (REL-241): used by the first start below, else given back at the end.
-    let held = this.heldLock;
-    this.heldLock = null;
-    try {
-      return await this.resolveWith(() => {
-        const lock = held;
-        held = null;
-        return lock;
-      });
-    } finally {
-      if (held) await held.release();
-    }
-  }
-
-  private async resolveWith(takeHeld: () => StartLock | null): Promise<DaemonConnection> {
     const path = daemonInfoPath(this.env);
     const deadline = Date.now() + (this.opts.startTimeoutMs ?? 15000);
     let migrated = false;
@@ -310,8 +290,7 @@ export class DaemonController {
         if (blocked) throw new DaemonFailure("spawn_failed", blocked);
         migrated = true;
       }
-      // The lock `upgrade()` already holds (REL-241), else ours to take now.
-      const lock = takeHeld() ?? (await takeStartLock(gremlinHome(this.env)));
+      const lock = await takeStartLock(gremlinHome(this.env));
       if (lock) {
         // The lock stays with the started daemon, which removes it when it stops; it goes back only if nothing started.
         let started = false;
@@ -483,12 +462,15 @@ export class DaemonController {
       // Work may have started while the record was read and the port probed.
       if (!stillIdle()) return current;
       /**
-       * A daemon from before CLI-234 holds no start lock (REL-241): the app takes it before the signal and keeps it until
-       * its own daemon runs, so a `gremlin` started while the old one still saves waits instead of starting a second
-       * daemon. A newer daemon holds the lock itself (null here) and frees it after its last save. Taken before the idle
-       * checks (codex round 1), so the last of them still comes right before the signal.
+       * A daemon from before CLI-234 holds no start lock (REL-241): the app takes it for it before the signal, in that
+       * daemon's name (`oldDaemonLock`), so a `gremlin` started while the old one still saves waits instead of starting a
+       * second daemon. The lock names the old daemon while it lives, also if the app quits before it exits, and is stale
+       * (free) once it is gone. A newer daemon holds the lock itself and frees it after its last save. All of it before
+       * the idle checks (REL-242), so the last of them comes right before the signal.
        */
-      let lock: StartLock | null = await takeStartLock(gremlinHome(this.env)).catch(() => null);
+      const locked = await this.oldDaemonLock(info);
+      if (!locked) return current;
+      let lock: StartLock | null = locked.lock;
       let drained: { release(): void } | null = null;
       try {
         if (!stillIdle()) return current;
@@ -497,11 +479,6 @@ export class DaemonController {
         drained = await this.confirmIdle(info);
         if (!drained) return current;
         if (!stillIdle()) return current;
-        /**
-         * The lock names the old daemon from here on (codex round 2): held while it lives, also if the app quits before
-         * it exits, and stale (free) once it is gone. The start below takes it over from it.
-         */
-        if (lock) await lock.setHolder(info.pid);
         try {
           process.kill(info.pid, "SIGTERM");
         } catch (err) {
@@ -519,15 +496,14 @@ export class DaemonController {
           }
           await new Promise((r) => setTimeout(r, POLL_MS));
         }
-        // Gone: the lock goes to the start below.
-        if (!this.stopping) {
-          this.heldLock = lock;
-          lock = null;
-        }
+        // Gone, and the lock that names it is stale: whoever takes it first starts the next daemon (REL-242). The start
+        // below asks for it like any launcher and attaches to a waiting `gremlin`'s daemon when that one won. Not given
+        // back here: it may be another launcher's already.
+        lock = null;
       } finally {
         // Gone: nothing to release. Kept (it did not stop): it takes work again.
         drained?.release();
-        // Not handed on (kept, refused): given back. Quitting while the old daemon still saves (codex round 2): kept, it
+        // The old daemon stays (not idle, refused): given back. Quitting while the old daemon still saves (codex round 2): kept, it
         // names that daemon.
         if (lock && !(this.stopping && processAlive(info.pid))) await lock.release();
       }
@@ -541,6 +517,29 @@ export class DaemonController {
     } finally {
       this.reuse = null;
     }
+  }
+
+  /**
+   * The start lock before an old daemon is stopped (REL-241): `lock`, taken now and named after the daemon `info`, or null
+   * when that daemon holds it itself. Null in place of both (REL-242): the lock could not be taken or read, or another
+   * process has it; the old daemon is kept and the replacement tried again later.
+   */
+  private async oldDaemonLock(info: DaemonInfo): Promise<{ lock: StartLock | null } | null> {
+    const home = gremlinHome(this.env);
+    let lock: StartLock | null = null;
+    let why: string;
+    try {
+      lock = await takeStartLock(home);
+      if (lock) await lock.setHolder(info.pid);
+      const holder = await startLockHolder(home);
+      if (holder === info.pid) return { lock };
+      why = `the start lock is held by ${holder}`;
+    } catch (err) {
+      why = `the start lock failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    await lock?.release();
+    this.opts.log?.(`older daemon ${info.pid}: ${why}: restart later`);
+    return null;
   }
 
   /**

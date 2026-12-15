@@ -225,7 +225,7 @@ describe("gremlin review against the daemon", () => {
       manager,
       port: 0,
       probeModels: async () => ({ online: true, models: [{ id: "fake-model", contextWindow: 65_536 }, { id: "other-model", contextWindow: 65_536 }] }),
-      llmUrl: "http://llm.test/v1",
+      llmUrl: "http://127.0.0.1:9/v1",
       token: TEST_TOKEN,
     });
     output = "";
@@ -887,11 +887,11 @@ describe("REL-240: review goes to a cloud provider only with --connection", () =
       JSON.stringify({
         connections: [
           { id: "cloud", type: "openai-compatible", url: "http://llm.test/v1", kind: "cloud", name: "Provider" },
-          { id: "lan", type: "openai-compatible", url: "http://llm.test/v1", kind: "local" },
+          { id: "mac", type: "openai-compatible", url: "http://127.0.0.1:9/v1", kind: "local" },
         ],
       }),
     );
-    const { registry } = await ConnectionRegistry.load({ path, keys: new MemoryKeyStore(), llmUrl: "http://llm.test/v1" });
+    const { registry } = await ConnectionRegistry.load({ path, keys: new MemoryKeyStore(), llmUrl: "http://127.0.0.1:9/v1" });
     expect(registry.defaultId()).toBe("cloud");
     llm = createFakeLlm();
     manager = new SessionManager({ streamFn: llm.streamFn, modelFactory: (id) => localModel(id, 65_536, "http://llm.test/v1"), toolsFactory: createTools, worktreesDir: join(dir, ".worktrees") });
@@ -900,7 +900,7 @@ describe("REL-240: review goes to a cloud provider only with --connection", () =
       port: 0,
       connections: registry,
       probeConnection: async () => ({ online: true, models: [{ id: "fake-model", contextWindow: 65_536 }] }),
-      llmUrl: "http://llm.test/v1",
+      llmUrl: "http://127.0.0.1:9/v1",
       token: TEST_TOKEN,
     });
     output = "";
@@ -921,7 +921,7 @@ describe("REL-240: review goes to a cloud provider only with --connection", () =
       outcome: "bad_arguments",
       exitCode: 2,
       sessionId: null,
-      errors: [{ code: "cloud_needs_connection", params: { connectionId: "cloud", localConnections: "lan" } }],
+      errors: [{ code: "cloud_needs_connection", params: { connectionId: "cloud", localConnections: "mac" } }],
     });
     expect(errors).toContain('the default connection "Provider" (cloud) is a cloud provider');
     expect(errors).toContain("Pass --connection cloud");
@@ -935,14 +935,14 @@ describe("REL-240: review goes to a cloud provider only with --connection", () =
     expect(await review(["HEAD", "--connection", "cloud"])).toBe(0);
     expect(manager.list()[0]!.model.connectionId).toBe("cloud");
     output = "";
-    expect(await review(["HEAD", "--connection", "lan"])).toBe(0);
-    expect(manager.list().map((s) => s.model.connectionId).sort()).toEqual(["cloud", "lan"]);
+    expect(await review(["HEAD", "--connection", "mac"])).toBe(0);
+    expect(manager.list().map((s) => s.model.connectionId).sort()).toEqual(["cloud", "mac"]);
   });
 
   test("localDefault: a local default is named; a daemon that names none is refused", () => {
-    const info = (id: string, kind: "local" | "cloud") => ({ id, kind, displayName: id }) as never;
+    const info = (id: string, kind: "local" | "cloud", url = "http://127.0.0.1:9931/v1") => ({ id, kind, displayName: id, url }) as never;
     expect(localDefault({ connections: [info("local", "local")], defaultConnectionId: "local" })).toEqual({ id: "local" });
     expect(localDefault({})).toMatchObject({ refused: { params: { localConnections: "" } } });
-    expect(localDefault({ connections: [info("a", "cloud")], defaultConnectionId: "a" })).toMatchObject({ refused: { params: { connectionId: "a" }, detail: expect.stringContaining("There is no local connection.") } });
+    expect(localDefault({ connections: [info("a", "cloud")], defaultConnectionId: "a" })).toMatchObject({ refused: { params: { connectionId: "a" }, detail: expect.stringContaining("There is no connection on this Mac.") } });
   });
 });

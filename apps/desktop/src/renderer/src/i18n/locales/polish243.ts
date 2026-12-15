@@ -23,6 +23,8 @@ export const polish243Ru = {
     continuePrompt: "продолжай",
     /** In a parent, after a chip's result: its last reply was cut. */
     report: "Ответ чипа обрезан по лимиту длины",
+    /** The same for a background subagent (REL-242). */
+    reportSubagent: "Ответ субагента обрезан по лимиту длины",
   },
 };
 
@@ -38,5 +40,6 @@ export const polish243En = {
     continue: "Continue",
     continuePrompt: "continue",
     report: "The chip's reply was cut at the length limit",
+    reportSubagent: "The subagent's reply was cut at the length limit",
   },
 };

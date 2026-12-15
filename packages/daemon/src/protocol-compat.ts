@@ -445,6 +445,11 @@ export function supportsResumeAck(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= REVIEW_TOOLS_PROTOCOL;
 }
 
+/** Whether the daemon answers a resume that a stop dropped before it began (protocol 60, REL-242). */
+export function supportsResumeDropped(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= 60;
+}
+
 /** First protocol that takes back a waiting message (`waiting.remove`, `ChatMessage.waitingId`, POLISH-244). */
 export const WAITING_REMOVE_PROTOCOL = 59;
 
@@ -454,4 +459,15 @@ export const WAITING_REMOVE_PROTOCOL = 59;
  */
 export function supportsWaitingRemove(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= WAITING_REMOVE_PROTOCOL;
+}
+
+/** First protocol that looks for model servers on the local network and takes a private address for a local server (CONN-252). */
+export const LAN_PROTOCOL = 61;
+
+/**
+ * Whether a daemon of this protocol version knows `discovery.lan` and gives an OpenAI-compatible server at a private
+ * address the kind `local` by itself (CONN-252). An older one answers `unknown_message_type` and makes it a cloud one.
+ */
+export function supportsLan(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= LAN_PROTOCOL;
 }

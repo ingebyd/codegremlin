@@ -10,6 +10,7 @@ import { createI18n } from "@/i18n";
 import { FakeDaemon, session, settle } from "@/features/composer/fakeDaemon.test-util";
 import { attachmentsOf, setAttachments, useAttachmentsStore } from "@/features/composer/attachments";
 import { sessionDraftOf, setSessionDraft, useSessionDrafts } from "@/features/composer/draft";
+import { commentsKey, useCommentsStore, type PreviewComment } from "@/features/html-preview/comments/model";
 import { Transcript } from "./Transcript";
 import { REMOVE_NOTICE_MS } from "./waitingRemove";
 import { turnEnd, type TranscriptItem } from "./model";
@@ -96,6 +97,33 @@ test("with something in the input the message is only removed", async () => {
   await settle();
   expect(draft()).toBe("half typed");
   expect(pictures()).toEqual([]);
+});
+
+test("REL-242: a removal the daemon could not save: the text comes back and a line says the message may return", async () => {
+  const d = await mount([own]);
+  fireEvent.click(buttons()[0]!);
+  await settle();
+  const [cmd] = d.of("waiting.remove");
+  await d.push({ t: "waitingRemoved", reqId: cmd!.reqId, id: "s1", waitingId: "w1", text: "and check the tests", saveFailed: true });
+  await settle();
+  expect(draft()).toBe("and check the tests");
+  expect(notice()!.textContent).toBe("Сообщение удалено, но это не сохранилось на диск: после перезапуска демона оно может вернуться");
+});
+
+test("REL-242: preview comments queued over the input are a draft: the message is only removed", async () => {
+  const comment = { id: "c1", path: "a.html", text: "bigger", target: { kind: "area" } } as unknown as PreviewComment;
+  useCommentsStore.getState().add(commentsKey("s1", "a.html"), comment);
+  try {
+    const d = await mount([own]);
+    fireEvent.click(buttons()[0]!);
+    await settle();
+    const [cmd] = d.of("waiting.remove");
+    await d.push({ t: "waitingRemoved", reqId: cmd!.reqId, id: "s1", waitingId: "w1", text: "and check the tests" });
+    await settle();
+    expect(draft()).toBe("");
+  } finally {
+    useCommentsStore.getState().remove(commentsKey("s1", "a.html"), "c1");
+  }
 });
 
 test("the model took it first: it stays as sent, a short line says why, then goes", async () => {
