@@ -1,7 +1,11 @@
 // WIN-247: finding Git for Windows and its bash, never another bash; the environment of a command; a program by its full
 // path. The lookup is a fake one, so this runs on macOS too.
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { posix } from "./posix.ts";
+import { windows } from "./windows.ts";
 import { findGit, gitForWindows, GIT_FOR_WINDOWS_URL, GIT_MISSING_TEXT, gitBashEnv, launchInPath, programInPath, type GitLookup } from "./windows-git.ts";
 import { jobPids, tableListeners } from "./windows-jobs.ts";
 
@@ -83,7 +87,7 @@ test("gitBashEnv: Git's programs first, one PATH, `~` as the permission check ta
   expect(gitBashEnv(git, { LC_ALL: "ru_RU.UTF-8", PYTHONIOENCODING: "cp866" }, "C:\\h")).toMatchObject({ LC_ALL: "ru_RU.UTF-8", PYTHONIOENCODING: "cp866" });
   expect(gitBashEnv(git, { LC_ALL: "ru_RU.UTF-8" }, "C:\\h").LANG).toBeUndefined();
   // Nothing that depends on the current folder.
-  expect(gitBashEnv(git, { PATH: '.;;bin;C:bin;\\bin;D:\\a b;"E:\\c";\\\\server\\share;' }, "C:\\h").PATH).toBe('C:\\Git\\mingw64\\bin;C:\\Git\\usr\\bin;D:\\a b;"E:\\c";\\\\server\\share');
+  expect(gitBashEnv(git, { PATH: '.;;bin;C:bin;\\bin;D:\\a b;"E:\\c";\\\\server\\share;' }, "C:\\h").PATH).toBe('C:\\Git\\mingw64\\bin;C:\\Git\\usr\\bin;D:\\a b;E:\\c;\\\\server\\share');
 });
 
 test("programInPath: a full path through PATH and PATHEXT, nothing of the current folder", () => {
@@ -143,4 +147,23 @@ describe("what Windows answers", () => {
     expect(tableListeners(table(24, 8, 20, [[5173, 10], [80, 11], [5173, 12]]), 2, 5173)).toEqual([10, 12]);
     expect(tableListeners(table(56, 20, 52, [[5173, 20], [81, 21]]), 23, 5173)).toEqual([20]);
   });
+});
+
+test("an MCP server's .cmd runs with cmd.exe kept from the current folder; another program gets no such variable", () => {
+  const dir = mkdtempSync(join(tmpdir(), "win-launch-"));
+  try {
+    writeFileSync(join(dir, "npx.cmd"), "@node %*");
+    writeFileSync(join(dir, "server.exe"), "MZ");
+    const env = { PATH: dir };
+    // Folders of this computer: on macOS they are no absolute Windows paths.
+    if (process.platform !== "win32") {
+      expect(windows.launch(join(dir, "npx.cmd"), ["-y"], env)).toMatchObject({ args: ["-y"], env: { NoDefaultCurrentDirectoryInExePath: "1" } });
+      expect(windows.launch(join(dir, "server.exe"), [], env)!.env).toBeUndefined();
+      return;
+    }
+    expect(windows.launch("npx", ["-y"], env)).toEqual({ command: join(dir, "npx.cmd"), args: ["-y"], env: { NoDefaultCurrentDirectoryInExePath: "1" } });
+    expect(windows.launch("server", [], env)!.env).toBeUndefined();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

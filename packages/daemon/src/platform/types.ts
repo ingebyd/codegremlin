@@ -188,8 +188,8 @@ export interface HostPlatform {
    * does not count.
    */
   program(name: string, opts?: { env?: NodeJS.ProcessEnv; outside?: string }): string | null;
-  /** As `program`, with its arguments, for what a user names in a config: on Windows also a script, through the interpreter it names. */
-  launch(name: string, args: string[], env: NodeJS.ProcessEnv): { command: string; args: string[] } | null;
+  /** As `program`, with its arguments, for what a user names in a config: on Windows also a script, through the interpreter it names. `env`: variables it needs on top. */
+  launch(name: string, args: string[], env: NodeJS.ProcessEnv): { command: string; args: string[]; env?: Record<string, string> } | null;
   /** Whether versions from before the rename (data in `~/.coding-agent`, GUI-018) existed for this system. */
   readonly legacyData: boolean;
 }

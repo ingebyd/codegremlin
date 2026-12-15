@@ -1,6 +1,6 @@
 // CLI-237: `gremlin help agents` prints the compact guide for other agents; `help` alone prints the usage.
 import { describe, expect, test } from "bun:test";
-import { AGENTS_GUIDE } from "./cli-agents-guide.ts";
+import { AGENTS_GUIDE, forSystem } from "./cli-agents-guide.ts";
 import { EXIT, MachineReport } from "./cli-machine.ts";
 import { main, parseCli } from "./cli.ts";
 import { parseReviewArgs } from "./cli-review.ts";
@@ -155,4 +155,10 @@ describe("CLI-236: the guide matches gremlin review (cli-review.ts)", () => {
     expect(parseReviewArgs(["--base", "feat/canvas", "--timeout", "900"], "/").command).toMatchObject({ base: "feat/canvas", timeoutSec: 900 });
     expect(() => parseReviewArgs(["main..feature", "--base", "main"], "/")).toThrow("--base");
   });
+});
+
+test("on Windows the texts do not call the computer a Mac (WIN-249)", () => {
+  expect(forSystem(AGENTS_GUIDE, true)).not.toMatch(/\bMac\b|macOS/);
+  expect(forSystem("outside this\n  Mac without", true)).toBe("outside this\n  computer without");
+  expect(forSystem(AGENTS_GUIDE, false)).toBe(AGENTS_GUIDE);
 });

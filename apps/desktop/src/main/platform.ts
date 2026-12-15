@@ -1,6 +1,7 @@
-// What differs between the systems the app runs on (WIN-245): the window's frame, the menu, the daemon's file name and
-// the parts a system does not have yet. One object per system, `desktopPlatform` for this one; the daemon's side is
-// packages/daemon/src/platform. No Electron import: the tests read it as it is.
+// What differs between the systems the app runs on (WIN-245): the window's frame, the menu, the daemon's file name.
+// One object per system, `desktopPlatform` for this one; the daemon's side is packages/daemon/src/platform. The updates and
+// the `gremlin` command have a file per system instead (updater.ts and updaterWindows.ts, cliCommand.ts and
+// cliCommandWindows.ts). No Electron import: the tests read it as it is.
 import type { BrowserWindowConstructorOptions, MenuItemConstructorOptions } from "electron";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path/win32";
@@ -52,12 +53,6 @@ export interface DesktopPlatform {
   releaseShell(pty: PtyLike): void;
   /** More options of node-pty. */
   ptyOptions: { useConptyDll?: boolean };
-  /** Parts that work here. One that does not says so where it is used: a later task brings it (docs/prd/windows.md). */
-  has: {
-    /** In-app updates and the `gremlin` command (WIN-249). */
-    updates: boolean;
-    cliCommand: boolean;
-  };
 }
 
 export const macos: DesktopPlatform = {
@@ -73,7 +68,6 @@ export const macos: DesktopPlatform = {
   endShell: signalShell,
   releaseShell: () => {},
   ptyOptions: {},
-  has: { updates: true, cliCommand: true },
 };
 
 const system32 = (...parts: string[]) => join(process.env.SystemRoot || "C:\\Windows", "System32", ...parts);
@@ -146,7 +140,6 @@ export const windows: DesktopPlatform = {
     if (force) agent.outSocket.destroy();
   },
   releaseShell: (pty) => (pty as ConsolePty)._agent._conoutSocketWorker.dispose(),
-  has: { updates: false, cliCommand: false },
 };
 
 export const desktopPlatform: DesktopPlatform = process.platform === "win32" ? windows : macos;

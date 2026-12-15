@@ -8,7 +8,6 @@ import { dirname, join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { GIT_FOR_WINDOWS_URL, type GitForWindows } from "@code-gremlin/client/node";
 import { GIT_DOWNLOAD_URL, WINDOWS_TITLEBAR_HEIGHT } from "../shared/api";
-import { CliCommand } from "./cliCommand";
 import { openAsText } from "./openFile";
 import { macos, windows, windowsShell } from "./platform";
 import { TerminalManager, type PtyLike, type TerminalOwner } from "./terminals";
@@ -18,7 +17,6 @@ test("macOS: the traffic lights, the app's own menu and every feature", () => {
   expect(macos.switches).toEqual([]);
   expect(macos.menu).toBe("app");
   expect(macos.daemonExecutable).toBe("code-gremlin-daemon");
-  expect(macos.has).toEqual({ updates: true, cliCommand: true });
   const win = { setBackgroundColor: vi.fn(), setTitleBarOverlay: vi.fn() };
   macos.retheme(win, false);
   expect(win.setBackgroundColor).toHaveBeenCalledWith("#ebebe9");
@@ -110,11 +108,4 @@ test("Windows: node-pty still has the parts the app uses past its interface", ()
 
 test("the page names the same address for Git as the daemon", () => {
   expect(GIT_DOWNLOAD_URL).toBe(GIT_FOR_WINDOWS_URL);
-});
-
-test("a system without the `gremlin` command: off, and nothing is installed or removed", async () => {
-  const cli = new CliCommand({ supported: false, home: "/nonexistent", bundle: null, version: "1.0.0", shellPath: async () => "", teamId: async () => null });
-  expect(await cli.state()).toEqual({ state: "disabled", reason: "system" });
-  expect(await cli.install()).toEqual({ ok: false, code: "system" });
-  expect(await cli.remove()).toEqual({ ok: false, code: "system" });
 });

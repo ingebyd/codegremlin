@@ -1,5 +1,5 @@
 // Window-wide behaviour of GUI-012: the open session follows `openSession` in the client, the
-// shortcuts ⌘B and ⌘N. The native traffic lights never move (GUI-017, src/main/platform.ts).
+// shortcuts ⌘B and ⌘N (Ctrl on Windows). The native traffic lights never move (GUI-017, src/main/platform.ts).
 import { useEffect, useRef } from "react";
 import { useConnection, useDaemonClient, useDaemonState, useSessions } from "@code-gremlin/client/react";
 import { pruneSessionDrafts } from "@/features/composer/draft";
@@ -8,6 +8,7 @@ import { startNewSession } from "@/features/sidebar/connected";
 import { sidebarActions, useSidebarStore } from "@/features/sidebar/sidebarStore";
 import { isChatSession } from "@/features/sidebar/chatMode";
 import { openSession, useOpenSessionId } from "./openSession";
+import { modKey } from "./shortcuts";
 
 export function useWindowBehaviour() {
   const client = useDaemonClient();
@@ -73,7 +74,9 @@ export function useWindowBehaviour() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!e.metaKey || e.altKey || e.ctrlKey || e.shiftKey || e.isComposing) return;
+      if (!modKey(e) || e.altKey || e.shiftKey || e.isComposing) return;
+      // Ctrl+B and Ctrl+N are keys of the shell (Windows).
+      if (e.ctrlKey && e.target instanceof Element && e.target.closest(".xterm")) return;
       const key = e.key.toLowerCase();
       const inSettings = useSettingsStore.getState().open;
       if (key === "b") {

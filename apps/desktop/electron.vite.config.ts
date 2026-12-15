@@ -60,6 +60,8 @@ export default defineConfig({
       // The daemon client (CHIP-029: main's own connection for notifications) is a workspace package of
       // TypeScript sources: bundled into main, not loaded from node_modules at run time.
       externalizeDeps: { exclude: ["@code-gremlin/client"] },
+      // Electron's own module, not known to the bundler (updaterWindows.ts).
+      rollupOptions: { external: ["original-fs"] },
     },
     plugins: [bundledInputs("main")],
   },

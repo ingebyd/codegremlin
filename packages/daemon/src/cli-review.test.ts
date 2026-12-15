@@ -943,6 +943,6 @@ describe("REL-240: review goes to a cloud provider only with --connection", () =
     const info = (id: string, kind: "local" | "cloud", url = "http://127.0.0.1:9931/v1") => ({ id, kind, displayName: id, url }) as never;
     expect(localDefault({ connections: [info("local", "local")], defaultConnectionId: "local" })).toEqual({ id: "local" });
     expect(localDefault({})).toMatchObject({ refused: { params: { localConnections: "" } } });
-    expect(localDefault({ connections: [info("a", "cloud")], defaultConnectionId: "a" })).toMatchObject({ refused: { params: { connectionId: "a" }, detail: expect.stringContaining("There is no connection on this Mac.") } });
+    expect(localDefault({ connections: [info("a", "cloud")], defaultConnectionId: "a" })).toMatchObject({ refused: { params: { connectionId: "a" }, detail: expect.stringMatching(/There is no connection on this (Mac|computer)\./) } });
   });
 });

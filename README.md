@@ -1,6 +1,6 @@
 # Code Gremlin
 
-Code Gremlin is a desktop coding agent for macOS, tuned for local LLMs and able to work with cloud
+Code Gremlin is a desktop coding agent for macOS and Windows, tuned for local LLMs and able to work with cloud
 models through their APIs.
 
 Its main feature is **chips**: the agent moves independent subtasks into background sessions. Each
@@ -24,14 +24,19 @@ over its API.
 
 ## Requirements
 
-- macOS on Apple Silicon (arm64).
+- macOS on Apple Silicon (arm64), or Windows 11 x64.
 - A model server or a cloud key, one of:
   - llama.app or [LM Studio](https://lmstudio.ai) running locally (or another
     OpenAI compatible server such as Ollama or llama-server);
   - an API key of a cloud provider (Anthropic, OpenAI and others).
-- git, for chips (each chip works in a git worktree of your project).
+- git, for chips (each chip works in a git worktree of your project). On Windows install
+  [Git for Windows](https://git-scm.com/downloads/win): the agent runs its commands in Git Bash.
 
 ## Install from a release
+
+Releases for macOS have tags like `v0.11.5`, releases for Windows `win-v0.1.0`; each system has its own version numbers.
+
+### macOS
 
 1. Download the archive from the [Releases](https://github.com/ingebyd/codegremlin/releases) page.
 2. Unpack it and move `Code Gremlin.app` to Applications.
@@ -41,11 +46,20 @@ over its API.
 4. Start the app, add a connection to your model server (or a cloud key) in the settings, pick a
    model and a project folder, and write a task.
 
-From version 0.2.0 the app updates itself: it checks the releases of this repository at launch and
+### Windows
+
+1. Download `code-gremlin-<version>-win-x64-setup.exe` from the newest `win-v` release.
+2. Run it. It installs for your user only, without administrator rights.
+3. The app is not signed. SmartScreen may warn about an unknown publisher: **More info**, then **Run anyway**, possibly
+   again for each new version. With Smart App Control on, Windows may block the app without such a button.
+
+### Updates and data
+
+The app updates itself: it checks the releases of this repository at launch and
 every 6 hours (Settings, General, Updates), downloads a newer version in the background and checks
 it against the release's `SHA256SUMS`. When it is ready, a badge at the right of Settings in the
-sidebar installs it and restarts the app. The app must run from a folder you can write to, such as
-Applications, not from the disk image.
+sidebar installs it and restarts the app. On macOS the app must run from a folder you can
+write to, such as Applications, not from the disk image. On Windows the previous version comes back if a new one does not start.
 
 The data folder is `~/.code-gremlin` (override with `GREMLIN_HOME`): connections, settings and
 sessions. API keys are kept in `~/.code-gremlin/secrets.json` with mode 0600, not encrypted. On Windows an
@@ -59,7 +73,7 @@ You need [pnpm](https://pnpm.io), [Node.js](https://nodejs.org) and [Bun](https:
 pnpm install
 pnpm dev              # the desktop app in development mode, it starts its own daemon
 pnpm package          # Code Gremlin.app in apps/desktop/dist, signed if a Developer ID is in the keychain
-pnpm package:win      # an unpacked Windows x64 folder, apps/desktop/dist/win/win-unpacked (no installer yet)
+pnpm package:win      # the Windows x64 installer in apps/desktop/dist/win, made on a Mac
 ```
 
 Checks:

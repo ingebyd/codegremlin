@@ -400,7 +400,8 @@ export type ErrorCode =
   | "delete_failed"
   /**
    * A folder to remove (a worktree, a session's own folder) is held by an open file or a program running in it (Windows).
-   * Nothing was removed; retry is possible. params: { path }
+   * Nothing was removed; retry is possible. params: { path }; with `from`: the folder of `from` is at `path` now and could
+   * not go back, as something else is in its place or it is held; nothing of either was removed.
    */
   | "folder_in_use"
   /** A finished run could not be saved to disk; `detail` has the reason. params: { id } */
@@ -498,7 +499,7 @@ export type ErrorCode =
   | "not_resumable"
   /**
    * `delete` of a session failed while deleting one of its chips (they go first); the session and the
-   * chips not deleted yet stay. `detail` has the chip's error. params: { id (the chip), code (its error code) }
+   * chips not deleted yet stay. `detail` has the chip's error. params: { id (the chip), code (its error code); path, from (those of `folder_in_use`) }
    */
   | "chip_delete_failed"
   /**

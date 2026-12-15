@@ -8,7 +8,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, openSync, readFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, win32 } from "node:path";
 import { isCompiled } from "./compiled.ts";
 import { InvalidDaemonInfo, daemonInfoPath, processAlive, readDaemonInfo, type DaemonInfo } from "./daemon-info.ts";
 import { migrateBeforeLock } from "./migrate-home.ts";
@@ -59,11 +59,20 @@ export interface DaemonCommand {
 }
 
 /**
+ * The daemon's file for the program at `execPath`: itself, but for `<app>\bin\gremlin.exe` on Windows (WIN-249), where the
+ * same file has the command's name and runs as the CLI, the one in the app's resources.
+ */
+export function daemonFileOf(execPath: string): string {
+  if (!/[\\/]gremlin\.exe$/i.test(execPath)) return execPath;
+  return win32.join(win32.dirname(execPath), "..", "resources", "daemon", "code-gremlin-daemon.exe");
+}
+
+/**
  * The daemon of this very program: the compiled binary itself with no arguments (its entry runs the daemon), or in the
  * repo `bun src/index.ts` with the same Bun, which the dev app may attach to.
  */
 export function ownDaemonCommand(): DaemonCommand {
-  if (isCompiled(import.meta.url)) return { file: process.execPath, args: [] };
+  if (isCompiled(import.meta.url)) return { file: daemonFileOf(process.execPath), args: [] };
   return { file: process.execPath, args: [join(import.meta.dir, "index.ts")], origins: [APP_ORIGIN, DEV_APP_ORIGIN] };
 }
 

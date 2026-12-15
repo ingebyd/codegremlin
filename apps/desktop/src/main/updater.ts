@@ -8,6 +8,9 @@
 //   install:  a copy of the new app next to the running one, quarantine removed, two renames swap them
 //             (the old one is put back if the second fails); main then stops the daemon and relaunches.
 //
+// The steps after the download are the system's (`UpdateTarget`): the above is macOS, Windows is updaterWindows.ts. Each
+// system has releases of its own in the same repository, told apart by their tags: `vX.Y.Z` and `win-vX.Y.Z`.
+//
 // A dev run has no updater (index.ts). Network errors and the API limit of a timed check are quiet: the
 // next check comes on schedule. Everything else a user may want to know shows in «Обновления».
 import { execFile } from "node:child_process";
@@ -34,6 +37,9 @@ export const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_CHECKSUMS_BYTES = 64 * 1024;
 const MAX_RELEASES_BYTES = 8 * 1024 * 1024;
+/** Releases a page of the list has, and the most pages one check reads. */
+const PAGE_SIZE = 30;
+const MAX_PAGES = 10;
 
 // ---------------------------------------------------------------- versions
 
@@ -103,12 +109,25 @@ function assetsOf(raw: unknown): ReleaseAsset[] {
   return out;
 }
 
+/** How the releases of a system are told from the other's, and what their archive is called. */
+export interface ReleaseNames {
+  /** The version of a release's tag; null: not a release of this system. */
+  version(tag: string): Version | null;
+  archiveName(version: string, arch: string): string;
+}
+
+export const macReleases: ReleaseNames = { version: (tag) => (tag.startsWith("v") ? parseVersion(tag) : null), archiveName };
+export const windowsReleases: ReleaseNames = {
+  version: (tag) => (/^win-v\d/.test(tag) ? parseVersion(tag.slice("win-".length)) : null),
+  archiveName: (version, arch) => `code-gremlin-${version}-win-${arch}-setup.exe`,
+};
+
 /**
  * What to update to from the GitHub `releases` list: the highest version above `current` among the
  * published releases (pre-releases too, never drafts) that have an archive for `arch`. `newest` is the
  * highest published version at all, with or without an archive (to say that a newer one has none).
  */
-export function pickUpdate(raw: unknown, current: string, arch: string): { candidate: Candidate | null; newest: string | null } {
+export function pickUpdate(raw: unknown, current: string, arch: string, system: ReleaseNames = macReleases): { candidate: Candidate | null; newest: string | null } {
   const cur = parseVersion(current);
   if (!cur || !Array.isArray(raw)) return { candidate: null, newest: null };
   let best: { v: Version; c: Candidate } | null = null;
@@ -117,13 +136,13 @@ export function pickUpdate(raw: unknown, current: string, arch: string): { candi
     if (!rel || typeof rel !== "object") continue;
     const r = rel as Record<string, unknown>;
     if (r.draft !== false || typeof r.tag_name !== "string") continue;
-    const v = parseVersion(r.tag_name);
+    const v = system.version(r.tag_name);
     if (!v) continue;
     if (!newest || compareVersions(v, newest) > 0) newest = v;
     if (compareVersions(v, cur) <= 0) continue;
     const version = formatVersion(v);
     const assets = assetsOf(r.assets);
-    const archive = assets.find((a) => a.name === archiveName(version, arch));
+    const archive = assets.find((a) => a.name === system.archiveName(version, arch));
     if (!archive) continue;
     const checksums = assets.find((a) => a.name === CHECKSUMS_NAME);
     if (!best || compareVersions(v, best.v) > 0) best = { v, c: { version, tag: r.tag_name, archive, checksums } };
@@ -300,6 +319,78 @@ export async function cleanupLeftovers(bundle: string): Promise<string[]> {
 
 // ---------------------------------------------------------------- the updater
 
+/** A version that did not start here: it is not offered again until the user asks (Windows). */
+export interface FailedUpdate {
+  version: string;
+  code: UpdateErrorCode;
+  detail?: string;
+}
+
+/** What an update means on a system, from the checked archive on. The methods throw `UpdateError`. */
+export interface UpdateTarget {
+  /** Before the cache folder is made or changed. Throws when it is not the app's (Windows: it is next to the app). */
+  claim?(): void;
+  releases: ReleaseNames;
+  /** Cache entries of a version besides its archive. */
+  cacheNames(version: string): string[];
+  /** The version a cache entry belongs to; null: none. */
+  cacheVersion(name: string): string | null;
+  /** Makes the downloaded archive of `c` ready in the cache folder `dir`: the path `install` takes. */
+  stage(archive: string, c: Candidate, dir: string): Promise<string>;
+  /** Puts the staged version in the place of the running app. `begin`: it can be tried, the state is `installing` from here. */
+  install(staged: string, version: string, begin: () => void): Promise<void>;
+  remove(path: string): Promise<void>;
+  /** Waits while an update that started this version still uses the cache folder (Windows: its helper ends a moment later). False: it still does. */
+  settled?(): Promise<boolean>;
+  failed?: FailedUpdate | null;
+}
+
+function macTarget(opts: UpdaterOptions): UpdateTarget {
+  return {
+    releases: macReleases,
+    cacheNames: (version) => [`app-${version}`],
+    cacheVersion: (name) => (/^app-(.+)$/.exec(name) ?? /^code-gremlin-(.+)-mac-[^-]+\.zip(?:\.part)?$/.exec(name))?.[1] ?? null,
+    remove: removeTree,
+    async stage(zip, c, dir) {
+      const unpacked = join(dir, `app-${c.version}`);
+      await removeTree(unpacked);
+      await mkdir(unpacked);
+      try {
+        await (opts.extract ?? dittoExtract)(zip, unpacked);
+      } catch (err) {
+        // A half unpacked app (a full disk, a broken zip) is not kept.
+        await removeTree(unpacked).catch(() => {});
+        throw new UpdateError("bad_archive", err instanceof Error ? err.message : String(err));
+      }
+      const entries = (await readdir(unpacked)).filter((n) => n !== "__MACOSX" && n !== ".DS_Store");
+      if (entries.length !== 1 || entries[0] !== BUNDLE_NAME) throw new UpdateError("bad_archive", `unpacked: ${entries.join(", ") || "nothing"}`);
+      const app = join(unpacked, BUNDLE_NAME);
+      if (!(await lstat(app)).isDirectory()) throw new UpdateError("bad_archive", `${BUNDLE_NAME} is not a folder`);
+      let info: BundleInfo;
+      try {
+        info = await (opts.bundleInfo ?? readBundleInfo)(app);
+      } catch (err) {
+        throw new UpdateError("bad_archive", err instanceof Error ? err.message : String(err));
+      }
+      if (info.id !== BUNDLE_ID) throw new UpdateError("bad_archive", `bundle id ${info.id}`);
+      if (info.version !== c.version) throw new UpdateError("version_mismatch", `${info.version}, release ${c.version}`);
+      const exe = await stat(join(app, "Contents", "MacOS", info.executable)).catch(() => null);
+      if (!exe?.isFile() || (exe.mode & 0o111) === 0) throw new UpdateError("bad_archive", `no executable ${info.executable}`);
+      // The archive is kept: the next start finds it in the cache and only unpacks it again.
+      return app;
+    },
+    async install(staged, version, begin) {
+      const bundle = opts.bundlePath;
+      if (!bundle) throw new UpdateError("not_writable", "the app does not run from a bundle");
+      const blocker = await installBlocker(bundle);
+      if (blocker) throw blocker;
+      begin();
+      const old = await replaceBundle(staged, bundle, { id: BUNDLE_ID, version }, { copy: opts.copy, info: opts.bundleInfo });
+      opts.log(`update ${version} installed in ${bundle}; the old app is in ${old}`);
+    },
+  };
+}
+
 export interface UpdaterOptions {
   /** `app.getVersion()`. */
   currentVersion: string;
@@ -317,6 +408,8 @@ export interface UpdaterOptions {
   extract?(zip: string, dest: string): Promise<void>;
   bundleInfo?(app: string): Promise<BundleInfo>;
   copy?(from: string, to: string): Promise<void>;
+  /** The system's part; default: macOS, from the options above. */
+  target?: UpdateTarget;
   now?(): number;
   intervalMs?: number;
 }
@@ -329,6 +422,8 @@ interface Staged {
 export class Updater {
   private current: UpdateState = { state: "idle" };
   private staged: Staged | null = null;
+  /** Nobody else uses the cache folder (`settled`). */
+  private cacheFree = true;
   private checking: Promise<UpdateState> | null = null;
   /** Set synchronously by `install`: no check starts meanwhile, a second install is refused. */
   private installing = false;
@@ -338,10 +433,14 @@ export class Updater {
   private lastIdle: UpdateState = { state: "idle" };
   private readonly apiBase: string;
   private readonly repo: string;
+  private readonly target: UpdateTarget;
 
   constructor(private readonly opts: UpdaterOptions) {
     this.apiBase = (opts.apiBase ?? GITHUB_API).replace(/\/+$/, "");
     this.repo = opts.repo ?? UPDATE_REPO;
+    this.target = opts.target ?? macTarget(opts);
+    const failed = this.target.failed;
+    if (failed) this.current = { state: "error", code: failed.code, detail: failed.detail, version: failed.version };
   }
 
   get state(): UpdateState {
@@ -393,6 +492,7 @@ export class Updater {
     const before = this.current;
     if (before.state !== "ready") this.set({ state: "checking" });
     try {
+      this.cacheFree = (await this.target.settled?.()) !== false;
       const { candidate, newest } = await this.latest();
       const checkedAt = (this.opts.now ?? Date.now)();
       if (!candidate) {
@@ -410,20 +510,27 @@ export class Updater {
         this.set(this.lastIdle);
         return this.current;
       }
+      // Asked by the user: the version that failed gets another try.
+      if (manual && this.target.failed?.version === candidate.version) this.target.failed = null;
+      const failed = this.target.failed;
+      if (failed?.version === candidate.version) {
+        this.set({ state: "error", code: failed.code, detail: failed.detail, version: failed.version });
+        return this.current;
+      }
       if (this.staged?.version === candidate.version) {
         this.set({ state: "ready", version: candidate.version });
         return this.current;
       }
       this.staged = await this.download(candidate);
       // The copy of an older candidate goes only now that the new one is checked.
-      await this.prune(new Set([candidate.archive.name, `app-${candidate.version}`]));
+      await this.prune(new Set([candidate.archive.name, ...this.target.cacheNames(candidate.version)]));
       this.opts.log(`update ${candidate.version} downloaded and checked: ${this.staged.app}`);
       this.set({ state: "ready", version: candidate.version });
       return this.current;
     } catch (err) {
       const e = asUpdateError(err, "network");
       this.opts.log(`update check failed: ${e.message}`);
-      if (this.staged) {
+      if (this.staged && this.staged.version !== this.target.failed?.version) {
         // A downloaded update stays installable.
         this.set({ state: "ready", version: this.staged.version });
       } else if (!manual && QUIET.has(e.code)) {
@@ -459,16 +566,20 @@ export class Updater {
     return body;
   }
 
+  /** The list is newest first and holds both systems' releases: the next page is read only while there was none of this one. */
   private async latest() {
-    const res = await this.get(`${this.apiBase}/repos/${this.repo}/releases?per_page=30`, "application/vnd.github+json", 30_000);
-    let raw: unknown;
-    try {
-      raw = JSON.parse(await this.text(res, MAX_RELEASES_BYTES));
-    } catch (err) {
-      if (err instanceof UpdateError) throw err;
-      throw new UpdateError("network", "the release list is not JSON");
+    for (let page = 1; ; page++) {
+      const res = await this.get(`${this.apiBase}/repos/${this.repo}/releases?per_page=${PAGE_SIZE}${page > 1 ? `&page=${page}` : ""}`, "application/vnd.github+json", 30_000);
+      let raw: unknown;
+      try {
+        raw = JSON.parse(await this.text(res, MAX_RELEASES_BYTES));
+      } catch (err) {
+        if (err instanceof UpdateError) throw err;
+        throw new UpdateError("network", "the release list is not JSON");
+      }
+      const found = pickUpdate(raw, this.opts.currentVersion, this.opts.arch, this.target.releases);
+      if (found.newest !== null || !Array.isArray(raw) || raw.length < PAGE_SIZE || page === MAX_PAGES) return found;
     }
-    return pickUpdate(raw, this.opts.currentVersion, this.opts.arch);
   }
 
   /**
@@ -497,11 +608,12 @@ export class Updater {
     if (c.archive.size > MAX_ARCHIVE_BYTES) throw new UpdateError("bad_archive", `${c.archive.size} bytes`);
 
     const dir = this.opts.cacheDir;
+    this.target.claim?.();
     await mkdir(dir, { recursive: true });
     // Only this version's files stay in the cache, and those of a downloaded update until this one is checked.
-    const keep = new Set([c.archive.name, `app-${c.version}`]);
+    const keep = new Set([c.archive.name, ...this.target.cacheNames(c.version)]);
     if (this.staged) for (const n of this.cacheNames(this.staged.version)) keep.add(n);
-    for (const n of await readdir(dir).catch(() => [] as string[])) if (!keep.has(n)) await removeTree(join(dir, n));
+    if (this.cacheFree) for (const n of await readdir(dir).catch(() => [] as string[])) if (!keep.has(n)) await this.target.remove(join(dir, n));
 
     const zip = join(dir, c.archive.name);
     if ((await sha256File(zip).catch(() => null)) !== expected) {
@@ -509,32 +621,7 @@ export class Updater {
       await this.fetchArchive(c, zip, expected);
     } else this.opts.log(`update ${c.version}: archive already in the cache`);
 
-    const unpacked = join(dir, `app-${c.version}`);
-    await removeTree(unpacked);
-    await mkdir(unpacked);
-    try {
-      await (this.opts.extract ?? dittoExtract)(zip, unpacked);
-    } catch (err) {
-      // A half unpacked app (a full disk, a broken zip) is not kept.
-      await removeTree(unpacked).catch(() => {});
-      throw new UpdateError("bad_archive", err instanceof Error ? err.message : String(err));
-    }
-    const entries = (await readdir(unpacked)).filter((n) => n !== "__MACOSX" && n !== ".DS_Store");
-    if (entries.length !== 1 || entries[0] !== BUNDLE_NAME) throw new UpdateError("bad_archive", `unpacked: ${entries.join(", ") || "nothing"}`);
-    const app = join(unpacked, BUNDLE_NAME);
-    if (!(await lstat(app)).isDirectory()) throw new UpdateError("bad_archive", `${BUNDLE_NAME} is not a folder`);
-    let info: BundleInfo;
-    try {
-      info = await (this.opts.bundleInfo ?? readBundleInfo)(app);
-    } catch (err) {
-      throw new UpdateError("bad_archive", err instanceof Error ? err.message : String(err));
-    }
-    if (info.id !== BUNDLE_ID) throw new UpdateError("bad_archive", `bundle id ${info.id}`);
-    if (info.version !== c.version) throw new UpdateError("version_mismatch", `${info.version}, release ${c.version}`);
-    const exe = await stat(join(app, "Contents", "MacOS", info.executable)).catch(() => null);
-    if (!exe?.isFile() || (exe.mode & 0o111) === 0) throw new UpdateError("bad_archive", `no executable ${info.executable}`);
-    // The archive is kept: the next start finds it in the cache and only unpacks it again.
-    return { version: c.version, app };
+    return { version: c.version, app: await this.target.stage(zip, c, dir) };
   }
 
   private async fetchArchive(c: Candidate, zip: string, expected: string) {
@@ -599,29 +686,31 @@ export class Updater {
       this.set({ state: "error", code: e.code, detail: e.detail, version: staged.version });
       return { ok: false, code: e.code, detail: e.detail };
     };
-    const bundle = this.opts.bundlePath;
-    if (!bundle) return fail(new UpdateError("not_writable", "the app does not run from a bundle"));
-    const blocker = await installBlocker(bundle);
-    if (blocker) return fail(blocker);
-    this.set({ state: "installing", version: staged.version });
     try {
-      const old = await replaceBundle(staged.app, bundle, { id: BUNDLE_ID, version: staged.version }, { copy: this.opts.copy, info: this.opts.bundleInfo });
-      this.opts.log(`update ${staged.version} installed in ${bundle}; the old app is in ${old}`);
+      await this.target.install(staged.app, staged.version, () => this.set({ state: "installing", version: staged.version }));
       return { ok: true };
     } catch (err) {
       return fail(asUpdateError(err, "install_failed"));
     }
   }
 
+  /** The app did not quit for an update that was ready to go in (Windows): it can be asked for again. */
+  notInstalled(): void {
+    if (!this.installing) return;
+    this.installing = false;
+    this.set(this.staged ? { state: "ready", version: this.staged.version } : this.lastIdle);
+  }
+
   /** The cache entries of a version: its archive (and a partial download) and its unpacked app. */
   private cacheNames(version: string): string[] {
-    const zip = archiveName(version, this.opts.arch);
-    return [zip, `${zip}.part`, `app-${version}`];
+    const zip = this.target.releases.archiveName(version, this.opts.arch);
+    return [zip, `${zip}.part`, ...this.target.cacheNames(version)];
   }
 
   /** Removes everything in the cache but `keep`. */
   private async prune(keep: ReadonlySet<string>) {
-    for (const n of await readdir(this.opts.cacheDir).catch(() => [] as string[])) if (!keep.has(n)) await removeTree(join(this.opts.cacheDir, n)).catch(() => {});
+    if (!this.cacheFree) return;
+    for (const n of await readdir(this.opts.cacheDir).catch(() => [] as string[])) if (!keep.has(n)) await this.target.remove(join(this.opts.cacheDir, n)).catch(() => {});
   }
 
   /**
@@ -629,14 +718,14 @@ export class Updater {
    * one is kept for the check to reuse.
    */
   async pruneInstalled(): Promise<void> {
+    if ((await this.target.settled?.()) === false) return;
     const cur = parseVersion(this.opts.currentVersion);
     if (!cur) return;
     for (const n of await readdir(this.opts.cacheDir).catch(() => [] as string[])) {
-      const m = /^app-(.+)$/.exec(n) ?? /^code-gremlin-(.+)-mac-[^-]+\.zip(?:\.part)?$/.exec(n);
-      const v = m ? parseVersion(m[1]!) : null;
+      const name = this.target.cacheVersion(n);
+      const v = name === null ? null : parseVersion(name);
       if (!v || compareVersions(v, cur) <= 0) {
-        await removeTree(join(this.opts.cacheDir, n)).catch(() => {});
-        this.opts.log(`removed ${n} from the update cache`);
+        await this.target.remove(join(this.opts.cacheDir, n)).then(() => this.opts.log(`removed ${n} from the update cache`), () => {});
       }
     }
   }
@@ -645,7 +734,7 @@ export class Updater {
 /** Local file errors (a full disk, no rights): `storage`, which the user can act on, never a quiet `network`. */
 const STORAGE_ERRNO = new Set(["ENOSPC", "EDQUOT", "EACCES", "EPERM", "EROFS", "EIO", "EMFILE", "ENFILE", "ENOTDIR", "EISDIR"]);
 
-function asUpdateError(err: unknown, fallback: UpdateErrorCode): UpdateError {
+export function asUpdateError(err: unknown, fallback: UpdateErrorCode): UpdateError {
   if (err instanceof UpdateError) return err;
   const message = err instanceof Error ? err.message : String(err);
   const code = (err as NodeJS.ErrnoException | null)?.code;

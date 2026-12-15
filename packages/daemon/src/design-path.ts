@@ -87,9 +87,10 @@ export async function resolveCanvasPath(
   if (!realRoot) return { ok: false, code: "session_unknown" };
   const asked = resolve(paths.resolve(realRoot, path));
   if (!within(resolve(root), asked) && !within(realRoot, asked)) return { ok: false, code: "outside" };
+  // Both as the disk has them, so the case counts where the folder tells `A` from `a` (Windows, WIN-254).
   const folder = await realpath(dirname(asked)).catch(() => null);
   if (!folder) return { ok: false, code: "missing" };
-  if (folder !== realRoot && !within(realRoot, folder)) return { ok: false, code: "outside" };
+  if (!paths.inside(folder, realRoot)) return { ok: false, code: "outside" };
   const target = join(folder, basename(asked));
   if (await lstat(target).catch(() => null)) return { ok: false, code: "outside" };
   return { ok: true, path: target, exists: false };

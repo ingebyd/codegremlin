@@ -2,6 +2,10 @@
 // command in one call. Kept apart from cli.ts so the machine mode (CLI-235) and `review` (CLI-236, cli-review.ts) can change their
 // own parts without touching this text in the same lines; update the guide when their flags or shapes change.
 
+/** A text of the command line for the system it runs on: the texts name the Mac (WIN-249). */
+export const forSystem = (text: string, windows = process.platform === "win32"): string =>
+  windows ? text.replace(/\bthis(\s+)Mac\b/g, "this$1computer").replace("a macOS coding agent", "a desktop coding agent") : text;
+
 export const AGENTS_GUIDE = `gremlin: the command line of Code Gremlin, a macOS coding agent that runs on local LLMs
 (LM Studio, Ollama, oMLX, llama.cpp). Use it to hand a coding task or a question to a local
 model, in a folder, and get the answer back; sessions are shared with the Code Gremlin app.

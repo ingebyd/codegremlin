@@ -17,6 +17,8 @@ const TEXTS = {
     ok: "OK",
     checkFailed: "Не удалось проверить обновления",
     installFailed: "Не удалось установить обновление",
+    notUpdated: (version: string) => `Обновление до версии ${version} не установлено`,
+    details: "Подробности:",
     updates: rel129Ru.updates,
   },
   en: {
@@ -28,6 +30,8 @@ const TEXTS = {
     ok: "OK",
     checkFailed: "Could not check for updates",
     installFailed: "Could not install the update",
+    notUpdated: (version: string) => `The update to version ${version} was not installed`,
+    details: "Details:",
     updates: rel129En.updates,
   },
 } satisfies Record<Language, unknown>;
@@ -37,6 +41,12 @@ export const updateMenuTexts = (lang: Language) => TEXTS[lang];
 /** The reason of an error code, in the wording of «Обновления» (`updates.errors.*`). */
 export function updateErrorText(lang: Language, code: UpdateErrorCode, detail?: string): string {
   return TEXTS[lang].updates.errors[code].replace("{{version}}", detail ?? "");
+}
+
+/** What the old version says once when it is back after an update that failed (Windows, WIN-249). */
+export function updateFailureMessage(lang: Language, { code, to, detail }: { code: UpdateErrorCode; to: string; detail?: string }): MessageBoxOptions {
+  const t = TEXTS[lang];
+  return { type: "warning", message: t.notUpdated(to), detail: `${updateErrorText(lang, code)}${detail ? `\n\n${t.details} ${detail}` : ""}`, buttons: [t.ok], defaultId: 0 };
 }
 
 export interface UpdateMenuDeps {

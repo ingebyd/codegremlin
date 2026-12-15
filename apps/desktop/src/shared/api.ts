@@ -455,15 +455,22 @@ export type UpdateErrorCode =
   /** A local file error while downloading or unpacking (a full disk, no rights to the cache). */
   | "storage"
   /** Replacing the app failed; the old version stays as it was. */
-  | "install_failed";
+  | "install_failed"
+  /** Windows: the new version cannot be started here (the system or an antivirus blocks it); it was not installed. */
+  | "blocked"
+  /** Windows: the new version was installed and did not work; the old one is back. */
+  | "not_started"
+  /** Windows: another program holds the app's folder; the old version stays. */
+  | "in_use"
+  /** Windows: the app's folder or the one for its updates holds files of somebody else's; nothing was changed. */
+  | "foreign_files";
 
 /**
- * The updater's state (REL-129). `disabled`: a dev run, or a system without in-app updates yet
- * (`system`: Windows, WIN-249); nothing is checked. `idle`: nothing to do;
+ * The updater's state (REL-129). `disabled`: a dev run; nothing is checked. `idle`: nothing to do;
  * `latest` is the newest release seen at the last check (`checkedAt`, ms).
  */
 export type UpdateState =
-  | { state: "disabled"; reason?: "system" }
+  | { state: "disabled" }
   | { state: "idle"; checkedAt?: number; latest?: string }
   | { state: "checking" }
   | { state: "downloading"; version: string; received: number; total: number }
@@ -476,11 +483,12 @@ export type UpdateInstallResult = { ok: true } | { ok: false; code: UpdateErrorC
 /**
  * The `gremlin` command of «Командная строка» (CLI-237): a shell wrapper in `~/.local/bin` that runs the packaged
  * daemon's CLI. `disabled`: a dev run (`dev`), or the app runs from a disk image or a translocated copy
- * (`transient`), whose path is gone later, or a system that has no such command yet (`system`: Windows, WIN-249). `foreign`: a `gremlin` there is not ours, the app leaves it alone.
+ * (`transient`), whose path is gone later. On Windows (WIN-249) the command is `bin\gremlin.exe` of the app's folder, and
+ * installing it puts that folder into the user's PATH. `foreign`: a `gremlin` there is not ours, the app leaves it alone.
  * `onPath`: whether `binDir` is on the PATH of the user's shell, null when the shell could not tell.
  */
 export type CliCommandState =
-  | { state: "disabled"; reason: "dev" | "transient" | "system" }
+  | { state: "disabled"; reason: "dev" | "transient" }
   | { state: "absent" | "foreign"; path: string; binDir: string; onPath: boolean | null; pathLine: string }
   | {
       state: "installed";
@@ -495,7 +503,7 @@ export type CliCommandState =
       current: boolean;
     };
 
-export type CliCommandErrorCode = "dev" | "transient" | "system" | "foreign" | "write_failed" | "remove_failed";
+export type CliCommandErrorCode = "dev" | "transient" | "foreign" | "write_failed" | "remove_failed";
 export type CliCommandResult = { ok: true } | { ok: false; code: CliCommandErrorCode; detail?: string };
 
 /** «Командная строка» (CLI-237): see `CliCommandState`. */

@@ -20,26 +20,44 @@ export async function whileHeld<T>(op: () => Promise<T>, forMs: number): Promise
 
 /** The parts of an open file `writeInPlace` uses. */
 export interface OpenFile {
+  read(buffer: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesRead: number }>;
+  stat(): Promise<{ size: number }>;
   write(data: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesWritten: number }>;
   truncate(length: number): Promise<void>;
   close(): Promise<void>;
 }
 
-async function put(file: OpenFile, data: Uint8Array): Promise<void> {
+/** Writes `data` from the start of the file and makes the file `size` long. */
+async function put(file: OpenFile, data: Uint8Array, size = data.length): Promise<void> {
   for (let at = 0; at < data.length; ) at += (await file.write(data, at, data.length - at, at)).bytesWritten;
-  await file.truncate(data.length);
+  await file.truncate(size);
+}
+
+/** The first `length` bytes, or all there are. */
+async function head(file: OpenFile, length: number): Promise<Uint8Array> {
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  while (at < length) {
+    const { bytesRead } = await file.read(bytes, at, length - at, at);
+    if (bytesRead === 0) break;
+    at += bytesRead;
+  }
+  return bytes.subarray(0, at);
 }
 
 /**
- * Writes `data` over the open `file`, whose content is `old`: opened first, so a held file fails before anything in it
+ * Writes `data` over the open `file`: opened first, so a held file fails before anything in it
  * changes, and a write that fails half-way (a full disk, a locked part) puts the old content back. In place and not by a
- * rename: that fails on a file another program merely reads, and drops the file's access rights.
+ * rename: that fails on a file another program merely reads, and drops the file's access rights. Of the old content only
+ * what `data` goes over is read (WIN-254): the rest of a larger file stays as it is until the last step cuts it off.
  */
-export async function writeInPlace(file: OpenFile, data: Uint8Array, old: Uint8Array): Promise<void> {
+export async function writeInPlace(file: OpenFile, data: Uint8Array): Promise<void> {
+  const { size } = await file.stat();
+  const old = await head(file, Math.min(size, data.length));
   try {
     await put(file, data);
   } catch (err) {
-    await put(file, old).catch(() => {
+    await put(file, old, size).catch(() => {
       throw new Error(`the write failed and the old content could not be put back: ${err instanceof Error ? err.message : String(err)}`);
     });
     throw err;
@@ -79,7 +97,7 @@ export async function writeHeldFile(path: string, content: string, forMs = HELD_
   if (!file) return await createFile(path, data);
   try {
     // From the open file: another one may stand at the path by now.
-    await writeInPlace(file, data, await file.readFile());
+    await writeInPlace(file, data);
   } finally {
     await file.close();
   }

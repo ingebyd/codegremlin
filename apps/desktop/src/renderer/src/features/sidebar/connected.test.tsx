@@ -40,6 +40,8 @@ class FakeDaemon {
   failDelete = false;
   /** The folder a failed delete names as held. */
   heldFolder = "";
+  /** The place it could not go back to. */
+  movedFrom = "";
   /** Answer `open` with this error code instead of a snapshot. */
   refuseOpen: string | null = null;
   /** Transcript `open` answers with. */
@@ -69,7 +71,7 @@ class FakeDaemon {
       if (this.failRename) sock.emit({ t: "error", reqId: msg.reqId, code: "save_failed", params: { id: msg.id } });
     } else if (msg.t === "delete") {
       if (this.failDelete) {
-        sock.emit({ t: "error", reqId: msg.reqId, code: this.heldFolder ? "folder_in_use" : "delete_failed", params: this.heldFolder ? { path: this.heldFolder } : { id: msg.id } });
+        sock.emit({ t: "error", reqId: msg.reqId, code: this.heldFolder ? "folder_in_use" : "delete_failed", params: this.heldFolder ? { path: this.heldFolder, ...(this.movedFrom ? { from: this.movedFrom } : {}) } : { id: msg.id } });
         return;
       }
       if (this.holdDelete) {
@@ -285,6 +287,44 @@ test("a folder another program holds: the dialog says which, until the next try"
   daemon.failDelete = false;
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Удалить" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test("a folder that could not go back to its place: the dialog says where it is (WIN-254)", async () => {
+  const daemon = new FakeDaemon([meta("s1", "Сессия", `${HOME}/p`)]);
+  daemon.failDelete = true;
+  daemon.movedFrom = `${HOME}/w/s1`;
+  daemon.heldFolder = `${HOME}/w/s1.gremlin-moved`;
+  mount(daemon);
+  fireEvent.click(await screen.findByRole("button", { name: "Действия с сессией «Сессия»" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Удалить/ }));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Удалить" }));
+  const text = (await screen.findByRole("alert")).textContent!;
+  expect(text).toContain("Эта папка не удалена, сейчас она здесь: ~/w/s1.gremlin-moved");
+  expect(text).toContain("не удалось: ~/w/s1.");
+});
+
+test("Windows: the shells of the session and of the chips that go with it end before the delete is sent (WIN-254)", async () => {
+  const daemon = new FakeDaemon([
+    meta("s1", "Сессия", `${HOME}/p`),
+    { ...meta("c1", "Чип 1", `${HOME}/p`), parentId: "s1" },
+    { ...meta("c2", "Чип 2", `${HOME}/p`), parentId: "s1" },
+    meta("s2", "Другая", `${HOME}/p`),
+  ]);
+  const closing: Array<{ id: string; gone: () => void }> = [];
+  Object.assign(window.agent as object, {
+    platform: "windows",
+    terminal: { closeSession: (id: string) => new Promise<void>((gone) => void closing.push({ id, gone })) },
+  });
+  mount(daemon);
+  fireEvent.click(await screen.findByRole("button", { name: "Действия с сессией «Сессия»" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Удалить/ }));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Удалить" }));
+  await waitFor(() => expect(closing.map((x) => x.id)).toEqual(["s1", "c1", "c2"]));
+  const sent = () => daemon.sent.filter((m) => m.t === "delete");
+  for (const x of closing.slice(0, 2)) await act(async () => x.gone());
+  expect(sent()).toEqual([]);
+  await act(async () => closing[2]!.gone());
+  await waitFor(() => expect(sent()).toMatchObject([{ id: "s1", chipIds: ["c1", "c2"] }]));
 });
 
 test("show in Finder reveals the session folder", async () => {

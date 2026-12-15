@@ -144,13 +144,17 @@ export function gitForWindows(outside?: string, look: GitLookup = system): GitFo
   return (known = findGit(look, outside));
 }
 
+/** The folders of PATH in their order, without the quotes some have: Git Bash would take those for a part of the name. */
+export const pathFolders = (env: NodeJS.ProcessEnv): string[] => (envValue(env, "PATH") ?? "").split(";").map((d) => d.trim().replace(/^"(.*)"$/, "$1"));
+
 /** The environment of Git Bash from `base`: its own programs first in PATH, UTF-8, `~` the user's home folder. */
 export function gitBashEnv(git: GitForWindows, base: NodeJS.ProcessEnv, home: string = homedir()): Record<string, string> {
   const out: Record<string, string> = {};
   // One spelling of each name: Windows takes `Path` and `PATH` for the same variable, and only one of them would count.
   for (const [key, value] of Object.entries(base)) if (value !== undefined && !/^(path|home|msystem)$/i.test(key)) out[key] = value;
   // Entries that depend on the current folder (`.`, an empty one) would let a file of the project stand in for a program.
-  const own = (envValue(base, "PATH") ?? "").split(";").filter((p) => /^"?([A-Za-z]:[\\/]|\\\\)/.test(p.trim()));
+  // The check looks for programs in the same folders, in the same order (`searched` in windows-commands.ts).
+  const own = pathFolders(base).filter((p) => /^([A-Za-z]:[\\/]|\\\\)[^"]*$/.test(p));
   out.PATH = [...git.path, ...own].join(";");
   out.MSYSTEM = git.msystem;
   // Where the permission check takes `~` to be, whatever HOME a user's setup names.

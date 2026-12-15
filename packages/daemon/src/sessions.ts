@@ -76,6 +76,7 @@ import {
   branchTip,
   mergeBranch,
   removeFolder,
+  returnMovedFolder,
   removeWorktree,
   unmergedCommitsOf,
   workTreeChanges,
@@ -1774,6 +1775,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
    * daemon's: removed by hand, it is made again (empty), the way the session started.
    */
   private assertWorktree(s: LiveSession): void {
+    if (s.meta.isolation === "worktree" && s.meta.worktree) returnMovedFolder(s.meta.worktree);
     if (s.meta.isolation === "worktree" && !existsSync(s.meta.cwd)) {
       throw new DaemonError("worktree_missing", { path: s.meta.cwd });
     }
@@ -2564,7 +2566,9 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
           await this.delete(chip.meta.id, { ...opts, chipIds: undefined });
         } catch (err) {
           const e = toUserError(err);
-          throw new DaemonError("chip_delete_failed", { id: chip.meta.id, code: e.code }, e.detail);
+          // Which folder is held, and whose place it could not go back to.
+          const { path, from } = e.code === "folder_in_use" ? (e.params ?? {}) : {};
+          throw new DaemonError("chip_delete_failed", { id: chip.meta.id, code: e.code, ...(path ? { path } : {}), ...(from ? { from } : {}) }, e.detail);
         }
       }
       // The stopped run settles first: a tool still writing would put files back into a removed
@@ -2577,6 +2581,10 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       // Its dev servers (BRW-155) stop before its folder goes: they hold files in it. A delete that fails below
       // leaves the session without them; the model starts them again when needed.
       await this.devServers.stopSession(id, false);
+      // A folder an earlier try left beside its place (Windows) goes back first: what follows looks for it there. Also when
+      // the folder is to stay: without the session nobody would know where it is.
+      if (s.meta.worktree) returnMovedFolder(s.meta.worktree);
+      if (s.meta.scratch) returnMovedFolder(s.meta.cwd);
       // Commits on a detached HEAD are not lost with the worktree (CHIP-112).
       if (removeTree) {
         await this.withGit(() => this.keepDetachedWork(s)).catch((err) =>
@@ -2830,10 +2838,15 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
         }
       }
       // A worktree removed by hand: the session still opens (transcript, delete) but says why it cannot run.
-      if (meta.isolation === "worktree" && !(await isDirectory(meta.cwd))) {
-        meta.status = "error";
-        meta.error = { code: "worktree_missing", params: { path: meta.cwd } };
-        delete meta.stop;
+      if (meta.isolation === "worktree") {
+        try {
+          if (meta.worktree) returnMovedFolder(meta.worktree);
+          if (!(await isDirectory(meta.cwd))) throw new DaemonError("worktree_missing", { path: meta.cwd });
+        } catch (err) {
+          meta.status = "error";
+          meta.error = toUserError(err);
+          delete meta.stop;
+        }
       }
       // A length cut (POLISH-243) of a turn that ended `done`: only a well-formed one.
       const lengthCut = meta.status === "done" ? lengthCutOf(meta.lengthCut) : undefined;
@@ -7850,6 +7863,8 @@ function ensureScratchFolder(dir: string): void {
     }
   }
   if (st && (st.isSymbolicLink() || !st.isDirectory())) throw new DaemonError("scratch_failed", { path: dir }, "not a folder of its own");
+  // Its files may be beside it since a delete that did not go through (Windows): an empty one would hide them.
+  returnMovedFolder(dir);
   if (st) return;
   try {
     mkdirSync(dir, { recursive: true });

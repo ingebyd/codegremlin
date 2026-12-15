@@ -45,7 +45,8 @@ function macVersion(): string {
   return (JSON.parse(readFileSync(join(desktop, "package.json"), "utf8")) as { version: string }).version;
 }
 function windowsVersion(): string {
-  const version = (Bun.YAML.parse(readFileSync(join(desktop, "electron-builder.win.yml"), "utf8")) as { extraMetadata?: { version?: unknown } }).extraMetadata?.version;
+  // A test build of the Windows app (apps/desktop/scripts/win-build.ts) has the version asked for.
+  const version = process.env.CODE_GREMLIN_WIN_TEST || (Bun.YAML.parse(readFileSync(join(desktop, "electron-builder.win.yml"), "utf8")) as { extraMetadata?: { version?: unknown } }).extraMetadata?.version;
   if (typeof version !== "string" || !/^\d+\.\d+\.\d+/.test(version)) throw new Error(`no version of the Windows app in electron-builder.win.yml: ${String(version)}`);
   return version;
 }

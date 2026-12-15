@@ -54,7 +54,7 @@ export interface UpdatesBlockProps {
 export function updateStatusText(t: TFunction, u: UpdateState): string {
   switch (u.state) {
     case "disabled":
-      return t(u.reason === "system" ? "updates.system" : "updates.dev");
+      return t("updates.dev");
     case "idle":
       if (u.checkedAt === undefined) return t("updates.states.never");
       return u.latest ? t("updates.states.idleLatest", { version: u.latest }) : t("updates.states.idle");

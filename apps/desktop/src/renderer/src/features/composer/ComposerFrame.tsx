@@ -125,7 +125,7 @@ export const ComposerFrame = forwardRef<ComposerFrameHandle, ComposerFrameProps>
 // them in the fallback font, above the text's line; the same words are drawn over the empty box instead,
 // each key in its own element lowered onto the line and a wider space after a comma. The native
 // placeholder stays (screen readers, tests) but is transparent.
-const KEYS = /([⌘⇧⌥⌃↵⎋⇥]+)/;
+const KEYS = /((?:Ctrl\+)?[⌘⇧⌥⌃↵⎋⇥]+)/;
 
 function keyHint(placeholder: string): ReactNode[] | null {
   if (!KEYS.test(placeholder)) return null;

@@ -1,7 +1,7 @@
 // Git operations of the daemon: per-session worktrees, branch checks and merges (SPEC 5.4).
 // Every call runs the `git` binary with arguments (no shell) and a fixed, non-interactive environment.
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { lstat, rm, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { DaemonError } from "./errors.ts";
@@ -306,6 +306,7 @@ export async function branchHere(dir: string, name: string): Promise<void> {
  * daemon's, so what an earlier try left of it goes although git no longer lists it.
  */
 export async function removeWorktree(repo: string | null, path: string, own = false): Promise<void> {
+  returnMovedFolder(path);
   if (!(await isDirectory(path))) {
     // Not registered (any more): nothing to do.
     if (repo) await git(repo, ["worktree", "remove", "--force", "--force", path]);
@@ -326,27 +327,106 @@ export async function removeWorktree(repo: string | null, path: string, own = fa
  */
 export async function removeFolder(path: string): Promise<void> {
   if (!platform.openFilesHoldFolders) return await rm(path, { recursive: true, force: true });
+  returnMovedFolder(path);
   await assertNotHeld(path);
   await rm(path, { recursive: true, force: true }).catch((err) => {
     throw new DaemonError("folder_in_use", { path }, err instanceof Error ? err.message : String(err));
   });
 }
 
-/** A folder with an open file in it, or a program running in it, cannot be renamed: asked first, so nothing goes by halves. */
-async function assertNotHeld(path: string): Promise<void> {
-  const aside = `${path}.${randomUUID().slice(0, 8)}`;
+/** Where `assertNotHeld` moves a folder for a moment, when that name is free. */
+export const movedAside = (path: string) => `${path}.gremlin-moved`;
+/** Says which folder was moved and where to, from before the move until it is back. */
+const moveNote = (path: string) => `${path}.gremlin-moving.json`;
+
+/** The folder itself, whatever its name: null when there is none (a link is none). */
+function folderId(path: string): string | null {
+  const st = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return st?.isDirectory() ? `${st.dev}:${st.ino}` : null;
+}
+
+/** What the note of `path` says; null: no note, or not one of the daemon's. */
+function readMoveNote(path: string): { to: string; id: string } | null {
   try {
+    const note = JSON.parse(readFileSync(moveNote(path), "utf8")) as { to?: unknown; id?: unknown } | null;
+    return typeof note?.to === "string" && typeof note.id === "string" && note.to.startsWith(movedAside(path)) ? { to: note.to, id: note.id } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One that stays says nothing once its folder is back. */
+function dropMoveNote(path: string): void {
+  try {
+    rmSync(moveNote(path), { force: true });
+  } catch {
+    // Held for a moment by another program.
+  }
+}
+
+/** On the disk before the folder moves. A file of that name that is not the daemon's stays, and the move is refused. */
+function writeMoveNote(path: string, note: { to: string; id: string }): void {
+  const size = lstatSync(moveNote(path), { throwIfNoEntry: false })?.size;
+  // An empty one: the daemon died while writing it, before it moved anything.
+  if (size !== undefined && size > 0 && readMoveNote(path) === null) throw new Error(`${moveNote(path)} is in the way`);
+  dropMoveNote(path);
+  const file = openSync(moveNote(path), "wx");
+  try {
+    writeSync(file, JSON.stringify(note));
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
+}
+
+const notBack = (path: string, at: string, why: string) =>
+  new DaemonError("folder_in_use", { path: at, from: path }, `${path} is now at ${at} and could not go back: ${why}`);
+
+/**
+ * Puts back a folder that `assertNotHeld` moved and that did not return: the daemon died between the two renames, or its
+ * place was taken. Call before the folder is used, made again, removed or forgotten. Only the very folder the note names:
+ * another one of that name is somebody's. While something else stands at `path`, neither is touched and it is
+ * `folder_in_use` with the place of the folder. Does nothing where open files hold no folders.
+ */
+export function returnMovedFolder(path: string): void {
+  if (!platform.openFilesHoldFolders) return;
+  const note = readMoveNote(path);
+  if (!note) return;
+  // Gone, never moved, or another folder by now: the note says nothing any more.
+  if (folderId(note.to) !== note.id) return void dropMoveNote(path);
+  if (lstatSync(path, { throwIfNoEntry: false })) throw notBack(path, note.to, "something else is in its place");
+  try {
+    platform.replaceFileSync(note.to, path);
+  } catch (err) {
+    throw notBack(path, note.to, err instanceof Error ? err.message : String(err));
+  }
+  dropMoveNote(path);
+}
+
+/**
+ * A folder with an open file in it, or a program running in it, cannot be renamed: asked first, so nothing goes by halves.
+ * One that cannot go back to its place stays where it is now, and nothing is removed (WIN-254).
+ */
+async function assertNotHeld(path: string): Promise<void> {
+  const id = folderId(path);
+  if (id === null) return;
+  let aside = movedAside(path);
+  // Somebody's own folder may have that name.
+  for (let n = 2; lstatSync(aside, { throwIfNoEntry: false }); n++) aside = `${movedAside(path)}-${n}`;
+  try {
+    writeMoveNote(path, { to: aside, id });
     await platform.replaceFile(path, aside);
   } catch (err) {
+    if (readMoveNote(path)?.to === aside) dropMoveNote(path);
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
     throw new DaemonError("folder_in_use", { path }, err instanceof Error ? err.message : String(err));
   }
-  await platform.replaceFile(aside, path).catch(async () => {
-    // It cannot go back: every caller removes it anyway, so it goes from where it is now.
-    await rm(aside, { recursive: true, force: true }).catch((err) => {
-      throw new DaemonError("folder_in_use", { path: aside }, err instanceof Error ? err.message : String(err));
-    });
+  // Looked at first: a rename may replace an empty folder.
+  if (lstatSync(path, { throwIfNoEntry: false })) throw notBack(path, aside, "something else is in its place");
+  await platform.replaceFile(aside, path).catch((err) => {
+    throw notBack(path, aside, err instanceof Error ? err.message : String(err));
   });
+  dropMoveNote(path);
 }
 
 /** `git worktree remove` where open files hold folders: git drops the registration first and then may leave the files. */

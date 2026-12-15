@@ -260,14 +260,21 @@ class Parser {
     let braces = false;
     /** `value` with a mark for each quoted character a glob would take for its own. */
     let pattern = "";
+    /** Whether `pattern` ends inside a list. Kept as it grows: a look back for each character takes long in a long word. */
+    let inList = false;
+    const grow = (text: string) => {
+      pattern += text;
+      const end = Math.max(text.lastIndexOf("]"), text.lastIndexOf("/"));
+      inList = text.lastIndexOf("[") > end || (inList && end < 0);
+    };
     const quote = (text: string) => {
       if (MARKS.test(text)) this.doubtful = true;
       value += text;
-      pattern += markGlob(text, /\[[^\]/]*$/.test(pattern) ? LIST_SIGNS : undefined);
+      grow(markGlob(text, inList ? LIST_SIGNS : undefined));
     };
     const plain = (text: string) => {
       value += text;
-      pattern += text;
+      grow(text);
     };
     const src = this.src;
     while (this.pos < src.length) {

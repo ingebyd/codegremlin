@@ -189,8 +189,6 @@ export function loginShellPath(shell: string, timeoutMs = 5000): Promise<string 
 export interface CliCommandDeps {
   /** The user's home folder. */
   home: string;
-  /** False on a system that has no such command yet (Windows, WIN-249): the section is off. Default true. */
-  supported?: boolean;
   /** The running app's bundle; null in a dev run (the section is off there). */
   bundle: string | null;
   /** The running app's version. */
@@ -212,7 +210,6 @@ export class CliCommand {
   /** What is at `~/.local/bin/gremlin` now. */
   async state(): Promise<CliCommandState> {
     const { bundle, home } = this.deps;
-    if (this.deps.supported === false) return { state: "disabled", reason: "system" };
     if (!bundle) return { state: "disabled", reason: "dev" };
     if (transientBundle(bundle)) return { state: "disabled", reason: "transient" };
     const binDir = cliBinDir(home);
@@ -228,7 +225,6 @@ export class CliCommand {
   /** Writes the wrapper for this app; refuses to overwrite a `gremlin` that is not ours. */
   async install(): Promise<CliCommandResult> {
     const { bundle } = this.deps;
-    if (this.deps.supported === false) return { ok: false, code: "system" };
     if (!bundle) return { ok: false, code: "dev" };
     if (transientBundle(bundle)) return { ok: false, code: "transient" };
     let found: Awaited<ReturnType<CliCommand["readTarget"]>>;
@@ -250,7 +246,6 @@ export class CliCommand {
 
   /** Removes our wrapper; a `gremlin` that is not ours stays. */
   async remove(): Promise<CliCommandResult> {
-    if (this.deps.supported === false) return { ok: false, code: "system" };
     let found: Awaited<ReturnType<CliCommand["readTarget"]>>;
     try {
       found = await this.readTarget();

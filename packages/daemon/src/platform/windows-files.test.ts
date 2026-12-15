@@ -19,7 +19,15 @@ test("waits for a file another program holds for a moment, and gives up later", 
 function memoryFile(content: string, failAt = Infinity, always = false) {
   let bytes = Buffer.from(content);
   let writes = 0;
+  let read = 0;
   const file: OpenFile = {
+    async read(buffer, offset, length, position) {
+      const n = Math.min(4, length, Math.max(0, bytes.length - position));
+      buffer.set(bytes.subarray(position, position + n), offset);
+      read += n;
+      return { bytesRead: n };
+    },
+    stat: async () => ({ size: bytes.length }),
     async write(data, offset, length, position) {
       if (++writes === failAt || (always && writes > failAt)) throw new Error("disk full");
       const n = Math.min(3, length);
@@ -32,18 +40,35 @@ function memoryFile(content: string, failAt = Infinity, always = false) {
     truncate: async (n) => void (bytes = Buffer.from(bytes.subarray(0, n))),
     close: async () => {},
   };
-  return { file, text: () => bytes.toString() };
+  return { file, text: () => bytes.toString(), read: () => read };
 }
 
 test("a write that fails half-way leaves the old content", async () => {
   const ok = memoryFile("old content");
-  await writeInPlace(ok.file, Buffer.from("new"), Buffer.from("old content"));
+  await writeInPlace(ok.file, Buffer.from("new"));
   expect(ok.text()).toBe("new");
   const bad = memoryFile("old content", 3);
-  await expect(writeInPlace(bad.file, Buffer.from("something much longer"), Buffer.from("old content"))).rejects.toThrow("disk full");
+  await expect(writeInPlace(bad.file, Buffer.from("something much longer"))).rejects.toThrow("disk full");
   expect(bad.text()).toBe("old content");
   const worse = memoryFile("old", 1, true);
-  await expect(writeInPlace(worse.file, Buffer.from("new text"), Buffer.from("old"))).rejects.toThrow("could not be put back");
+  await expect(writeInPlace(worse.file, Buffer.from("new text"))).rejects.toThrow("could not be put back");
+});
+
+test("of a large file only what is written over is read, and a failed write brings it back (WIN-254)", async () => {
+  const large = "0123456789".repeat(1000);
+  const ok = memoryFile(large);
+  await writeInPlace(ok.file, Buffer.from("new text"));
+  expect(ok.text()).toBe("new text");
+  expect(ok.read()).toBe(8);
+  const bad = memoryFile(large, 3);
+  await expect(writeInPlace(bad.file, Buffer.from("new text"))).rejects.toThrow("disk full");
+  expect(bad.text()).toBe(large);
+  // The last step, cutting off the rest, fails.
+  const uncut = memoryFile(large);
+  const truncate = uncut.file.truncate;
+  uncut.file.truncate = async (n) => (n < large.length ? Promise.reject(new Error("locked")) : truncate(n));
+  await expect(writeInPlace(uncut.file, Buffer.from("new text"))).rejects.toThrow("locked");
+  expect(uncut.text()).toBe(large);
 });
 
 test("writes a new file and a shorter one over a longer", async () => {

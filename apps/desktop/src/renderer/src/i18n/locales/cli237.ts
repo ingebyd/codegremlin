@@ -24,7 +24,6 @@ export const cli237Ru = {
     disabled: {
       dev: "Недоступно в dev-сборке: команда запускает демон из собранного приложения",
       transient: "Приложение запущено из образа диска или временной копии. Перенесите Code Gremlin в «Программы» и откройте оттуда",
-      system: "Команды gremlin на Windows пока нет",
     },
     pathMissing: "Папки {{dir}} нет в PATH. Добавьте в ~/.zshrc строку и откройте новое окно терминала:",
     pathUnknown: "Не удалось проверить PATH. Если команда gremlin не находится, добавьте в ~/.zshrc строку:",
@@ -32,7 +31,6 @@ export const cli237Ru = {
     errors: {
       dev: "Недоступно в dev-сборке",
       transient: "Перенесите Code Gremlin в «Программы» и откройте оттуда",
-      system: "Команды gremlin на Windows пока нет",
       foreign: "В этом месте уже есть другой файл gremlin, приложение его не перезаписывает и не удаляет",
       write_failed: "Не удалось записать команду: {{detail}}",
       remove_failed: "Не удалось удалить команду: {{detail}}",
@@ -62,7 +60,6 @@ export const cli237En: typeof cli237Ru = {
     disabled: {
       dev: "Not available in a dev build: the command runs the daemon of the packaged app",
       transient: "The app runs from a disk image or a temporary copy. Move Code Gremlin to Applications and open it from there",
-      system: "There is no gremlin command on Windows yet",
     },
     pathMissing: "{{dir}} is not on PATH. Add this line to ~/.zshrc and open a new terminal window:",
     pathUnknown: "Could not check PATH. If the gremlin command is not found, add this line to ~/.zshrc:",
@@ -70,7 +67,6 @@ export const cli237En: typeof cli237Ru = {
     errors: {
       dev: "Not available in a dev build",
       transient: "Move Code Gremlin to Applications and open it from there",
-      system: "There is no gremlin command on Windows yet",
       foreign: "Another gremlin file is already there; the app neither overwrites nor removes it",
       write_failed: "Could not write the command: {{detail}}",
       remove_failed: "Could not remove the command: {{detail}}",

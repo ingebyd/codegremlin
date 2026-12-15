@@ -6,7 +6,7 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CliError, connectDaemon, main } from "./cli.ts";
-import { APP_ORIGIN, DEV_APP_ORIGIN, DaemonStartError, DaemonWaitInterrupted, DaemonWaitTimeout, HEADLESS_LOG, START_LOCK, ensureDaemon, takeLockWithin, ownDaemonCommand, type DaemonCommand } from "./cli-daemon.ts";
+import { APP_ORIGIN, DEV_APP_ORIGIN, DaemonStartError, DaemonWaitInterrupted, DaemonWaitTimeout, HEADLESS_LOG, START_LOCK, ensureDaemon, takeLockWithin, ownDaemonCommand, daemonFileOf, type DaemonCommand } from "./cli-daemon.ts";
 import { claimDaemonLock, takeStartLock } from "./start-lock.ts";
 import { readDaemonInfo, writeDaemonInfo } from "./daemon-info.ts";
 import { endOwn } from "./testing/shell.ts";
@@ -583,4 +583,9 @@ describe("Ctrl+C while review waits for the daemon (REL-241)", () => {
     expect(await starts()).toHaveLength(0);
     expect(await takeStartLock(home).then(async (l) => (await l?.release(), l !== null))).toBe(true);
   });
+});
+
+test("the `gremlin` of Windows starts the daemon's own file, not itself under the command's name (WIN-249)", () => {
+  expect(daemonFileOf("C:\\Apps\\Code Gremlin\\bin\\gremlin.exe")).toBe("C:\\Apps\\Code Gremlin\\resources\\daemon\\code-gremlin-daemon.exe");
+  for (const other of ["C:\\Apps\\Code Gremlin\\resources\\daemon\\code-gremlin-daemon.exe", "/Applications/Code Gremlin.app/Contents/Resources/daemon/code-gremlin-daemon", "/opt/bin/bun"]) expect(daemonFileOf(other)).toBe(other);
 });

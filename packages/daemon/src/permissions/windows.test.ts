@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { fakeDisk } from "../platform/windows-fake-disk.ts";
 import { windowsCommandRules } from "../platform/windows-commands.ts";
+import { gitBashEnv } from "../platform/windows-git.ts";
 import { windowsPathRules } from "../platform/windows-paths.ts";
 import type { PermissionMode, PermissionRule } from "../protocol.ts";
 import { decide } from "./policy.ts";
@@ -122,6 +123,24 @@ describe("programs", () => {
     expect(await with_("C:\\Windows\\System32", "find src")).toBe(false);
     expect(await with_("C:\\Windows\\System32", "tree src")).toBe(false);
     expect(await with_("C:\\Windows\\System32", "pwd")).toBe(true);
+  });
+
+  test("the check looks in the folders of Git Bash, in their order (WIN-254)", async () => {
+    const PATH = "\\\\tools\\share;C:\\Windows\\System32;D:\\apps";
+    const files = fakeDisk([`${ROOT}\\src\\a.ts`, "C:\\Windows\\System32\\find.exe", "C:\\Windows\\System32\\tree.com", "C:\\Tools\\Git\\usr\\bin\\ls.exe", "C:\\Program Files\\Git\\usr\\bin\\find.exe", "D:\\apps\\rg.exe"]);
+    const rules = windowsPathRules(files);
+    const git = { root: "C:\\Tools\\Git", bash: "", git: "", path: ["C:\\Tools\\Git\\mingw64\\bin", "C:\\Tools\\Git\\usr\\bin"], msystem: "MINGW64" };
+    const runs = async (text: string, path: string) => (await decide({ mode: "auto", tool: "bash", args: { command: text }, cwd: ROOT, scope: ROOT, project: "p", system: { paths: rules, commands: windowsCommandRules(rules, files, { ...env, PATH: path }, () => git) } }, new PermissionRules(), HOME)).allow;
+    files.asked.length = 0;
+    // A network folder in front may hold another `rg`; what Git brings is found before it.
+    expect([await runs("rg x src", PATH), await runs("ls src", PATH), await runs("pwd", PATH)]).toEqual([false, true, true]);
+    expect(files.asked.filter((p) => p.startsWith("\\\\"))).toEqual([]);
+    expect(await runs("rg x src", "D:\\apps;\\\\tools\\share")).toBe(true);
+    expect(windowsCommandRules(rules, files, { ...env, PATH }, () => git).runnable("rg")).toBeNull();
+    // Another Git on the computer is not in the PATH of the commands: `find` is the one of Windows.
+    expect(await runs("find src", "C:\\Windows\\System32")).toBe(false);
+    // What bash gets is what was looked at.
+    expect(gitBashEnv(git, { PATH: `"D:\\apps";${PATH}` }, HOME).PATH).toBe(`${git.path.join(";")};D:\\apps;${PATH}`);
   });
 
   test("a Git installed in another folder: the check looks in the one the commands run in (WIN-247)", async () => {

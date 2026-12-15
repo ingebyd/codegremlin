@@ -363,8 +363,9 @@ export function SessionPopovers() {
     setSessionDraft(id, "");
     try {
       // The dialog's options (CHIP-026): worktree, branch, and the chips it named.
-      // Windows removes no folder that a program has open, and the session's shells are in it (WIN-247).
-      if (window.agent?.platform === "windows") await terminalActions.closeSession(id);
+      // Windows removes no folder that a program has open, and the session's shells are in it (WIN-247); those of the
+      // chips that go with it are in theirs (WIN-254).
+      if (window.agent?.platform === "windows") await Promise.all([id, ...(options.chipIds ?? [])].map((x) => terminalActions.closeSession(x)));
       await client.delete(id, options);
       leaveDeleted(deleting, chipIds, wasOpen);
       sidebarActions.endDelete();

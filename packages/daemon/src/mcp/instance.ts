@@ -436,8 +436,9 @@ export class McpInstance {
     const start = platform.launch(c.command!, c.args ?? [], env);
     if (!start) throw new Error(`${c.command} was not found in PATH`);
     const transport = new StdioTransport({
-      ...start,
-      env,
+      command: start.command,
+      args: start.args,
+      env: { ...env, ...start.env },
       cwd: this.spec.root ?? this.spec.fallbackCwd,
       stderr: "pipe",
     });

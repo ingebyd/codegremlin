@@ -97,7 +97,9 @@ export function ConnectedDeleteDialog({ session, pending, error, onConfirm, onCa
 
   // A folder a program holds (Windows): the session's own, or a chip's, whose refusal names the chip.
   const heldBy = error?.code === "chip_delete_failed" && error.params?.code === "folder_in_use" ? chips.find((x) => x.id === error.params?.id) : undefined;
-  const heldFolder = error?.code === "folder_in_use" ? String(error.params?.path ?? session.cwd) : heldBy ? (heldBy.worktree ?? heldBy.cwd) : null;
+  const heldFolder = error?.code === "folder_in_use" ? String(error.params?.path ?? session.cwd) : heldBy ? String(error?.params?.path ?? heldBy.worktree ?? heldBy.cwd) : null;
+  // It was moved for a moment and could not go back: where it is now, and where it belongs (WIN-254).
+  const movedFrom = heldFolder && error?.params?.from ? String(error.params.from) : null;
 
   const body = isChip
     ? t("deleteDialog.chipBody", { parent: parent?.title ?? t("chips.unknown") })
@@ -117,7 +119,13 @@ export function ConnectedDeleteDialog({ session, pending, error, onConfirm, onCa
       branch={branch}
       pending={pending}
       // A chip launched while the dialog is open brings a new check: chosen branches wait for it.
-      error={heldFolder ? t("deleteDialog.folderInUse", { path: tildify(heldFolder, home) }) : undefined}
+      error={
+        !heldFolder
+          ? undefined
+          : movedFrom
+            ? t("deleteDialog.folderMoved", { path: tildify(heldFolder, home), from: tildify(movedFrom, home) })
+            : t("deleteDialog.folderInUse", { path: tildify(heldFolder, home) })
+      }
       confirmDisabled={removeWorktree && removeBranch && checking}
       onConfirm={() =>
         onConfirm({

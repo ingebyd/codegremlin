@@ -11,7 +11,7 @@ pnpm --filter @code-gremlin/desktop test       # vitest: renderer, main, the no-
 pnpm --filter @code-gremlin/desktop typecheck  # also part of `pnpm -r typecheck`
 pnpm --filter @code-gremlin/desktop visual     # build, capture the stand, compare with the design previews (see Visual check)
 pnpm --filter @code-gremlin/desktop package    # unsigned Code Gremlin.app (Apple Silicon only) with the compiled daemon, zip and dmg in dist/
-pnpm --filter @code-gremlin/desktop package:win # unpacked Windows x64 folder in dist/win/win-unpacked, made on the Mac (WIN-245)
+pnpm --filter @code-gremlin/desktop package:win # the Windows x64 installer and its unpacked folder in dist/win, made on the Mac
 ```
 
 ## Layout of the code

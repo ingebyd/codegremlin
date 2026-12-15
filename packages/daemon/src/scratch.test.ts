@@ -15,7 +15,8 @@ import { SessionStore } from "./store.ts";
 import { createFakeLlm, deferred, type FakeLlm } from "./testing/fake-llm.ts";
 import { TEST_TOKEN, TestClient } from "./testing/ws-client.ts";
 import { createTools } from "./tools/index.ts";
-import { git } from "./git.ts";
+import { git, movedAside, removeFolder } from "./git.ts";
+import { platform } from "./platform/index.ts";
 
 let root: string;
 let scratchDir: string;
@@ -354,6 +355,62 @@ describe("session without a folder", () => {
     d2.client.send({ t: "delete", id, removeScratch: true });
     await d2.client.waitFor("sessionDeleted", (m) => m.id === id);
     await stopDaemon(d2);
+  });
+
+  test("its folder could not go back after the look whether it is held (Windows): nothing is lost, the session says where it is, a restart and a retry find it (WIN-254)", async () => {
+    const own = { openFilesHoldFolders: platform.openFilesHoldFolders, replaceFile: platform.replaceFile };
+    const llm = createFakeLlm();
+    llm.reply({ text: ["Hi."] });
+    try {
+      let d = await startDaemon(llm);
+      d.client.send({ t: "create", reqId: "r1", cwd: "", scratch: true, prompt: "hello" });
+      const { id } = await d.client.waitFor("created");
+      await d.client.waitFor("session", (m) => m.session.id === id && m.session.status === "done");
+      const dir = join(scratchDir, id);
+      await writeFile(join(dir, "mine.txt"), "x");
+      Object.assign(platform, {
+        openFilesHoldFolders: true,
+        async replaceFile(from: string, to: string) {
+          await own.replaceFile(from, to);
+          if (from !== dir) return;
+          await mkdir(dir);
+          await writeFile(join(dir, "theirs.txt"), "x");
+        },
+      });
+      const moved = { code: "folder_in_use", params: { path: movedAside(dir), from: dir } };
+      d.client.send({ t: "delete", id, removeScratch: true });
+      expect(await d.client.waitFor("error")).toMatchObject(moved);
+      Object.assign(platform, { replaceFile: own.replaceFile });
+      // No turn works in what stands there now.
+      d.client.send({ t: "prompt", id, text: "write" });
+      await d.client.waitFor("error", (m) => m.code === "folder_in_use" && d.client.received.filter((x) => x.t === "error").length === 2);
+      await stopDaemon(d);
+
+      d = await startDaemon(createFakeLlm());
+      expect(d.init.sessions.find((x) => x.id === id)).toMatchObject({ status: "error", error: moved });
+      expect(await readdir(dir)).toEqual(["theirs.txt"]);
+      expect(await readdir(movedAside(dir))).toEqual(["mine.txt"]);
+      await stopDaemon(d);
+
+      // The place is free: the start puts the folder back, as after a daemon that died between the two renames.
+      await rm(dir, { recursive: true });
+      d = await startDaemon(createFakeLlm());
+      expect(await readdir(dir)).toEqual(["mine.txt"]);
+      // Moved once more, then deleted without its folder: the folder goes back before the session is forgotten.
+      await new Promise<void>((moved) => {
+        Object.assign(platform, { replaceFile: (from: string, to: string) => (from === dir ? own.replaceFile(from, to) : new Promise<void>(() => moved())) });
+        void removeFolder(dir);
+      });
+      Object.assign(platform, { replaceFile: own.replaceFile });
+      expect(await readdir(scratchDir)).not.toContain(id);
+      d.client.send({ t: "delete", id });
+      await d.client.waitFor("sessionDeleted", (m) => m.id === id);
+      expect(await readdir(scratchDir)).toEqual([id]);
+      expect(await readdir(dir)).toEqual(["mine.txt"]);
+      await stopDaemon(d);
+    } finally {
+      Object.assign(platform, own);
+    }
   });
 
   test("a link at the scratch folder itself: the delete is refused by code and removes nothing (POLISH-084)", async () => {

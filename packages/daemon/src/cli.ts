@@ -32,7 +32,7 @@
 import { statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
-import { AGENTS_GUIDE } from "./cli-agents-guide.ts";
+import { AGENTS_GUIDE, forSystem } from "./cli-agents-guide.ts";
 import { BAD_ARGUMENT_CODES, EXIT, MachineReport, QUESTION_DENIED_TEXT, denialText, jsonLine, permissionDenial, questionDenial, roleSwitchDenial, type MachineFormat, type MachineResult } from "./cli-machine.ts";
 import { parseReviewArgs, runReview, type ReviewRun } from "./cli-review.ts";
 import { DaemonStartError, DaemonWaitInterrupted, DaemonWaitTimeout, ensureDaemon, type EnsureOptions, type EnsuredDaemon, type StartFailure } from "./cli-daemon.ts";
@@ -1552,7 +1552,7 @@ export function localDefault(init: Pick<Extract<ServerMessage, { t: "init" }>, "
   if (!found) {
     return {
       refused: {
-        detail: `review sends code only to a connection on this Mac unless --connection names one, and this daemon does not say where its default connection is. Pass --connection <id>.${fallback}`,
+        detail: forSystem(`review sends code only to a connection on this Mac unless --connection names one, and this daemon does not say where its default connection is. Pass --connection <id>.${fallback}`),
         params: { localConnections: local.join(", ") },
       },
     };
@@ -1561,7 +1561,7 @@ export function localDefault(init: Pick<Extract<ServerMessage, { t: "init" }>, "
   const where = found.kind === "cloud" ? "is a cloud provider" : placeOf(found.url) === "network" ? "is a server on the local network, not on this Mac" : "is a server outside this Mac";
   return {
     refused: {
-      detail: `the default connection "${found.displayName}" (${found.id}) ${where}, and review sends code (the diff, uncommitted and new files) off this Mac only when --connection names that connection. Pass --connection ${found.id} to review there, or --connection <id> of one on this Mac.${fallback}`,
+      detail: forSystem(`the default connection "${found.displayName}" (${found.id}) ${where}, and review sends code (the diff, uncommitted and new files) off this Mac only when --connection names that connection. Pass --connection ${found.id} to review there, or --connection <id> of one on this Mac.${fallback}`),
       params: { connectionId: found.id, localConnections: local.join(", ") },
     },
   };
@@ -1756,8 +1756,8 @@ export async function main(argv: string[], opts: MainOptions): Promise<number> {
   // `help --session <id>` stays the text "help" sent to a session, as parseCli takes words before options.
   if (argv[0] === "help" && !argv.some((a) => a.startsWith("-"))) {
     const topic = argv.slice(1).join(" ");
-    if (topic === "") out(`${USAGE}\n`);
-    else if (topic === "agents") out(`${AGENTS_GUIDE}\n`);
+    if (topic === "") out(`${forSystem(USAGE)}\n`);
+    else if (topic === "agents") out(`${forSystem(AGENTS_GUIDE)}\n`);
     else {
       err(usageError(`no help on "${topic}"; try: gremlin help agents`));
       return 2;
@@ -1782,7 +1782,7 @@ export async function main(argv: string[], opts: MainOptions): Promise<number> {
     return report.end(EXIT.badArguments);
   }
   if (parsed.command.kind === "help") {
-    out(`${USAGE}\n`);
+    out(`${forSystem(USAGE)}\n`);
     return 0;
   }
   if (parsed.command.kind === "version") {

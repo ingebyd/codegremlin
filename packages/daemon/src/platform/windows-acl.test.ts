@@ -3,7 +3,7 @@ import { linkSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, syml
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { AclError, AclGuard, aclState, ownFolder, privateSddl, type AclCalls } from "./windows-acl.ts";
+import { AclError, AclGuard, aclState, HOME_MARK, ownFolder, privateSddl, type AclCalls } from "./windows-acl.ts";
 
 const ME = "S-1-5-21-1-2-3-1001";
 const OTHER = "S-1-5-21-1-2-3-1002";
@@ -160,8 +160,8 @@ describe("closing", () => {
 
 describe("whose folder it is", () => {
   const home = "C:\\Users\\me";
-  const files = ["config.json", "secrets.json", "daemon.json", "daemon-start.lock", "sessions", "memory.sqlite-wal"];
-  test("the usual one always, another when it is empty or holds only the app's files", () => {
+  const files = [HOME_MARK, "config.json", "secrets.json", "daemon.json", "daemon-start.lock", "sessions", "memory.sqlite-wal"];
+  test("the usual one always, another when it is empty or marked and holds only the app's files", () => {
     expect(ownFolder(DIR, ["anything"], home)).toBe(true);
     expect(ownFolder("D:\\gremlin", [], home)).toBe(true);
     expect(ownFolder("D:\\gremlin", files, home)).toBe(true);
@@ -178,6 +178,7 @@ describe("the walk at the start", () => {
     for (const d of ["sessions", "scratch"]) mkdirSync(join(dir, d));
     for (const f of ["sessions/a.json", "scratch/b.txt", ...names]) writeFileSync(join(dir, f), "");
     symlinkSync(tmpdir(), join(dir, "images"));
+    writeFileSync(join(dir, HOME_MARK), "");
     prepare(dir);
     const asked: string[] = [];
     const written: string[] = [];
@@ -189,7 +190,7 @@ describe("the walk at the start", () => {
     };
     try {
       const warnings = await new AclGuard(async () => calls, join).closeHome(dir, "C:\\Users\\me");
-      const short = (list: string[]) => list.map((p) => relative(dir, p));
+      const short = (list: string[]) => list.map((p) => relative(dir, p).replaceAll("\\", "/"));
       return { warnings, asked: short(asked), written: short(written) };
     } finally {
       rmSync(dir, { recursive: true, force: true });

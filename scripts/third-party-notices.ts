@@ -214,7 +214,41 @@ addPackage(
   "app",
   "Electron includes Chromium, Node.js and other components; their licenses are in LICENSES.chromium.html next to this file.",
 );
-addPackage(realpathSync(join(DESKTOP, "node_modules/node-pty")), "app");
+const nodePty = realpathSync(join(DESKTOP, "node_modules/node-pty"));
+addPackage(nodePty, "app");
+
+// Only in the Windows app (WIN-249). The file is one for both systems, so they are in the macOS app's list too.
+{
+  const lic = (name: string) => text(join(ROOT, "scripts/licenses", name));
+  const [console_] = readdirSync(join(nodePty, "third_party/conpty"));
+  if (!console_?.startsWith("1.23.")) fail(`node-pty carries the Windows console host ${console_}: save the LICENSE and NOTICE.md of that version of microsoft/terminal in scripts/licenses`);
+  const windowsOnly: Omit<Entry, "parts" | "files">[] = [
+    {
+      name: "winpty (in the Windows app, with node-pty)",
+      version: text(join(nodePty, "deps/winpty/VERSION.txt")),
+      license: "MIT",
+      url: "https://github.com/rprichard/winpty",
+      texts: [text(join(nodePty, "deps/winpty/LICENSE"))],
+    },
+    {
+      name: "Windows console host: conpty.dll and OpenConsole.exe (in the Windows app, with node-pty)",
+      version: console_,
+      license: "MIT",
+      url: "https://github.com/microsoft/terminal",
+      texts: [lic("windows-terminal-1.23-LICENSE"), lic("windows-terminal-1.23-NOTICE")],
+    },
+    {
+      // The version is that of the makensis apps/desktop/scripts/win-build.ts takes.
+      name: "NSIS (the installer and the uninstaller of the Windows app)",
+      version: "3.12",
+      license: "Zlib (its LZMA module: CPL-1.0)",
+      url: "https://github.com/NSIS-Dev/nsis/tree/v312",
+      note: "The installer is compressed with the LZMA module of NSIS; the source code of the module is at the address above.",
+      texts: [lic("nsis-3.12-LICENSE")],
+    },
+  ];
+  for (const e of windowsOnly) entries.set(e.name, { ...e, parts: new Set(["app"]), files: new Set() });
+}
 
 // The Geist fonts are copied into the renderer's sources (with their license), not imported from a package.
 const assets = join(DESKTOP, "out/renderer/assets");
@@ -489,7 +523,8 @@ const lgplNote = [
   `https://github.com/oven-sh/WebKit/tree/${webkit}`,
   "The daemon is built from the source of Code Gremlin with `pnpm --filter @code-gremlin/daemon compile`;",
   "you can rebuild it with another build of Bun and replace the file in",
-  "`Code Gremlin.app/Contents/Resources/daemon/`.",
+  "`Code Gremlin.app/Contents/Resources/daemon/` (macOS) or in `resources\\daemon\\` and, as `gremlin.exe`, in `bin\\` of the",
+  "app's folder (Windows).",
 ];
 entries.set("Bun", {
   name: "Bun runtime",

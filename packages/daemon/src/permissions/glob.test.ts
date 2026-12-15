@@ -4,13 +4,14 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { globPart, plainLists } from "../platform/glob.ts";
+import { GLOB_FOLDERS, globPart, plainLists, posixGlob } from "../platform/glob.ts";
 import { posixCommands } from "../platform/posix-commands.ts";
 import { posixPaths } from "../platform/posix-paths.ts";
 import { windowsCommandRules } from "../platform/windows-commands.ts";
 import { fakeDisk } from "../platform/windows-fake-disk.ts";
 import { windowsPathRules } from "../platform/windows-paths.ts";
 import { decide } from "./policy.ts";
+import { parseShell } from "./shell.ts";
 import { PermissionRules } from "./store.ts";
 
 const posix = process.platform !== "win32";
@@ -71,6 +72,78 @@ describe.skipIf(!posix)("a link out of the project is found where bash finds it"
   });
 });
 
+// The second review of 0.11.5.
+describe.skipIf(!posix)("what bash takes beyond the code of a character", () => {
+  const place = join(HOME, "proj", "loc");
+  const links = ["\u00e9", "\u{1f601}", "\u0436"];
+  const inLocale = (word: string) => Bun.spawnSync(["/bin/bash", "-c", `printf '%s\\n' ${word}`], { cwd: ROOT, env: { LC_ALL: "en_US.UTF-8" } }).stdout.toString();
+  test.each(["loc/[a-z]/secret.txt", "loc/[!\u00e9\u{1f600}]/secret.txt", "loc/[!\u{1f600}]/secret.txt", "loc/[\u0430-\u044f]/secret.txt"])("%s", async (word) => {
+    mkdirSync(place, { recursive: true });
+    for (const l of links) if (!existsSync(join(place, l))) symlinkSync(join(HOME, "other"), join(place, l));
+    // What a list with an emoji takes differs between versions of macOS; asking is right either way.
+    if (process.platform === "darwin" && word.includes("a-z")) expect(inLocale(word)).not.toContain("[");
+    expect(await verdict(`cat ${word}`)).toBe("red");
+    rmSync(place, { recursive: true });
+  });
+});
+
+describe.skipIf(!posix)("ls opens what its glob finds", () => {
+  test("`..` behind a link to the project's own folder", async () => {
+    mkdirSync(join(ROOT, "up", "a"), { recursive: true });
+    expect(await verdict("ls up/*/.*")).toBe("runs");
+    symlinkSync(ROOT, join(ROOT, "up", "back"));
+    for (const text of ["ls up/*/.*", "ls -la up/b*/.*", "ls up/*/..*"]) expect([text, await verdict(text)]).toEqual([text, "red"]);
+    // Only named, not opened.
+    expect(await verdict("ls -d up/*/.*")).toBe("runs");
+    rmSync(join(ROOT, "up"), { recursive: true });
+  });
+  test("`ls -R` walks the tree behind a link out of the project", async () => {
+    // In `app/[id]` there is `lnk`, which leads out.
+    for (const text of ["ls -R app/'[id]'/*/.*", "ls -laR app/'[id]'/*/.*", "ls --recursive app/'[id]'/*/.*", "ls app/'[id]'/*/.* -R", "ls $X app/'[id]'/*/.*"]) expect([text, await verdict(text)]).not.toEqual([text, "runs"]);
+    expect(await verdict("ls -l app/'[id]'/*/.*")).toBe("runs");
+    // A file named `-R` among what an earlier glob finds.
+    writeFileSync(join(ROOT, "-R"), "");
+    expect(await verdict("ls * app/'[id]'/*/.*")).not.toBe("runs");
+    rmSync(join(ROOT, "-R"));
+  });
+  test("`.git` found by a glob is asked about as the folder itself", async () => {
+    for (const [glob, plain] of [["ls -R .gi*", "ls -R .git"], ["ls .gi*", "ls .git"], ["ls -la .g*", "ls -la .git"]] as const) expect([glob, await verdict(glob)]).toEqual([glob, await verdict(plain)]);
+    expect(await verdict("ls -R .gi*")).not.toBe("runs");
+    expect(await verdict("ls -d .gi*")).toBe("runs");
+  });
+});
+
+describe.skipIf(!posix)("the walk", () => {
+  test("only a folder has `.` and `..`", async () => {
+    mkdirSync(join(ROOT, "dots"));
+    writeFileSync(join(ROOT, "dots", "file"), "x");
+    symlinkSync(join(ROOT, "nowhere"), join(ROOT, "dots", "dead"));
+    const found = async () => Array.fromAsync(posixGlob(join(ROOT, "dots"), "*/.*", "all"));
+    expect(await found()).toEqual([]);
+    mkdirSync(join(ROOT, "dots", "sub"));
+    expect((await found()).sort()).toEqual(["sub/.", "sub/.."]);
+    rmSync(join(ROOT, "dots"), { recursive: true });
+  });
+  test("ends after so many folders, also when nothing is found, and the command asks", async () => {
+    mkdirSync(join(ROOT, "wide"));
+    for (let i = 0; i < 30; i++) mkdirSync(join(ROOT, "wide", `d${i}`));
+    // Each `.*` finds the folder itself and the one above: 30 folders are met again and again.
+    const round = "*/.*/".repeat(4);
+    await expect(Array.fromAsync(posixGlob(join(ROOT, "wide"), `${round}nosuch`, "all"))).rejects.toThrow(String(GLOB_FOLDERS));
+    expect(await verdict(`cat wide/${round}nosuch`)).not.toBe("runs");
+    expect(await verdict("cat wide/*/nosuch")).toBe("runs");
+    rmSync(join(ROOT, "wide"), { recursive: true });
+  }, 30_000);
+});
+
+test("a long quoted text is read in one go", () => {
+  for (const text of ["a", "[", "é "]) {
+    const start = performance.now();
+    parseShell(`git commit -m "${text.repeat(400_000)}"`);
+    expect(performance.now() - start).toBeLessThan(1500);
+  }
+});
+
 describe.skipIf(!posix)("plain work in such folders stays quiet", () => {
   test.each([
     "ls app/'[id]'", "ls app/'[id]'/*.tsx", 'cat "app/[id]"/*.tsx', "cat app/\\[id\\]/*.tsx", "cat app/[id]/page.tsx", "cat app/[id]/*.tsx", "ls app/[id]/in", "ls app/[id]/in/*", "cat app/*/page.tsx", "wc -l app/*/*.tsx", "cat 'app/[...slug]'/*.tsx", "cat app/[...slug]/page.tsx", "cat app/\\(group\\)/*.tsx", "cat 'app/(group)'/p*", "cat app/'a*b'/*.tsx",
@@ -91,7 +164,7 @@ describe("the same in Git Bash", () => {
 });
 
 test("a name and a part of a glob", () => {
-  for (const [part, name, fits] of [["a*", "abc", true], ["a?", "abc", false], ["[!a]b", "ab", false], ["[a-c]b", "bb", true], ["*.ts", "a.tsx", false], ["?", "\u{1f600}", true], ["????", "\u{1f600}", true], ["???", "\ue100", true], ["a+b", "a+b", true], ["a+b", "aab", false]] as const) expect([part, name, globPart(part, name)]).toEqual([part, name, fits]);
+  for (const [part, name, fits] of [["a*", "abc", true], ["a?", "abc", false], ["[!a]b", "ab", false], ["[a-c]b", "bb", true], ["*.ts", "a.tsx", false], ["?", "\u{1f600}", true], ["????", "\u{1f600}", true], ["???", "\ue100", true], ["a+b", "a+b", true], ["a+b", "aab", false], ["[!a]b", "Ab", true], ["[a]b", "Ab", true], ["[a-z]", "\u00e9", true], ["[!\u00e9]", "\u{1f601}", true], ["\u{1f600}", "\u{1f601}", false], ["[b-d]", "e", false], ["[+-9]", "a", true], ["[a-]", "-", true], ["[a-]", "b", false]] as const) expect([part, name, globPart(part, name)]).toEqual([part, name, fits]);
   // Many stars are no endless search.
   const start = performance.now();
   expect(globPart(`${"*a".repeat(40)}b`, "a".repeat(250))).toBe(false);

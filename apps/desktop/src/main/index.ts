@@ -29,11 +29,22 @@ import { SessionWatcher } from "./sessionWatcher";
 import { registerTerminalHandlers } from "./terminalIpc";
 import { TerminalManager, userShell } from "./terminals";
 import { applyTheme } from "./theme";
-import { appMenuTemplate, createUpdateMenuAction } from "./updateMenu";
+import { appMenuTemplate, createUpdateMenuAction, updateFailureMessage } from "./updateMenu";
 import { bundleTeamId, CliCommand, loginShellPath } from "./cliCommand";
+import { WindowsCliCommand } from "./cliCommandWindows";
 import { bundleOf, cleanupLeftovers, GITHUB_API, UPDATE_API_ENV, Updater } from "./updater";
+import { startProblem, WindowsUpdate } from "./updaterWindows";
 import { desktopPlatform } from "./platform";
+import { answerProbe, asksToQuit, packagedManifest } from "./startup";
 import { createMainWindow, isAppUrl } from "./window";
+
+// A new Windows version is asked whether it starts at all before it takes the old one's place (WIN-249): nothing below runs.
+if (desktopPlatform.id === "windows") answerProbe(process.argv, app.getVersion());
+
+/** What the build wrote into the packaged app about itself (scripts/win-build.ts); empty on macOS and in a dev run. */
+const manifest = packagedManifest(app.isPackaged && desktopPlatform.id === "windows" ? app.getAppPath() : null);
+// The id of the shortcut the installer made: Windows shows notifications only of an app it knows by it.
+if (manifest.appUserModelId) app.setAppUserModelId(manifest.appUserModelId);
 
 /** electron-vite sets this in dev: the renderer comes from the Vite server. */
 const rendererUrl = process.env.ELECTRON_RENDERER_URL;
@@ -56,11 +67,16 @@ const daemon = new DaemonController({
   ownPids: () => app.getAppMetrics().map((m) => m.pid),
 });
 
+const quitsFor = (argv: readonly string[]) => desktopPlatform.id === "windows" && asksToQuit(argv);
+
 // One app per user: a second launch focuses the first window instead of starting another daemon
 // against the same GREMLIN_HOME.
 for (const [name, value] of desktopPlatform.switches) app.commandLine.appendSwitch(name, value);
 if (!app.requestSingleInstanceLock()) app.exit(0);
-app.on("second-instance", () => {
+// The installer asks a running app to quit; this is the app itself when none runs.
+else if (quitsFor(process.argv)) process.exit(0);
+app.on("second-instance", (_event, argv) => {
+  if (quitsFor(argv)) return app.quit();
   const win = appWindows()[0];
   if (!win) {
     // macOS keeps the app running with no window; a second launch opens one.
@@ -81,7 +97,10 @@ ipcMain.handle(IPC.daemonStatus, (event) => {
   const url = event.senderFrame?.url;
   if (!url || !isAppUrl(url, rendererUrl)) throw new Error("daemon status is for the app window only");
   // A window that loads during a restart gets the restarted daemon's address.
-  return tracked(daemon.current());
+  const status = tracked(daemon.current());
+  // The page runs and has its answer: an update's new version works, or why not (WIN-249).
+  void status.then((s) => windowsUpdate?.reportStart(startProblem(s)));
+  return status;
 });
 
 const fromAppPage = (event: Pick<IpcMainEvent, "senderFrame">) => {
@@ -328,14 +347,28 @@ browserHandlers = registerBrowserHandlers({
 
 // The app's own updates (REL-129): only in the packaged app; a dev run checks nothing. The release server is
 // GitHub's API unless the process was started with UPDATE_API_ENV (the live check's local server).
+// On Windows only a test build obeys that variable (`testBuild`, scripts/win-build.ts): nothing signs an update there, so
+// what is released takes updates from GitHub alone.
 const updateBundle = app.isPackaged ? bundleOf(process.execPath) : null;
-const updater = app.isPackaged && desktopPlatform.has.updates
+const windowsUpdate: WindowsUpdate | null =
+  app.isPackaged && desktopPlatform.id === "windows"
+    ? new WindowsUpdate({
+        execPath: process.execPath,
+        version: app.getVersion(),
+        language: () => uiLanguage(),
+        log: (line) => console.log(`[update] ${line}`),
+        abandoned: () => updater?.notInstalled(),
+      })
+    : null;
+const updateFailure = windowsUpdate?.takeFailure() ?? null;
+const updater = app.isPackaged
   ? new Updater({
       currentVersion: app.getVersion(),
       arch: process.arch,
-      cacheDir: join(userData, "updates"),
+      cacheDir: windowsUpdate?.files.downloads ?? join(userData, "updates"),
       bundlePath: updateBundle,
-      apiBase: process.env[UPDATE_API_ENV] || GITHUB_API,
+      apiBase: (windowsUpdate && !manifest.testBuild ? null : process.env[UPDATE_API_ENV]) || GITHUB_API,
+      ...(windowsUpdate ? { target: windowsUpdate } : {}),
       fetch: (url, init) => net.fetch(url, init),
       log: (line) => console.log(`[update] ${line}`),
     })
@@ -343,7 +376,7 @@ const updater = app.isPackaged && desktopPlatform.has.updates
 updater?.onState((state) => {
   for (const win of appWindows()) win.webContents.send(IPC.updateChanged, state);
 });
-const updateState = (): UpdateState => updater?.state ?? (desktopPlatform.has.updates ? { state: "disabled" } : { state: "disabled", reason: "system" });
+const updateState = (): UpdateState => updater?.state ?? { state: "disabled" };
 ipcMain.handle(IPC.updateState, (event) => {
   if (!fromAppPage(event)) throw new Error("updates are for the app window only");
   return updateState();
@@ -358,9 +391,10 @@ const installUpdate = async (version: string | undefined): Promise<UpdateInstall
   const result = await updater.install(version);
   if (!result.ok) return result;
   // The new app is in place: quit the usual way (the windows save their drafts, `before-quit` stops the shells
-  // and the daemon of this one), then the new version starts.
+  // and the daemon of this one), then the new version starts. On Windows it goes in its place after the quit, and the
+  // helper starts it.
   console.log("[update] restarting into the new version");
-  app.relaunch();
+  if (!windowsUpdate) app.relaunch();
   app.quit();
   return result;
 };
@@ -371,18 +405,19 @@ ipcMain.handle(IPC.updateInstall, (event, version: unknown): Promise<UpdateInsta
 
 // «Командная строка» (CLI-237): the `gremlin` command in ~/.local/bin, only for the packaged app (the dev run shows the
 // section off). On start an installed wrapper of this app follows an update or a move of the bundle.
-const cliCommand = new CliCommand({
-  supported: desktopPlatform.has.cliCommand,
+const macCliCommand = new CliCommand({
   home: app.getPath("home"),
   bundle: updateBundle,
   version: app.getVersion(),
   shellPath: () => loginShellPath(userShell()),
   teamId: () => (updateBundle ? bundleTeamId(updateBundle) : Promise.resolve(null)),
 });
-cliCommand
+macCliCommand
   .refresh()
-  .then((rewrote) => rewrote && console.log(`[cli] updated ${cliCommand.target} for this app`))
+  .then((rewrote) => rewrote && console.log(`[cli] updated ${macCliCommand.target} for this app`))
   .catch((err: unknown) => console.error("[cli] cannot update the gremlin command:", err));
+// Windows: the folder of `gremlin.exe` in the user's PATH (WIN-249).
+const cliCommand = desktopPlatform.id === "windows" ? new WindowsCliCommand(app.isPackaged ? process.execPath : null, app.getVersion()) : macCliCommand;
 ipcMain.handle(IPC.cliState, (event) => {
   if (!fromAppPage(event)) throw new Error("the command line settings are for the app window only");
   return cliCommand.state();
@@ -457,7 +492,15 @@ void app.whenReady().then(() => {
   void tracked(daemon.start()).then((status) => {
     if (status.state === "failed") console.error(`daemon: ${status.code}${status.detail ? ` (${status.detail})` : ""}`);
   });
-  createMainWindow(rendererUrl);
+  const win = createMainWindow(rendererUrl);
+  if (windowsUpdate) {
+    // Before the page has asked for the daemon these mean that this version does not work (`reportStart` takes the first word).
+    win.webContents.once("render-process-gone", (_e, { reason }) => windowsUpdate.reportStart(`the page ended: ${reason}`));
+    win.webContents.once("preload-error", (_e, _path, err) => windowsUpdate.reportStart(`the page did not start: ${err.message}`));
+    win.webContents.once("did-fail-load", (_e, _code, text) => windowsUpdate.reportStart(`the page did not load: ${text}`));
+    void windowsUpdate.cleanUp();
+    if (updateFailure) void dialog.showMessageBox(win, updateFailureMessage(uiLanguage(), updateFailure));
+  }
   if (updater) {
     // The old app an update put aside, removed now that the new one runs.
     void updater.pruneInstalled();

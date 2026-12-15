@@ -18,14 +18,24 @@ import { keepTogether, startGitBash, WINDOWS_SHELL_NOTE, windowsGroup, windowsPr
 const system32 = (...parts: string[]) => join(process.env.SystemRoot || "C:\\Windows", "System32", ...parts);
 
 /** Runs a PowerShell script: its output. Rejects when it fails, takes too long or is aborted. */
-function powershell(script: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
+function powershell(script: string, timeoutMs: number, signal?: AbortSignal, env?: NodeJS.ProcessEnv): Promise<string> {
   const args = ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';${script}`];
   return new Promise((resolve, reject) => {
-    execFile(system32("WindowsPowerShell", "v1.0", "powershell.exe"), args, { timeout: timeoutMs, windowsHide: true, encoding: "utf8", ...(signal ? { signal } : {}) }, (err, stdout) =>
+    execFile(system32("WindowsPowerShell", "v1.0", "powershell.exe"), args, { timeout: timeoutMs, windowsHide: true, encoding: "utf8", ...(signal ? { signal } : {}), ...(env ? { env } : {}) }, (err, stdout) =>
       err ? reject(err) : resolve(stdout),
     );
   });
 }
+
+/** Gives the user access to one folder. The folder is in a variable: no quotes to get wrong. */
+const REGAIN = [
+  "$d=$env:GREMLIN_REGAIN",
+  "$a=Get-Acl -LiteralPath $d",
+  "$me=[Security.Principal.WindowsIdentity]::GetCurrent().User",
+  "$a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me,'FullControl',$env:GREMLIN_REGAIN_INHERIT,'None','Allow')))",
+  "$api=Add-Type -PassThru -Namespace Gremlin -Name Acl -MemberDefinition '[DllImport(\"advapi32.dll\",CharSet=CharSet.Unicode,SetLastError=true)] public static extern bool SetFileSecurityW(string path,int what,byte[] descriptor);'",
+  "if(-not $api::SetFileSecurityW($d,4,$a.GetSecurityDescriptorBinaryForm())){throw 'SetFileSecurity'}",
+].join(";");
 
 function alive(pid: number): boolean {
   try {
@@ -148,10 +158,8 @@ export const windows: HostPlatform = {
     const names = await readdir(dir).catch(() => null);
     const own = ownFolder(dir, names ?? ["?"], homedir());
     if (names !== null && !own) return;
-    const run = (file: string, args: string[]) =>
-      new Promise<string>((resolve) => execFile(system32(file), args, { windowsHide: true, timeout: 20_000, encoding: "utf8" }, (_err, stdout) => resolve(String(stdout))));
-    const sid = /S-1-[0-9-]+/.exec(await run("whoami.exe", ["/user", "/fo", "csv", "/nh"]))?.[0];
-    if (sid) await run("icacls.exe", [dir, "/grant", own ? `*${sid}:(OI)(CI)F` : `*${sid}:F`, "/q"]);
+    // `icacls` would go on through what is in the folder, projects and files with another name elsewhere too (WIN-254).
+    await powershell(REGAIN, 20_000, undefined, { ...process.env, GREMLIN_REGAIN: dir, GREMLIN_REGAIN_INHERIT: own ? "ObjectInherit,ContainerInherit" : "None" }).catch(() => {});
   },
 
   async lanCards(signal) {
@@ -168,6 +176,10 @@ export const windows: HostPlatform = {
   prompt: { system: "Windows", shell: WINDOWS_SHELL_NOTE },
   keepTogether,
   program: windowsProgram,
-  launch: (name, args, env) => launchInPath(name, args, env),
+  launch(name, args, env) {
+    const start = launchInPath(name, args, env);
+    // A script runs in cmd.exe, which looks for `node` in the current folder (the project) before PATH without this.
+    return start && /\.(cmd|bat)$/i.test(start.command) ? { ...start, env: { NoDefaultCurrentDirectoryInExePath: "1" } } : start;
+  },
   legacyData: false,
 };

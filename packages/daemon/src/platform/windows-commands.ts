@@ -8,8 +8,8 @@ import { win32 } from "node:path";
 import { unmarkGlob } from "../permissions/shell.ts";
 import type { CommandRules } from "./commands.ts";
 import type { PathRules } from "./types.ts";
-import { globPart, hasGlob } from "./glob.ts";
-import { gitForWindows, type GitForWindows } from "./windows-git.ts";
+import { folderCount, globPart, hasGlob } from "./glob.ts";
+import { gitForWindows, pathFolders, type GitForWindows } from "./windows-git.ts";
 import { windowsPaths } from "./windows-paths.ts";
 
 /** What the rules ask the disk; a test on another system gives its own. Every path is in the form of Windows. */
@@ -164,8 +164,9 @@ export function windowsCommandRules(paths: PathRules = windowsPaths, fs: Command
     if (name === null || BUILTINS.has(name) || SHELL_ONLY.has(name)) return word;
     for (const raw of searched()) {
       const full = /^[A-Za-z]:[\\/]/.test(raw);
-      // Another computer is not asked; an empty entry is the current folder.
-      if (/^[\\/]{2}/.test(raw)) continue;
+      // Another computer is not asked, and bash may find the program there: nobody can tell which one runs (WIN-254).
+      if (/^[\\/]{2}/.test(raw)) return null;
+      // An empty entry is the current folder.
       const dir = full ? paths.resolve("C:\\", raw) : paths.resolve(cwd, raw || ".");
       // Where the folder and the file really are: a link may lead into the project, or to another computer.
       const there = await paths.physicalNear(dir, "C:\\");
@@ -184,9 +185,8 @@ export function windowsCommandRules(paths: PathRules = windowsPaths, fs: Command
     }
     return word;
   };
-  /** The folders bash looks in: Git's own come first in PATH there. */
-  const searched = () => [...[...gitFolders()].filter((d) => /^[a-z]:.*\/(mingw64|clangarm64|usr)\/bin$/.test(d)), ...pathList()];
-  const pathList = () => (Object.entries(env).find(([k]) => k.toUpperCase() === "PATH")?.[1] ?? "").split(";").map((d) => d.trim().replace(/^"(.*)"$/, "$1"));
+  /** The folders bash looks in, as `gitBashEnv` gives them: those of the Git it is of come first. Without one no command runs, and the usual places stand in. */
+  const searched = () => [...(git()?.path ?? [...gitFolders()].filter((d) => /^[a-z]:.*\/(mingw64|clangarm64|usr)\/bin$/.test(d))), ...pathFolders(env)];
 
   const driveThere = async (drive: string) => (await fs.kind(`${drive.toUpperCase()}\\`)) !== null;
 
@@ -295,9 +295,11 @@ export function windowsCommandRules(paths: PathRules = windowsPaths, fs: Command
   };
 
   async function* glob(dir: string, pattern: string, enter: (path: string) => Promise<boolean>): AsyncGenerator<string> {
+    const count = folderCount();
     const walk = async function* (folder: string, below: string, parts: string[]): AsyncGenerator<string> {
       const [part, ...rest] = parts;
       if (part === undefined) return;
+      count();
       const names = hasGlob(part) ? await fs.names(folder).catch(() => []) : [unmarkGlob(part)];
       for (const name of names) {
         // Git Bash matches names in any case. A name with a dot in front only by a pattern with one.
@@ -433,6 +435,7 @@ export function windowsCommandRules(paths: PathRules = windowsPaths, fs: Command
       if (name === null) return null;
       // In the order of `program`: the git that is asked is the one that runs.
       for (const dir of searched()) {
+        if (/^[\\/]{2}/.test(dir)) return null;
         // Not a folder that depends on the current one.
         if (!/^[A-Za-z]:[\\/]/.test(dir)) continue;
         const file = win32.join(dir, `${name}.exe`);

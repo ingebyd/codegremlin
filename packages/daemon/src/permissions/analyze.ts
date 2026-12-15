@@ -95,6 +95,8 @@ interface State {
   optionLikeGlob?: boolean;
   /** The current command only names what it is given (`ls -d .*`), it does not look into it. */
   namesOnly?: boolean;
+  /** `ls` that may walk the folders it is given: `-R`, or a word that may turn out to be it. */
+  walks?: boolean;
   /** A `cd` here may leave the shell where it was although the `&&` after it goes on. */
   unsureCd?: boolean;
   /** The program of the current command: what it takes a word for (`CommandRules.readings`). */
@@ -241,6 +243,7 @@ async function analyzeArgv(words: Word[], text: string, withEnv: boolean, st: St
   st.optionLikeGlob = false;
   const operandsAt = rest.findIndex((w) => w.dynamic || !w.value.startsWith("-") || w.value === "--");
   // Letters without a value only: in `ls -Dd` the `d` is the value of `-D`.
+  st.walks = rest.some((w) => w.dynamic || /^-[^-]*R|^--rec/.test(w.value));
   st.namesOnly = name === "ls" && rest.slice(0, operandsAt < 0 ? rest.length : operandsAt).some((w) => /^-[1AFGSTahlnoprst]*d[1AFGSTadhlnoprst]*$/.test(w.value));
   await checkOperands(rest, st);
   st.namesOnly = false;
@@ -669,9 +672,9 @@ async function checkGlob(value: string, st: State): Promise<void> {
     st.out.parts.push({ text, argv: null, noRule: true });
     return;
   }
-  // `ls` only shows names: what `.*` finds in the end is left to the count below.
   const isLs = programName(st.program ?? "", commands) === "ls";
-  const dots = !commands.dotGlobFindsParent ? "none" : isLs ? "way" : "all";
+  // `ls -d` only names what `.*` finds in the end; any other program opens it.
+  const dots = !commands.dotGlobFindsParent ? "none" : st.namesOnly ? "way" : "all";
   for (const cwd of paths.isFull(value) ? ["/"] : st.cwds) {
     if (cwd === null) continue;
     const dir = paths.resolve(cwd, base);
@@ -698,10 +701,13 @@ async function checkGlob(value: string, st: State): Promise<void> {
           return;
         }
         const path = `${dir}/${match}`;
+        // `ls */.*` with a link out of the project among the folders: only its names show, and it ran without a question
+        // so far (the table in bash-reading.test.ts); not for `ls -R`, which shows the whole tree there. A link to the project's own folder does not pass: its `..` is above.
+        if (isLs && !st.namesOnly && !st.walks && /\/\.\.?$/.test(match) && (await commands.outside(path.replace(/\/\.\.?$/, ""), "/", st.ctx.root))) continue;
         if (!(await reaches(path, "/", st))) {
           // `> .gi*/config`. `ls -d .*` finds `.git` itself every time.
           const git = await paths.gitMetadata(path, "/");
-          if (git && (!isLs || !/[\\/]\.git$/.test(git))) st.out.gitMetadata.push(git);
+          if (git && (!st.namesOnly || !/[\\/]\.git$/.test(git))) st.out.gitMetadata.push(git);
         }
         // `*` expanding to a file named `-R` or `--pre=x` hands the command an option.
         if (firstGlob === 0 && !paths.isFull(value) && match.startsWith("-")) st.optionLikeGlob = true;

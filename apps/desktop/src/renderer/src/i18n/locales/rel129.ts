@@ -10,8 +10,6 @@ export const rel129Ru = {
     auto: "Проверять автоматически",
     autoHint: "При запуске и каждые 6 часов; новая версия скачивается в фоне",
     dev: "Обновления недоступны в dev-сборке",
-    /** Windows until WIN-249. */
-    system: "Обновления из приложения на Windows пока не работают: новую версию нужно ставить вручную",
     install: "Обновить и перезапустить",
     /** The badge in the «Настройки» row and its tooltip. */
     badge: "Обновить до {{version}} и перезапустить",
@@ -41,6 +39,10 @@ export const rel129Ru = {
       not_writable: "Нет прав на запись в папку приложения. Перенесите Code Gremlin в «Программы»",
       storage: "Не удалось сохранить обновление на диск: проверьте свободное место",
       install_failed: "Не удалось установить обновление, текущая версия не изменилась",
+      blocked: "Версия скачана, но не запускается на этом компьютере: её заблокировала система или антивирус. Работает прежняя версия",
+      not_started: "Новая версия не запустилась, поэтому вернулась прежняя. Чаты и настройки на месте",
+      in_use: "Папку приложения держит другая программа. Закройте терминалы и программы, открытые в ней, и попробуйте снова",
+      foreign_files: "В папке приложения или в папке обновлений рядом с ней лежат посторонние файлы ({{version}}). Перенесите их в другое место и попробуйте снова",
     },
   },
 };
@@ -54,7 +56,6 @@ export const rel129En: typeof rel129Ru = {
     auto: "Check automatically",
     autoHint: "At launch and every 6 hours; a new version downloads in the background",
     dev: "Updates are not available in a dev build",
-    system: "In-app updates do not work on Windows yet: install a new version by hand",
     install: "Update and restart",
     badge: "Update to {{version}} and restart",
     appVersion: "v{{version}}",
@@ -82,6 +83,10 @@ export const rel129En: typeof rel129Ru = {
       not_writable: "The app's folder is not writable. Move Code Gremlin to Applications",
       storage: "Could not save the update to disk: check the free space",
       install_failed: "Could not install the update, the current version is unchanged",
+      blocked: "The version is downloaded but does not start on this computer: the system or an antivirus blocked it. The previous version is in use",
+      not_started: "The new version did not start, so the previous one is back. Your chats and settings are in place",
+      in_use: "Another program holds the app's folder. Close the terminals and programs open in it and try again",
+      foreign_files: "The app's folder or the update folder next to it holds files that are not the app's ({{version}}). Move them elsewhere and try again",
     },
   },
 };

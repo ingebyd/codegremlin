@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { FoldVertical, FolderOpen, GitBranch, Pencil, Square, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { SHORTCUTS } from "@/app/shortcuts";
+import { modKey, SHORTCUTS } from "@/app/shortcuts";
 import { Menu, type MenuEntry } from "@/ui";
 import type { MenuAnchor } from "./SessionTree";
 import { useToLayer } from "./WindowLayer";
@@ -95,7 +95,7 @@ export function SessionMenu({ anchor, canStop = false, canCompact = false, canCo
   ];
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.metaKey && e.key === "Backspace") {
+    if (modKey(e) && e.key === "Backspace") {
       e.preventDefault();
       onSelect("delete");
     }
