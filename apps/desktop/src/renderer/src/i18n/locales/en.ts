@@ -16,6 +16,7 @@ import { mcp051En } from "./mcp051";
 import { mcp055En } from "./mcp055";
 import { mcp181En } from "./mcp181";
 import { mcp182En } from "./mcp182";
+import { mcp184En } from "./mcp184";
 import { compactionEn } from "./compaction";
 import { compact060En } from "./compact060";
 import { compact063En } from "./compact063";
@@ -106,6 +107,7 @@ export const en: PluralFree<Dictionary> = {
   ...mcp055En,
   ...mcp181En,
   ...mcp182En,
+  ...mcp184En,
   ...compactionEn,
   ...compact060En,
   ...compact063En,

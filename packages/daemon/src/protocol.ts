@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 62;
+export const PROTOCOL_VERSION = 63;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -88,7 +88,8 @@ export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, Ca
 // `waiting` event: the message a client took back, for the other clients; `aborted` with the `reqId` of a resume a stop dropped);
 // 61 CONN-252 (`discovery.lan`, `discovery.lanCancel` and the `lanScan` event: model servers on the local network; an
 // OpenAI-compatible server at a private address is local by default; `localOnly` means a connection on this Mac, a
-// loopback address; `create.ownServersOnly` and `SessionMeta.ownServersOnly`: any local connection, no cloud).
+// loopback address; `create.ownServersOnly` and `SessionMeta.ownServersOnly`: any local connection, no cloud). 62 MCP-183 (`direct` of a global MCP server);
+// 63 MCP-184 (`create.mcpOff`, `SessionMeta.mcpOff`, `setMcpOff` and its `mcpOffSet` answer: MCP servers turned off for one session).
 
 /** Who made a root session (CLI-234): `cli`, the command line (`code-gremlin-daemon cli`). */
 export type SessionOrigin = "cli";
@@ -1343,6 +1344,12 @@ export interface SessionMeta {
    * session ends (a restart and a compaction keep them). Absent: the core only, or a daemon that gives every tool at once.
    */
   toolGroups?: ToolGroupName[];
+  /**
+   * MCP servers turned off for this session (protocol 63, MCP-184), as `mcpServerKey` keys (`global:<name>`,
+   * `project:<name>`): their tools are not in its turns and they are not started for it. Set by `create` and `setMcpOff`,
+   * a chip gets its parent's. Applies from the next turn. Saved with the session. Absent: every server is on.
+   */
+  mcpOff?: string[];
   /**
    * The chapters of the session (PANEL-092), oldest first: stages of the agent's work the model marked with
    * `chapter`. Saved with the session; every new one comes in a `session` event. Absent: none yet, or a daemon
@@ -2602,7 +2609,12 @@ export interface McpServerInfo {
    * (the project's entry wins).
    */
   shadowsGlobal?: boolean;
-  /** State of the server for the folder the list was asked for (a stdio server runs once per folder). */
+  /**
+   * A list asked for a folder (protocol 63, MCP-184): sessions in that folder get this server (it is for their project, and a
+   * project server is approved and readable). The composer's MCP list shows these. Absent: they do not, or no folder was given.
+   */
+  inSession?: boolean;
+  /** State of the server for the folder the list was asked for) (a stdio server runs once per folder). */
   state: McpServerState;
 }
 
@@ -2748,6 +2760,8 @@ export type ClientMessage =
        * Errors: `unknown_role`, `role_unavailable`.
        */
       role?: RoleId;
+      /** MCP servers off for the session (protocol 63, MCP-184): see `SessionMeta.mcpOff`. Absent: every server is on. */
+      mcpOff?: string[];
       /** Images of the first message (protocol 42, POLISH-176); `prompt` may then be blank. See `PromptImage`. */
       images?: PromptImage[];
       /** Who asks (protocol 55, CLI-234): `cli` marks the session as the command line's. Any other value is ignored. */
@@ -2876,6 +2890,13 @@ export type ClientMessage =
    * `role_unavailable`, `save_failed` (the change holds in memory), `shutting_down`.
    */
   | { t: "setRole"; reqId: string; id: string; role: RoleId }
+  /**
+   * Sets the MCP servers turned off for session `id` (protocol 63, MCP-184), a root session or a chip: `off` replaces
+   * `SessionMeta.mcpOff` and applies from the next turn. Keys of servers the session does not have are kept (a server may
+   * come back). Answered by `mcpOffSet` once saved. Errors: `unknown_session`, `invalid_message`, `save_failed` (the change
+   * holds in memory), `shutting_down`.
+   */
+  | { t: "setMcpOff"; reqId: string; id: string; off: string[] }
   /**
    * The changes of session `id` (PANEL-093, protocol 8): a worktree session against where it forked from its base
    * branch (`SessionMeta.base`), an in-place one against HEAD, uncommitted and untracked files included. Answered by
@@ -3518,6 +3539,8 @@ export type ServerMessage =
   | { t: "modelSet"; reqId: string; id: string; model: SessionModelRef; pending: boolean }
   /** `setRole` saved (ROLE-186): the session's role now, and whether the chosen one waits for the turn under way. */
   | { t: "roleSet"; reqId: string; id: string; role: RoleId; pending: boolean }
+  /** `setMcpOff` saved (MCP-184): the servers off for the session now. */
+  | { t: "mcpOffSet"; reqId: string; id: string; off: string[] }
   /** The request `requestId` of session `id` ended. Broadcast. */
   | { t: "permissionResolved"; id: string; requestId: string; outcome: PermissionOutcome }
   /**

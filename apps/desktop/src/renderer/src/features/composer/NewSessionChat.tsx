@@ -6,7 +6,7 @@
 // the text, and makes a chat session (a daemon before protocol 18 cannot).
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { CommandError, supportsChat, supportsRoles, type ClientError, type RoleId, type DaemonClient, type ModelInfo, type PermissionMode } from "@code-gremlin/client";
+import { CommandError, supportsChat, supportsRoles, supportsSessionMcp, type ClientError, type RoleId, type DaemonClient, type ModelInfo, type PermissionMode } from "@code-gremlin/client";
 import { setDraftText, useNewSessionDraft } from "./draft";
 import { trackSent } from "./sent";
 import { useConnection, useDaemonClient, useDaemonState, useModels, useSessions } from "@code-gremlin/client/react";
@@ -32,6 +32,7 @@ import { ChipModelDefault, Field, ModelValue, ModeValue, NewSessionForm, Project
 import f from "./NewSessionForm.module.css";
 import { SHORTCUTS } from "@/app/shortcuts";
 import { useRoleControl } from "@/features/roles/RoleControl";
+import { lastMcpOff, mcpOffToSend, saveLastMcpOff, useMcpControl, useMcpPicks } from "@/features/mcp-session/McpControl";
 import { baseRoleOf, offForWindow, rolesFor, useRoles, useRoleText } from "@/features/roles/roles";
 import { roleCreateErrorText } from "@/features/roles/SessionRole";
 
@@ -188,6 +189,11 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
   const role = pickedOk ? pickedRole : allRoles ? baseRoleOf(allRoles, roleKind) : null;
   const roleInfo = kindRoles.find((r) => r.id === role);
   const showRole = !!allRoles && !!role && kindRoles.length > 1;
+  // The MCP servers of the new session (MCP-184): those off in the last session of this kind stay off.
+  const mcpKind = chat ? "chat" : "code";
+  const [mcpOff, setMcpOff] = useState<string[]>(() => lastMcpOff(mcpKind, folder));
+  useEffect(() => setMcpOff(lastMcpOff(mcpKind, folder)), [mcpKind, folder]);
+  const mcpPicks = useMcpPicks(chat ? { chat: true } : { chat: false, cwd: folder });
   // Without a folder no chip model is sent: its connection's scan is not waited for.
   const canStart = connected && !!model && (!chipPending || !folder) && placeOk && hasContent && !creating && !attach.preparing;
   // The project folder is the only thing missing (POLISH-208): the grey send button says so, and a send asks for one.
@@ -220,6 +226,8 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
     const sameScreen = () => latestSeq.current === seq && latestChat.current === sentAsChat;
     // Before the command leaves: the daemon stamps the first message when it takes it (POLISH-225).
     const sentAt = Date.now();
+    // Only the servers listed for it (MCP-184).
+    const sentMcpOff = mcpOffToSend(mcpOff, mcpPicks.picks);
     try {
       const id = await client.create({
         // A chat has no folder (POLISH-113); no chips there, so no chip model.
@@ -232,10 +240,12 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
         ...(!chat && folder && chipModel ? { chipModel: chipModel.modelId, ...(catalog.legacy ? {} : { chipConnectionId: chipModel.connectionId }) } : {}),
         ...(pickedMode && knowsModes ? { permissionMode: pickedMode } : {}),
         ...(pickedOk && pickedRole && supportsRoles(client.getState().protocol) ? { role: pickedRole } : {}),
+        ...(sentMcpOff.length > 0 && supportsSessionMcp(client.getState().protocol) ? { mcpOff: sentMcpOff } : {}),
         ...(images.length > 0 ? { images } : {}),
       });
       // The first message shows in the new transcript at once, while its turn prepares (a cold model loads, POLISH-225).
       trackSent(client, id, prompt, images, { reqId: null, sentAt });
+      saveLastMcpOff(sentAsChat ? "chat" : "code", sentAsChat ? null : folder, sentMcpOff);
       useNewSessionDraft.setState({ text: "", creating: false });
       setAttachments(null, []);
       // The user may have opened another session meanwhile, or asked for a new one in a project with
@@ -362,6 +372,11 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
   };
   const formRole = useRoleControl({ roles: kindRoles, role: role ?? "coder", window: roleWindow, onChange: creating ? undefined : pickRole, placement: "below", field: true });
   const rowRole = useRoleControl({ roles: kindRoles, role: role ?? "coder", window: roleWindow, onChange: creating ? undefined : pickRole });
+  // The MCP servers (MCP-184): next to the role in the row, or a field of the form (screen 4, codex round 1).
+  // Remembered once the session is made, not for a draft left behind (codex round 2).
+  const pickMcp = creating ? undefined : (off: string[]) => setMcpOff(off);
+  const rowMcp = useMcpControl({ picks: mcpPicks.picks, off: mcpOff, onOpen: mcpPicks.refresh, onChange: pickMcp });
+  const formMcp = useMcpControl({ picks: mcpPicks.picks, off: mcpOff, onOpen: mcpPicks.refresh, onChange: pickMcp, placement: "below" });
 
   const chipMenuRef = useRef<HTMLDivElement>(null);
   const chipToggleRef = useRef<HTMLButtonElement>(null);
@@ -516,6 +531,14 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
                     </div>
                   </Field>
                 )}
+                {formMcp.button && (
+                  <Field label={t("mcpSession.field")} hint={t("mcpSession.title")}>
+                    <div className={f.anchor}>
+                      {formMcp.button}
+                      {formMcp.menu}
+                    </div>
+                  </Field>
+                )}
                 <Field label={t("newSessionM3.branch")} hint={t(inPlace ? "newSessionM3.inPlaceOn" : "newSessionM3.inPlaceOff")}>
                   <Toggle checked={inPlace} onChange={setInPlace} label={t("newSessionM3.inPlace")} disabled={creating} />
                   <ValueText onClick={creating ? undefined : () => setInPlace((v) => !v)}>{t("newSessionM3.inPlace")}</ValueText>
@@ -587,6 +610,7 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
                 {menu(cs.menuAbove, "above")}
                 {rowMode.menu}
                 {showRole && rowRole.menu}
+                {rowMcp.menu}
               </>
             }
           >
@@ -625,6 +649,7 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
                 <>
                   {rowMode.button}
                   {showRole && rowRole.button}
+                  {rowMcp.button}
                   {/* A chat has no folder (POLISH-113). */}
                   {!chat && (
                     <FolderButton label={folder ? folderName(folder) : undefined} highlight={folderAsked && !folder} onClick={() => void pickFolder()} />

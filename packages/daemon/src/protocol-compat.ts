@@ -482,3 +482,11 @@ export const MCP_DIRECT_PROTOCOL = 62;
 export function supportsMcpDirect(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= MCP_DIRECT_PROTOCOL;
 }
+
+/** First protocol whose daemon turns MCP servers off for one session (MCP-184): `create.mcpOff`, `setMcpOff`. */
+export const SESSION_MCP_PROTOCOL = 63;
+
+/** Whether a daemon of this protocol version turns MCP servers off for one session (MCP-184). An older one ignores `mcpOff`. */
+export function supportsSessionMcp(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= SESSION_MCP_PROTOCOL;
+}

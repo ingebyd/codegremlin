@@ -7,7 +7,7 @@ import { decide, type CallContext } from "../permissions/policy.ts";
 import { PermissionRules } from "../permissions/store.ts";
 import { FAKE_PNG } from "../testing/fake-mcp.ts";
 import { entryVariables, expandEntry, parseGlobalEntry, parseProjectEntry, parseToolSettings } from "./config.ts";
-import { buildMcpTools, MAX_SCRIPT_JSON_DEPTH, MAX_SCRIPT_RESULT_BYTES, mcpErrorText, mcpToolName, scriptValue, toAgentResult, toolParameters, useCodeMode } from "./tools.ts";
+import { buildMcpTools, cleanMcpOff, MAX_MCP_OFF, MAX_SCRIPT_JSON_DEPTH, MAX_SCRIPT_RESULT_BYTES, mcpErrorText, mcpToolName, scriptValue, toAgentResult, toolParameters, useCodeMode } from "./tools.ts";
 
 const folder = { project: "/p", root: "/p" };
 
@@ -397,5 +397,14 @@ describe("permissions of MCP calls", () => {
     expect(await decide({ ...call("ask", false), project: "/other" }, rules)).toMatchObject({ allow: false });
     // Another tool of the server is not covered.
     expect(await decide({ ...call("ask", false), tool: "mcp__fs__write_file", mcp: { server: "fs", scope: "global", tool: "write_file", readOnly: false } }, rules)).toMatchObject({ allow: false });
+  });
+});
+
+describe("cleanMcpOff (MCP-184)", () => {
+  test("keeps well-formed keys once, in order; not a list is null", () => {
+    expect(cleanMcpOff(["project:a", "global:b", "project:a", "", "global:", "x:y", 3, "global:c"])).toEqual(["project:a", "global:b", "global:c"]);
+    expect(cleanMcpOff("global:a")).toBeNull();
+    expect(cleanMcpOff(Array.from({ length: MAX_MCP_OFF }, (_, i) => `global:s${i}`))).toHaveLength(MAX_MCP_OFF);
+    expect(cleanMcpOff(Array.from({ length: MAX_MCP_OFF + 1 }, (_, i) => `global:s${i}`))).toBeNull();
   });
 });

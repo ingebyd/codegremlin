@@ -468,6 +468,11 @@ export class McpManager {
         }
       }
     }
+    if (folder) {
+      // What a session in this folder gets (MCP-184): the composer's MCP list shows only these.
+      const used = new Set(list.filter((e) => e.scope === "global" || (e.approved && !e.error)).map((e) => `${e.scope}:${e.name}`));
+      for (const s of servers) if (used.has(`${s.scope}:${s.name}`)) s.inSession = true;
+    }
     return { servers, ...(projectError ? { projectError } : {}) };
   }
 
@@ -808,8 +813,9 @@ export class McpManager {
    * start side by side; one that fails is listed with its `error` and no tools (the others still count).
    * Call it before each turn: a new server, a changed entry or `list_changed` shows from then on.
    */
-  async sessionTools(folder: McpFolder): Promise<McpSessionServerTools[]> {
-    const entries = await this.sessionEntries(folder);
+  async sessionTools(folder: McpFolder, off?: ReadonlySet<string>): Promise<McpSessionServerTools[]> {
+    // `off` (MCP-184): `<scope>:<name>` keys of the servers the session turned off; they are left out and not started.
+    const entries = (await this.sessionEntries(folder)).filter((e) => !off?.has(`${e.scope}:${e.name}`));
     return Promise.all(
       entries.map(async (e): Promise<McpSessionServerTools> => {
         const { name, scope } = e;

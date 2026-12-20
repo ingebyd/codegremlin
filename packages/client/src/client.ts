@@ -53,7 +53,7 @@ import type {
   ChipProposal,
 } from "@code-gremlin/daemon/src/protocol.ts";
 import { PROTOCOL_VERSION } from "@code-gremlin/daemon/src/protocol.ts";
-import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpDirect, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
+import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpDirect, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove, supportsSessionMcp, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
 import type {
   BackoffOptions,
   DeleteOptions,
@@ -142,6 +142,11 @@ interface CreateOptions {
    */
   role?: RoleId;
   /**
+   * MCP servers off for the session (protocol 63, MCP-184): `mcpServerKey` keys, `global:<name>` or `project:<name>`.
+   * An older daemon ignores it: check `supportsSessionMcp(state.protocol)` first.
+   */
+  mcpOff?: string[];
+  /**
    * Pictures of the first message (POLISH-176); `prompt` may then be blank. A daemon before protocol 42 would drop them
    * (`unsupported_by_daemon`, nothing sent): check `supportsImages(state.protocol)` first.
    */
@@ -177,6 +182,8 @@ type Pending =
   | { kind: "setPermissionMode"; seq: number; sessionId: string; resolve: () => void; reject: (e: CommandError) => void }
   /** Answered by `roleSet` once saved (ROLE-186). */
   | { kind: "setRole"; seq: number; sessionId: string; resolve: (r: RoleSetResult) => void; reject: (e: CommandError) => void }
+  /** Answered by `mcpOffSet` once saved (MCP-184). */
+  | { kind: "setMcpOff"; seq: number; sessionId: string; resolve: (off: string[]) => void; reject: (e: CommandError) => void }
   /** Answered by `modelSet` once saved (POLISH-085). */
   | { kind: "setModel"; seq: number; sessionId: string; resolve: (r: ModelSetResult) => void; reject: (e: CommandError) => void }
   /**
@@ -326,7 +333,7 @@ const EMPTY_STATE: ClientState = {
   canvasShow: null,
 };
 
-export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpDirect, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove };
+export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpDirect, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove, supportsSessionMcp };
 
 /** Key of a model of a connection in `ClientState.modelLoads` (CONN-120). */
 export function modelLoadKey(connectionId: string, modelId: string): string {
@@ -775,6 +782,11 @@ export class DaemonClient {
       case "permissionModeSet": {
         const p = this.takePending(msg.reqId);
         if (p?.kind === "setPermissionMode") p.resolve();
+        return;
+      }
+      case "mcpOffSet": {
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "setMcpOff") p.resolve(msg.off);
         return;
       }
       case "roleSet": {
@@ -1522,6 +1534,7 @@ export class DaemonClient {
       case "permissions.setDefaultMode":
       case "setPermissionMode":
       case "setModel":
+      case "setMcpOff":
       case "setRole":
       case "questionReply":
       case "roleSwitchReply":
@@ -1727,6 +1740,14 @@ export class DaemonClient {
           return;
         }
         msg.role = input.role;
+      }
+      if (input.mcpOff !== undefined && input.mcpOff.length > 0) {
+        // An older daemon would ignore it and start every server (codex astra).
+        if (this.isReady() && !supportsSessionMcp(this.state.protocol)) {
+          reject(new CommandError("create", { code: "unsupported_by_daemon" }));
+          return;
+        }
+        msg.mcpOff = input.mcpOff;
       }
       if (input.images && input.images.length > 0) {
         if (this.isReady() && !supportsImages(this.state.protocol)) {
@@ -2672,6 +2693,22 @@ export class DaemonClient {
       const msg: ClientMessage = { t: "setRole", reqId: "", id, role };
       const sent = this.sendCommand(msg, (seq) => ({ kind: "setRole", seq, sessionId: id, resolve, reject }));
       if (sent === null) reject(new CommandError("setRole", { code: "not_connected" }));
+    });
+  }
+
+  /**
+   * Sets the MCP servers turned off for session `id` (MCP-184): `off` replaces the list and applies from the next turn.
+   * Resolves with the list saved. A daemon before protocol 63 does not know it: check `supportsSessionMcp(state.protocol)`.
+   */
+  setMcpOff(id: string, off: string[]): Promise<string[]> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsSessionMcp(this.state.protocol)) {
+        reject(new CommandError("setMcpOff", { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const msg: ClientMessage = { t: "setMcpOff", reqId: "", id, off };
+      const sent = this.sendCommand(msg, (seq) => ({ kind: "setMcpOff", seq, sessionId: id, resolve, reject }));
+      if (sent === null) reject(new CommandError("setMcpOff", { code: "not_connected" }));
     });
   }
 

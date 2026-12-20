@@ -375,7 +375,8 @@ test("a project server listed as approved that now needs approval: the list is a
   const n = d.of("mcp.list").length;
   await d.push({ t: "mcpStatus", name: "sentry", scope: "project", root: CWD, state: { status: "needs_approval", error: { code: "mcp_needs_approval", params: { name: "sentry", project: CWD } } } });
   await settle();
-  expect(d.of("mcp.list")).toHaveLength(n + 1);
+  // The settings ask again, and so does the composer's MCP list (MCP-184): which project servers a session gets changed.
+  expect(d.of("mcp.list")).toHaveLength(n + 2);
 });
 
 test("a global server hidden by a project server of the same name is asked without the folder", async () => {
@@ -519,7 +520,8 @@ test("an open chip: its list, tools and commands name its worktree and its paren
   const lists = d.of("mcp.list").length;
   await d.push({ t: "mcpStatus", name: "playwright", scope: "project", root: CWD, state: { status: "starting" } });
   await settle();
-  expect(d.of("mcp.list").length).toBe(lists + 1);
+  // The settings and the composer's MCP list (MCP-184) both ask.
+  expect(d.of("mcp.list").length).toBe(lists + 2);
   expect(d.of("mcp.list").at(-1)).toMatchObject({ cwd: WT, configCwd: CWD });
   expect(row("playwright").textContent).toContain("нужно подтверждение");
   // Approved from a sibling chip's window: its event names that chip's worktree; asked again here too.
@@ -527,5 +529,5 @@ test("an open chip: its list, tools and commands name its worktree and its paren
   const n = d.of("mcp.list").length;
   await d.push({ t: "mcpStatus", name: "playwright", scope: "project", root: "/Users/me/.code-gremlin/worktrees/chip-2", state: { status: "idle" } });
   await settle();
-  expect(d.of("mcp.list").length).toBe(n + 1);
+  expect(d.of("mcp.list").length).toBe(n + 2);
 });

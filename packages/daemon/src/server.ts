@@ -1258,6 +1258,13 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         });
         return;
       }
+      case "setMcpOff": {
+        const r = requireReqId(msg.reqId);
+        if (typeof msg.id !== "string") throw new DaemonError("invalid_message");
+        const off = await manager.setMcpOff(msg.id, msg.off);
+        send(ws, { t: "mcpOffSet", reqId: r, id: msg.id, off });
+        return;
+      }
       case "setPermissionMode":
         await manager.setPermissionMode(msg.id, msg.mode);
         if (reqId !== undefined) send(ws, { t: "permissionModeSet", reqId, id: msg.id, mode: msg.mode });
@@ -1940,6 +1947,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
           ...(chipConnectionId ? { chipConnectionId } : {}),
           ...(msg.permissionMode !== undefined ? { permissionMode: msg.permissionMode } : {}),
           ...(msg.role !== undefined ? { role: msg.role } : {}),
+          ...(msg.mcpOff !== undefined ? { mcpOff: msg.mcpOff } : {}),
           ...(msg.images !== undefined ? { images: msg.images } : {}),
           ...(msg.origin === "cli" ? { origin: "cli" as const } : {}),
           ...(deadline ? { signal: deadline.signal, deadline: { at: deadline.at, ms: deadline.ms } } : {}),

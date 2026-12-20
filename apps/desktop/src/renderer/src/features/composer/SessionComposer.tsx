@@ -2,10 +2,10 @@
 // menu since CONN-038) and model of the session (a menu since POLISH-085) in the row under it (GUI-031), ⌘↵ into the queue and the
 // queue bar, the preview comments waiting to go with the next message (DES-149), and the draft's pictures (POLISH-176:
 // ⌘V, a drop onto the box, «+»). Goes into ChatCard's `composer`.
-import { useRef, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { MAX_PROMPT_IMAGES, type SessionStatus } from "@code-gremlin/client";
-import { useConnection, useDaemonClient, useSession } from "@code-gremlin/client/react";
+import { CommandError, MAX_PROMPT_IMAGES, type SessionStatus } from "@code-gremlin/client";
+import { useConnection, useDaemonClient, useSession, useSessions } from "@code-gremlin/client/react";
 import { RunErrorLine } from "@/features/chat-header/RunErrorLine";
 import { ModelChangeErrorLine, useSessionModel } from "@/features/model-change/SessionModel";
 import { useModelChange } from "@/features/model-change/store";
@@ -19,6 +19,7 @@ import { ComposerBar, ComposerColumn, ComposerWrap } from "./layout";
 import { ModelLoadLine } from "./ModelLoadLine";
 import { WebTaintMark } from "@/features/web/WebTaintMark";
 import { RoleErrorLine, useRoleChange, useSessionRole } from "@/features/roles/SessionRole";
+import { saveLastMcpOff, useMcpControl, useMcpPicks } from "@/features/mcp-session/McpControl";
 import { useQueue, useQueueStore } from "./queue";
 import { CommentQueue } from "@/features/html-preview/comments/CommentQueue";
 import { composeMessage, useCommentsStore, useSessionComments } from "@/features/html-preview/comments/model";
@@ -151,6 +152,47 @@ export function SessionComposer({ sessionId }: SessionComposerProps) {
   const model = useSessionModel(sessionId);
   // The role (ROLE-187): next to the mode; none with an old daemon or one role for the session's kind.
   const role = useSessionRole(sessionId);
+  // The MCP servers of the session (MCP-184): a change applies from the next message.
+  // A chip lists its parent's `.mcp.json`, the servers it gets (codex round 1).
+  const mcpParent = useSessions().find((x) => x.id === session?.parentId);
+  const mcpCwd = session?.cwd ?? null;
+  const mcpPicks = useMcpPicks(
+    session?.chat ? { chat: true } : { chat: false, cwd: mcpCwd, ...(mcpParent && mcpCwd && mcpParent.cwd !== mcpCwd ? { configCwd: mcpParent.cwd } : {}) },
+  );
+  const mcpKind = session?.chat ? "chat" : "code";
+  // The list sent and not yet saved: a second pick builds on it, not on the session's older list (codex round 1).
+  const [mcpSent, setMcpSent] = useState<{ id: string; off: string[] } | null>(null);
+  // A change that failed (`save_failed`: it holds until the daemon restarts): a line under the composer until the next one.
+  const [mcpError, setMcpError] = useState<{ id: string; held: boolean } | null>(null);
+  const mcpSeq = useRef(0);
+  const mcp = useMcpControl({
+    // A read-only review gets no MCP at all (REL-241): nothing to turn on or off.
+    picks: session?.review ? null : mcpPicks.picks,
+    off: mcpSent?.id === sessionId ? mcpSent.off : (session?.mcpOff ?? []),
+    onOpen: mcpPicks.refresh,
+    note: t("mcpSession.nextTurn"),
+    onChange: connected
+      ? (off) => {
+          const seq = ++mcpSeq.current;
+          setMcpSent({ id: sessionId, off });
+          setMcpError(null);
+          const done = () => {
+            if (mcpSeq.current === seq) setMcpSent(null);
+          };
+          client.setMcpOff(sessionId, off).then(
+            (saved) => {
+              // Remembered for the next new session once the daemon took it (codex round 3).
+              saveLastMcpOff(mcpKind, session?.chat ? null : session?.repoRoot || mcpCwd, saved);
+              done();
+            },
+            (e: unknown) => {
+              if (mcpSeq.current === seq) setMcpError({ id: sessionId, held: e instanceof CommandError && e.error.code === "save_failed" });
+              done();
+            },
+          );
+        }
+      : undefined,
+  });
 
   // After a turn error the agent waits for word on how to go on (DESIGN-SPEC 5.6, CHAT-096); the model
   // server block keeps the usual text (screen 15).
@@ -184,6 +226,7 @@ export function SessionComposer({ sessionId }: SessionComposerProps) {
             {model.menu}
             {mode.menu}
             {role?.menu}
+            {mcp.menu}
           </>
         }
       >
@@ -217,6 +260,7 @@ export function SessionComposer({ sessionId }: SessionComposerProps) {
                 {/* Web data in the context (POLISH-184): a shield next to the mode, its tooltip says what it means. */}
                 <WebTaintMark sessionId={sessionId} bypass={shownMode === "bypass"} />
                 {role?.button}
+                {mcp.button}
               </>
             )
           }
@@ -227,6 +271,11 @@ export function SessionComposer({ sessionId }: SessionComposerProps) {
       <PermissionErrorLine sessionId={sessionId} />
       <ModelChangeErrorLine sessionId={sessionId} />
       <RoleErrorLine sessionId={sessionId} />
+      {mcpError?.id === sessionId && (
+        <div className={s.error} role="alert">
+          {t(mcpError.held ? "mcpSession.notSaved" : "mcpSession.failed")}
+        </div>
+      )}
     </ComposerWrap>
   );
 }

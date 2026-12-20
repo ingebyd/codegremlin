@@ -18,6 +18,7 @@ import { mcp051Ru } from "./mcp051";
 import { mcp055Ru } from "./mcp055";
 import { mcp181Ru } from "./mcp181";
 import { mcp182Ru } from "./mcp182";
+import { mcp184Ru } from "./mcp184";
 import { compactionRu } from "./compaction";
 import { compact060Ru } from "./compact060";
 import { compact063Ru } from "./compact063";
@@ -102,6 +103,7 @@ export const ru = {
   ...mcp055Ru,
   ...mcp181Ru,
   ...mcp182Ru,
+  ...mcp184Ru,
   ...compactionRu,
   ...compact060Ru,
   ...compact063Ru,

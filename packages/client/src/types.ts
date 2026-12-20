@@ -573,6 +573,7 @@ export type CommandName =
   | "setPermissionMode"
   | "setModel"
   | "setRole"
+  | "setMcpOff"
   | "permissions.get"
   | "permissions.removeProjectRule"
   | "permissions.addAutoRule"

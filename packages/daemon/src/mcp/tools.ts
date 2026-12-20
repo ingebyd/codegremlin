@@ -502,10 +502,11 @@ function agentTool(
 export function sessionMcpTools(
   manager: Pick<McpManager, "sessionTools" | "callTool">,
   settings: () => McpToolSettings,
-): (ctx: { cwd: string; parentCwd?: string; scratch?: boolean; chat?: boolean }) => Promise<McpToolSet & { root: string }> {
-  return async ({ cwd, parentCwd, scratch, chat }) => {
+): (ctx: { cwd: string; parentCwd?: string; scratch?: boolean; chat?: boolean; mcpOff?: readonly string[] }) => Promise<McpToolSet & { root: string }> {
+  return async ({ cwd, parentCwd, scratch, chat, mcpOff }) => {
     const folder = chat ? chatFolder() : await sessionFolder(cwd, parentCwd, scratch);
-    const servers = await manager.sessionTools(folder);
+    // Servers the session turned off (MCP-184) are not started and do not count toward the Code Mode threshold.
+    const servers = await manager.sessionTools(folder, mcpOff && mcpOff.length > 0 ? new Set(mcpOff) : undefined);
     const call: McpCaller = (f, server, tool, args, opts) => manager.callTool(f, server, tool, args, opts);
     return { ...buildMcpTools(servers, folder, call, settings()), root: folder.root };
   };
@@ -544,4 +545,28 @@ export function sessionMcpRevision(
   manager: Pick<McpManager, "serverRevision">,
 ): (ctx: { cwd: string; parentCwd?: string; scratch?: boolean; chat?: boolean }, server: string) => Promise<{ scope: McpScope; revision: string } | null> {
   return async ({ cwd, parentCwd, scratch, chat }, server) => manager.serverRevision(chat ? chatFolder() : await sessionFolder(cwd, parentCwd, scratch), server);
+}
+
+/** The key of an MCP server in `SessionMeta.mcpOff` (MCP-184): its scope and name, as `global:<name>` or `project:<name>`. */
+export function mcpServerKey(scope: McpScope, name: string): string {
+  return `${scope}:${name}`;
+}
+
+/** Most keys `mcpOff` keeps (MCP-184): a list longer than any real set of servers is cut. */
+export const MAX_MCP_OFF = 256;
+
+/**
+ * `mcpOff` from the wire or a saved session (MCP-184): well-formed keys only (`global:` or `project:` and a name), each
+ * once, in the order given. Null: not a list, or more than `MAX_MCP_OFF` keys (refused, never cut: a key dropped would
+ * start a server the user turned off).
+ */
+export function cleanMcpOff(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: string[] = [];
+  for (const v of value) {
+    if (typeof v !== "string" || v.length > 300 || !/^(global|project):./s.test(v) || out.includes(v)) continue;
+    out.push(v);
+    if (out.length > MAX_MCP_OFF) return null;
+  }
+  return out;
 }

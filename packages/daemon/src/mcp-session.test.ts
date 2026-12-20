@@ -10,7 +10,7 @@ import type { Context } from "@mariozechner/pi-ai";
 import { gitOk } from "./git.ts";
 import { McpManager, folderOf, type McpStatusEvent } from "./mcp/manager.ts";
 import { McpRegistry } from "./mcp/registry.ts";
-import { sessionMcpRevision, sessionMcpTools } from "./mcp/tools.ts";
+import { MAX_MCP_OFF, sessionMcpRevision, sessionMcpTools } from "./mcp/tools.ts";
 import { localModel } from "./models.ts";
 import { PermissionRules } from "./permissions/store.ts";
 import type { ChatMessage, PermissionMode, ServerMessage, SessionStatus } from "./protocol.ts";
@@ -542,5 +542,55 @@ describe("races", () => {
     manager.abort(s.id);
     expect((await settled(manager, s.id)).status).toBe("stopped");
     expect(Date.now() - t0).toBeLessThan(2000);
+  });
+});
+
+describe("MCP servers off for one session (MCP-184)", () => {
+  test("a server off at create is not in the turn and not started; `setMcpOff` brings it back from the next turn", async () => {
+    const { manager, llm, mcp } = await setup();
+    llm("off").reply({ text: ["no mcp"] });
+    const s = await manager.create({ cwd: repo, prompt: "off", model: "m", permissionMode: "bypass", mcpOff: ["global:fake", "global:fake", 7, "bogus"] });
+    expect(s.mcpOff).toEqual(["global:fake"]);
+    await settled(manager, s.id);
+    expect(toolNames(llm("off").calls[0]).filter((n) => n.startsWith("mcp__"))).toEqual([]);
+    const folder = await folderOf(manager.get(s.id)!.cwd);
+    expect((await mcp.list(folder)).servers.find((x) => x.name === "fake")!.state.status).toBe("idle");
+    expect(await manager.setMcpOff(s.id, [])).toEqual([]);
+    expect(manager.get(s.id)!.mcpOff).toBeUndefined();
+    llm("off").reply({ text: ["with mcp"] });
+    await manager.prompt(s.id, "again");
+    await until(() => llm("off").calls.length >= 2, "next turn");
+    expect(toolNames(llm("off").calls[1])).toContain("mcp__fake__echo");
+    await expect(manager.setMcpOff(s.id, "global:fake")).rejects.toMatchObject({ code: "invalid_message" });
+    // A list longer than any real one is refused before anything is made, never cut.
+    const tooMany = Array.from({ length: MAX_MCP_OFF + 1 }, (_, i) => `global:s${i}`);
+    await expect(manager.create({ cwd: repo, prompt: "too many", model: "m", permissionMode: "bypass", mcpOff: tooMany })).rejects.toMatchObject({ code: "invalid_message" });
+    await expect(manager.setMcpOff(s.id, tooMany)).rejects.toMatchObject({ code: "invalid_message" });
+  });
+
+  test("a chip gets its parent's servers off", async () => {
+    const { manager, llm } = await setup();
+    llm("parent off").reply({ toolCalls: [{ name: "start_task", args: { title: "Chip", brief: "chip off brief" } }] }, { text: ["started"] });
+    llm("chip off brief").reply({ text: ["chip done"] });
+    const p = await manager.create({ cwd: repo, prompt: "parent off", model: "m", permissionMode: "bypass", mcpOff: ["global:fake"] });
+    const chip = await until(() => manager.listTasks(p.id)[0], "chip started");
+    expect(await settled(manager, chip.id)).toMatchObject({ status: "done", mcpOff: ["global:fake"] });
+    expect(toolNames(llm("chip off brief").calls[0]).filter((n) => n.startsWith("mcp__"))).toEqual([]);
+  });
+
+  test("`mcp.list` for a folder marks what its sessions get: global ones for its project, approved project ones", async () => {
+    await writeFile(join(repo, ".mcp.json"), JSON.stringify({ mcpServers: { proj: { command: process.execPath, args: [FAKE_MCP_STDIO] }, other: { command: process.execPath, args: [FAKE_MCP_STDIO] } } }));
+    const { mcp, registry } = await setup();
+    await registry.add("elsewhere", { command: process.execPath, args: [FAKE_MCP_STDIO], projects: [join(root, "another")] });
+    const folder = await folderOf(repo);
+    const first = await mcp.list(folder);
+    await mcp.approve(folder, "proj", first.servers.find((x) => x.name === "proj")!.configHash!);
+    const { servers } = await mcp.list(folder);
+    expect(servers.map((x) => [x.scope, x.name, x.inSession ?? false])).toEqual([
+      ["global", "fake", true],
+      ["global", "elsewhere", false],
+      ["project", "proj", true],
+      ["project", "other", false],
+    ]);
   });
 });

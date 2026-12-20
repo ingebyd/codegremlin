@@ -82,7 +82,7 @@ import {
   workTreeChanges,
   worktreePaths,
 } from "./git.ts";
-import type { McpToolSet } from "./mcp/tools.ts";
+import { cleanMcpOff, type McpToolSet } from "./mcp/tools.ts";
 import { callLines, createMcpDescribeTool, findTool, MAX_DESCRIBED_DIRECT, MCP_DESCRIBE_TOOL, promoteDescribed, type DescribePlan, type McpCodeTool } from "./mcp/codemode.ts";
 import { DEFAULT_CONTEXT_WINDOW, LOCAL_CONNECTION_ID, localModel } from "./models.ts";
 import { browserNavigateTarget, chatProtectedPaths, decide, type CallContext, type Decision } from "./permissions/policy.ts";
@@ -527,7 +527,7 @@ export interface SessionManagerOptions {
    * follow-up) with the session's folder: chips ask with their own worktree, so they get the servers their
    * parent has. A throw leaves the turn without MCP tools (logged). Absent: no MCP tools.
    */
-  mcpTools?: (ctx: { cwd: string; sessionId: string; parentCwd?: string; scratch?: boolean; chat?: boolean }) => Promise<McpToolSet & { root: string }>;
+  mcpTools?: (ctx: { cwd: string; sessionId: string; parentCwd?: string; scratch?: boolean; chat?: boolean; mcpOff?: readonly string[] }) => Promise<McpToolSet & { root: string }>;
   /**
    * Code Mode (MCP-110): parts of the model's window a described tool may take as a direct tool (`tool`), and
    * all of a turn's together (`total`); default 4% and 15%. A tool over `tool` stays a `script` tool only.
@@ -591,6 +591,8 @@ export interface CreateSessionInput {
    * (a chip's from `start_task` too).
    */
   role?: unknown;
+  /** MCP servers off for the session (MCP-184): unchecked input (`cleanMcpOff`). Chips always get their parent's. */
+  mcpOff?: unknown;
   /** Provider connection of the model. Default: the parent's for a chip, else `local`. */
   connectionId?: string;
   /** Who made the session (CLI-234): `cli` for the command line. Ignored for chips. */
@@ -1474,6 +1476,9 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       if (refusal) throw roleUnavailable(input.role, refusal);
       role = input.role;
     }
+    // The servers off (MCP-184): checked before anything is made; a chip gets its parent's.
+    const ownMcpOff = parent || input.mcpOff === undefined ? [] : cleanMcpOff(input.mcpOff);
+    if (ownMcpOff === null) throw new DaemonError("invalid_message");
     const chipModelId = !parent && !scratch && !chat && typeof input.chipModel === "string" ? input.chipModel.trim() : "";
     const chipConnectionId = input.chipConnectionId?.trim() || connectionId;
 
@@ -1594,6 +1599,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       ...(input.localOnly || parent?.meta.localOnly ? { localOnly: true as const } : {}),
       ...(input.ownServersOnly || parent?.meta.ownServersOnly ? { ownServersOnly: true as const } : {}),
       ...(input.review || parent?.meta.review ? { review: true as const } : {}),
+      ...mcpOffMeta(parent ? parent.meta.mcpOff : ownMcpOff),
       status: "queued",
       recap: "",
       createdAt: now,
@@ -2024,6 +2030,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       ...(parent.meta.localOnly ? { localOnly: true as const } : {}),
       ...(parent.meta.ownServersOnly ? { ownServersOnly: true as const } : {}),
       ...(parent.meta.review ? { review: true as const } : {}),
+      ...mcpOffMeta(parent.meta.mcpOff),
       // The parent's mode, now and whenever it changes (`setPermissionMode`).
       permissionMode: parent.meta.permissionMode,
       role,
@@ -2776,6 +2783,11 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       if (meta.localOnly !== undefined && meta.localOnly !== true) delete meta.localOnly;
       if (meta.ownServersOnly !== undefined && meta.ownServersOnly !== true) delete meta.ownServersOnly;
       if (meta.review !== undefined && meta.review !== true) delete meta.review;
+      if (meta.mcpOff !== undefined) {
+        const off = cleanMcpOff(meta.mcpOff);
+        if (off && off.length > 0) meta.mcpOff = off;
+        else delete meta.mcpOff;
+      }
       if (meta.status === "running" || meta.status === "queued" || meta.status === "waiting") {
         meta.status = "stopped";
         delete meta.error;
@@ -3764,6 +3776,32 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     const saveError = await this.persist(s);
     if (saveError !== null) throw new DaemonError("save_failed", { id }, saveError);
     return { model: { ...s.meta.model }, pending: s.meta.pendingModel !== undefined };
+  }
+
+  /**
+   * Sets the MCP servers turned off for session `id` (MCP-184), a root session or a chip: `off` replaces
+   * `SessionMeta.mcpOff`. Tools are gathered before each turn, so it applies from the next one; a turn under way keeps
+   * its tools. Clients get the `session` event at once; the promise settles after the save and fails with `save_failed`
+   * if it did not land (the change holds in memory; the same command again retries).
+   */
+  async setMcpOff(id: string, value: unknown): Promise<string[]> {
+    this.assertOpen();
+    const s = this.require(id);
+    if (s.deleting || s.deleted) throw new DaemonError("unknown_session", { id });
+    const off = cleanMcpOff(value);
+    if (off === null) throw new DaemonError("invalid_message");
+    const before = s.meta.mcpOff ?? [];
+    if (before.length !== off.length || before.some((k, i) => k !== off[i])) {
+      if (off.length > 0) s.meta.mcpOff = off;
+      else delete s.meta.mcpOff;
+      // Not activity: `updatedAt` stays, so the sidebar order does not jump.
+      this.emit({ t: "session", session: { ...s.meta } });
+    }
+    // Saved even when unchanged: retrying after a failed save must reach the disk.
+    const saveError = await this.persist(s);
+    if (saveError !== null) throw new DaemonError("save_failed", { id }, saveError);
+    // The list this request saved, not a later one another client set meanwhile (codex astra).
+    return off;
   }
 
   /**
@@ -7281,7 +7319,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     const stopped = new Promise<"stopped">((resolve) => (s.cancelMcpWait = () => resolve("stopped")));
     try {
       const got = await Promise.race([
-        get({ cwd: s.meta.cwd, sessionId: s.meta.id, ...(parent ? { parentCwd: parent.meta.cwd } : {}), ...placeOf(s.meta) }),
+        get({ cwd: s.meta.cwd, sessionId: s.meta.id, ...(parent ? { parentCwd: parent.meta.cwd } : {}), ...placeOf(s.meta), ...(s.meta.mcpOff?.length ? { mcpOff: s.meta.mcpOff } : {}) }),
         stopped,
       ]);
       if (got === "stopped") return;
@@ -8643,4 +8681,9 @@ export interface RunConstraints {
 function runConstraints(meta: SessionMeta): RunConstraints | undefined {
   if (!meta.localOnly && !meta.ownServersOnly) return undefined;
   return { ...(meta.localOnly ? { localOnly: true } : {}), ...(meta.ownServersOnly ? { ownServersOnly: true } : {}) };
+}
+
+/** `SessionMeta.mcpOff` of a new session (MCP-184): set only when some server is off. */
+function mcpOffMeta(off: readonly string[] | null | undefined): { mcpOff?: string[] } {
+  return off && off.length > 0 ? { mcpOff: [...off] } : {};
 }
