@@ -170,7 +170,6 @@ export function SessionComposer({ sessionId }: SessionComposerProps) {
     picks: session?.review ? null : mcpPicks.picks,
     off: mcpSent?.id === sessionId ? mcpSent.off : (session?.mcpOff ?? []),
     onOpen: mcpPicks.refresh,
-    note: t("mcpSession.nextTurn"),
     onChange: connected
       ? (off) => {
           const seq = ++mcpSeq.current;

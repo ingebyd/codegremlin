@@ -2,7 +2,7 @@
 // for installed apps whose server is off.
 import type { ConnectionConfig } from "./connections.ts";
 import { urlOf } from "./connections.ts";
-import { limitedJson, within } from "./http-body.ts";
+import { directFetch, limitedJson, MAX_PROBE_BYTES, within } from "./http-body.ts";
 import { portOf } from "./models.ts";
 import { isInstalled, lmStudioList, offHint, type ServerApp } from "./model-scan.ts";
 import { detectOmlx } from "./omlx.ts";
@@ -41,9 +41,12 @@ export interface DiscoverOptions {
 const record = (v: unknown): Record<string, unknown> | undefined =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 
-async function get(url: string, timeoutMs: number, signal?: AbortSignal): Promise<Response | null> {
+/** `statusOnly`: a look at the status, whose body is never waited for. */
+async function get(url: string, timeoutMs: number, signal?: AbortSignal, direct = true, statusOnly = false): Promise<Response | null> {
   try {
-    return await fetch(url, { redirect: "manual", signal: within(timeoutMs, signal) });
+    // A probe never goes through a proxy (REL-253): it would see what answers here and on the local network. A
+    // configured connection asks as its requests do (`https`, its proxy).
+    return direct ? await directFetch(url, { signal: within(timeoutMs, signal), ...(statusOnly ? { readBody: () => false } : {}) }) : await fetch(url, { redirect: "manual", signal: within(timeoutMs, signal) });
   } catch {
     return null;
   }
@@ -76,13 +79,13 @@ export async function detectServer(host: string, port: number, opts: DiscoverOpt
   const url = `${root}/v1`;
   const app = (opts.portApps ?? APP_PORTS)[port];
 
-  const native = await lmStudioList(url, undefined, timeoutMs, signal);
+  const native = await lmStudioList(url, undefined, timeoutMs, signal, { fetch: directFetch, maxBytes: MAX_PROBE_BYTES });
   if (native.kind === "unreachable") return "silent";
   if (native.kind === "models") return { url, port, type: "lmstudio", server: "lmstudio", modelCount: native.models.length };
   // A refusal says "model server" only when the API alone wants a key: a service that refuses every path
   // (its own login) is no model server.
   const guardsApiOnly = async () => {
-    const other = await get(`${root}/gremlin-probe-${crypto.randomUUID()}`, timeoutMs, signal);
+    const other = await get(`${root}/gremlin-probe-${crypto.randomUUID()}`, timeoutMs, signal, true, true);
     await other?.body?.cancel().catch(() => {});
     return !!other && other.status !== 401 && other.status !== 403;
   };
@@ -149,9 +152,12 @@ export async function discoverServers(opts: DiscoverOptions = {}): Promise<Disco
   return { servers, hints };
 }
 
-/** The HTTP status `url` answers with now (one `GET`, short timeout, body not read); null: nothing answers. */
-export async function httpStatus(url: string, timeoutMs = 800): Promise<number | null> {
-  const res = await get(url, timeoutMs);
+/**
+ * The HTTP status `url` answers with now (one `GET`, short timeout, body not read); null: nothing answers. `direct`:
+ * a probe of a port, never through a proxy; false for a configured connection (REL-253).
+ */
+export async function httpStatus(url: string, timeoutMs = 800, direct = true): Promise<number | null> {
+  const res = await get(url, timeoutMs, undefined, direct, true);
   await res?.body?.cancel().catch(() => {});
   return res?.status ?? null;
 }

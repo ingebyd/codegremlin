@@ -497,6 +497,26 @@ describe("REL-242: a waiting message another client takes back", () => {
     expect(count("лишнее")).toBe(0);
   });
 
+  test("REL-253: of two equal sends, the copy of the first is taken back before the second's came: the second stays", async () => {
+    const d = await setup("running", [earlier]);
+    type("дважды");
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    type("дважды");
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await flush();
+    const first: ChatMessage = { role: "user", text: "дважды", timestamp: Date.now(), waitingId: "w1" };
+    await d.push({ t: "waiting", id: "s1", messages: [first] });
+    expect(useSentStore.getState().sent.s1).toHaveLength(1);
+    await d.push({ t: "waiting", id: "s1", messages: [], removed: first });
+    expect(useSentStore.getState().sent.s1).toHaveLength(1);
+    expect(count("дважды")).toBe(1);
+    // The second one's copy comes: it stands for the message drawn here, not another row.
+    const second: ChatMessage = { role: "user", text: "дважды", timestamp: Date.now() + 1, waitingId: "w2" };
+    await d.push({ t: "waiting", id: "s1", messages: [second] });
+    expect(useSentStore.getState().sent.s1).toBeUndefined();
+    expect(count("дважды")).toBe(1);
+  });
+
   test("an equal message that waited before the send is taken back: the new one stays (codex round 1)", async () => {
     const d = await setup("running", [earlier], [session({ id: "s2", title: "Other" })]);
     const old: ChatMessage = { role: "user", text: "ещё раз", timestamp: Date.now(), waitingId: "w1" };

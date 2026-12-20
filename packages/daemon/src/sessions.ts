@@ -2780,6 +2780,12 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       if (meta.parentNote !== undefined && !isParentNote(meta.parentNote)) delete meta.parentNote;
       // Only the one known origin (CLI-234), and only on a root session.
       if (meta.origin !== undefined && (meta.origin !== "cli" || meta.parentId !== null)) delete meta.origin;
+      // `localOnly` this daemon wrote only for older ones (REL-253): the session is `ownServersOnly`, not held to this Mac.
+      const stored = meta as SessionMeta & Record<string, unknown>;
+      // Saved before the mark existed (0.11.4 to 0.11.8): saved again below, so an older daemon finds `localOnly` too.
+      const unmarked = meta.ownServersOnly === true && meta.localOnly !== true;
+      if (stored[OWN_SERVERS_MARK] === true && meta.ownServersOnly === true && meta.localOnly === true) delete meta.localOnly;
+      delete stored[OWN_SERVERS_MARK];
       if (meta.localOnly !== undefined && meta.localOnly !== true) delete meta.localOnly;
       if (meta.ownServersOnly !== undefined && meta.ownServersOnly !== true) delete meta.ownServersOnly;
       if (meta.review !== undefined && meta.review !== true) delete meta.review;
@@ -2922,7 +2928,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
         // (Not a missing worktree: that may come back with its disk.)
         // A subagent the daemon died with is saved `interrupted` at once: its end time stays the one found now (CHIP-217).
         const subagentsEnded = Array.isArray(saved.subagents) && (saved.subagents as Partial<SubagentInfo>[]).some((x) => x?.status === "queued" || x?.status === "running");
-        if ((meta.status === "stopped" && saved.status !== "stopped") || applied || subagentsEnded || saved.pendingModel !== undefined || saved.pendingRole !== undefined) void this.persist(s);
+        if ((meta.status === "stopped" && saved.status !== "stopped") || applied || subagentsEnded || saved.pendingModel !== undefined || saved.pendingRole !== undefined || unmarked) void this.persist(s);
       } catch (err) {
         // One bad record must not keep the daemon from starting.
         console.warn(`[sessions] skipping saved session ${record.id}: ${err instanceof Error ? err.message : String(err)}`);
@@ -7400,6 +7406,9 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     if (s.parentOwes?.length) record.parentOwes = s.parentOwes.map(({ requestId, question, why }) => ({ requestId, question, ...(why ? { why } : {}) }));
     delete record.compacting;
     delete record.context;
+    // REL-253 (1): daemons of protocol 56-60 do not know `ownServersOnly`, but read `localOnly` as "local connections only",
+    // which is what it means. Saved with both and a mark, so such a daemon holds the session to local connections too.
+    if (record.ownServersOnly && !record.localOnly) Object.assign(record, { localOnly: true, [OWN_SERVERS_MARK]: true });
     const id = s.meta.id;
     const stashed = outcome ? undefined : this.running.has(id) || this.queue.includes(id) ? undefined : s.savingOutcome;
     const applied = outcome ?? stashed;
@@ -8687,3 +8696,9 @@ function runConstraints(meta: SessionMeta): RunConstraints | undefined {
 function mcpOffMeta(off: readonly string[] | null | undefined): { mcpOff?: string[] } {
   return off && off.length > 0 ? { mcpOff: [...off] } : {};
 }
+
+/**
+ * The mark of a `localOnly` written only for daemons of protocol 56-60 (REL-253): the session is `ownServersOnly`. A daemon
+ * of protocol 61-63 that does not know the mark reads the session as held to this Mac: stricter, never looser.
+ */
+const OWN_SERVERS_MARK = "localOnlyForOldDaemons";

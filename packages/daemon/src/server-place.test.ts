@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { applyInput, isOnThisMac, kindOf, parseConnections, type ConnectionConfig } from "./connections.ts";
 import { ConnectionRegistry } from "./connection-registry.ts";
-import { connectableUrl, isUnencrypted, isWildcardUrl, placeOf } from "./server-place.ts";
+import { connectableUrl, isUnencrypted, isWildcardUrl, onThisMac, placeOf } from "./server-place.ts";
 
 const MAC = ["127.0.0.1", "127.8.9.1", "localhost", "LOCALHOST", "[::1]", "[::ffff:127.0.0.1]"];
 const NETWORK = ["10.0.0.5", "172.16.0.1", "172.31.255.1", "192.168.1.5", "169.254.10.1", "[fd00::5]", "[fc12:3::1]", "[fe80::1]", "[febf::1]", "[::ffff:192.168.1.5]", "box.local", "My-Mac.local", "box.local."];
@@ -65,4 +65,18 @@ describe("0.0.0.0 and [::]", () => {
 test("isUnencrypted: plain http outside this Mac", () => {
   for (const url of ["http://192.168.1.5:1234/v1", "http://box.local/v1", "http://api.example.com/v1"]) expect(isUnencrypted(url)).toBe(true);
   for (const url of ["http://127.0.0.1:1234/v1", "http://0.0.0.0:1234/v1", "https://192.168.1.5/v1", "", "http://"]) expect(isUnencrypted(url)).toBe(false);
+});
+
+describe("onThisMac (REL-253)", () => {
+  const mapped = "http://[::ffff:127.0.0.1]:1234/v1";
+  test("an unmarked OpenAI-compatible server at an IPv4-mapped loopback address is on this Mac whatever kind is listed", () => {
+    // A daemon before protocol 61 lists it as cloud.
+    expect(onThisMac({ kind: "cloud", type: "openai-compatible", url: mapped })).toBe(true);
+    expect(onThisMac({ kind: "local", type: "openai-compatible", url: mapped })).toBe(true);
+  });
+  test("the user's own kind cloud still opts in, and a provider's tunnel stays cloud", () => {
+    expect(onThisMac({ kind: "cloud", type: "openai-compatible", ownKind: "cloud", url: mapped })).toBe(false);
+    expect(onThisMac({ kind: "cloud", type: "openrouter", url: mapped })).toBe(false);
+    expect(onThisMac({ kind: "cloud", type: "openai-compatible", url: "http://192.168.1.5:1234/v1" })).toBe(false);
+  });
 });

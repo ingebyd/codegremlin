@@ -532,7 +532,7 @@ export function NewSessionChat({ header, headerStyle, banner, offline, cwd: cwdI
                   </Field>
                 )}
                 {formMcp.button && (
-                  <Field label={t("mcpSession.field")} hint={t("mcpSession.title")}>
+                  <Field label={t("mcpSession.field")}>
                     <div className={f.anchor}>
                       {formMcp.button}
                       {formMcp.menu}

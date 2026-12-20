@@ -286,6 +286,19 @@ describe("over the wire", () => {
     return { scans, client };
   }
 
+  test("a running search is work: no drain until it ends (REL-253, 4)", async () => {
+    const { scans, client } = await start();
+    const a = await client();
+    a.send({ t: "discovery.lan" });
+    await until(() => scans.length === 1);
+    a.send({ t: "drain", reqId: "d1" });
+    expect(await a.waitFor("drained", (m) => m.reqId === "d1")).toMatchObject({ ok: false });
+    scans[0]!.end(state({ state: "done", checked: 253 }));
+    await a.waitFor("lanScan", (m) => m.state === "done");
+    a.send({ t: "drain", reqId: "d2" });
+    expect(await a.waitFor("drained", (m) => m.reqId === "d2")).toMatchObject({ ok: true });
+  });
+
   test("never by itself; on discovery.lan every client sees it go on and end; one at a time", async () => {
     const { scans, client } = await start();
     const a = await client();

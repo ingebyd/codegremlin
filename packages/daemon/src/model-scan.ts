@@ -119,11 +119,20 @@ type NativeList =
   | { kind: "other" }
   | { kind: "unreachable" };
 
-/** `GET /api/v1/models` of LM Studio (0.4+). With a key a redirect is never followed. */
-export async function lmStudioList(url: string, apiKey: string | undefined, timeoutMs: number, signal?: AbortSignal): Promise<NativeList> {
+/**
+ * `GET /api/v1/models` of LM Studio (0.4+). With a key a redirect is never followed. `probe` (discovery, REL-253): its own
+ * `fetch` (never through a proxy) and a size limit for a server that may be anyone's; a configured connection has neither.
+ */
+export async function lmStudioList(
+  url: string,
+  apiKey: string | undefined,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  probe?: { fetch: (url: string, init: { headers?: Record<string, string>; signal?: AbortSignal }) => Promise<Response>; maxBytes: number },
+): Promise<NativeList> {
   let res: Response;
   try {
-    res = await fetch(`${serverRoot(url)}/api/v1/models`, {
+    res = await (probe?.fetch ?? fetch)(`${serverRoot(url)}/api/v1/models`, {
       headers: bearer(apiKey),
       redirect: "manual",
       signal: within(timeoutMs, signal),
@@ -135,7 +144,8 @@ export async function lmStudioList(url: string, apiKey: string | undefined, time
     await res.body?.cancel().catch(() => {});
     return { kind: "auth" };
   }
-  const body = res.ok ? record(await limitedJson(res)) : (await res.body?.cancel().catch(() => {}), undefined);
+  // REL-253 (6): the size limit is the scan's; a configured LM Studio with a very large inventory lists it whole.
+  const body = res.ok ? record(probe ? await limitedJson(res, probe.maxBytes) : await res.json().catch(() => null)) : (await res.body?.cancel().catch(() => {}), undefined);
   if (!body || !Array.isArray(body.models)) return { kind: "other" };
   const models: ModelInfo[] = [];
   for (const m of body.models) {

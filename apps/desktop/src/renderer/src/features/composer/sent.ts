@@ -196,6 +196,21 @@ function dropTakenBack(client: DaemonClient): void {
   removalsSeen.set(client, removal.seq);
   const { sessionId, message } = removal;
   const key = `${baseKey(message)}#`;
+  // REL-253 (5): the copy taken back may be one a sent message already matched. That message is gone from here, and
+  // another one like it waits for its own copy: it stays. One claim of the removed copy goes, so the copies left keep
+  // their keys free (their count of equal ones before them drops by one).
+  const claims = own(useSentStore.getState().claims, sessionId, NO_CLAIMS);
+  const claimed = claims.filter((k) => k.startsWith(key));
+  if (claimed.length > 0) {
+    const t = client.getState().transcript;
+    const kept = [...(t?.sessionId === sessionId ? t.messages : []), ...removal.waiting];
+    const left = kept.filter((m) => m.role === "user" && m.origin === undefined && m.source === undefined && `${baseKey(m)}#` === key).length;
+    if (claimed.length > left) {
+      const drop = claimed.at(-1)!;
+      useSentStore.setState((x) => ({ claims: { ...x.claims, [sessionId]: own(x.claims, sessionId, NO_CLAIMS).filter((k) => k !== drop) } }));
+      return;
+    }
+  }
   const like = own(useSentStore.getState().sent, sessionId, EMPTY).filter((s) => !s.before?.some((k) => k.startsWith(key)) && message.timestamp >= s.sentAt - CLOCK_SLACK_MS && sameMessage(s, message) && sameSizes(s, message));
   // One clock: the daemon stamped it after its own send and, as a rule, before the next one (codex round 2).
   const mine = like.findLast((s) => s.sentAt <= message.timestamp) ?? like.at(-1);

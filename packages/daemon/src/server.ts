@@ -612,7 +612,7 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
       if (!c) continue;
       const last = w.monitor.state;
       const wasUp = !!last && last.online;
-      void httpStatus(`${urlOf(c).replace(/\/+$/, "")}/models`).then((status) => {
+      void httpStatus(`${urlOf(c).replace(/\/+$/, "")}/models`, undefined, false).then((status) => {
         const up = status !== null && status >= 200 && status < 300;
         // A scan in flight may have asked before the change: a new one after it. A server that is up gets one
         // too: which of its models are in memory may have changed (CONN-141; a scan never loads a model).
@@ -943,7 +943,8 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         // The asking socket must still be open (codex round 2): a drain queued behind other work of a socket that closed
         // meanwhile grants nobody a lease. In work: also an MCP OAuth callback exchanging its code (it counts in `inFlight`).
         // A browser or device-flow OAuth login still waiting (REL-241) is work too: a replaced daemon would drop it.
-        const ok = sockets.has(ws) && !closing && !drainedBy && inFlight <= 1 && !workUnderWay(manager.list()) && mcp.loginsWaiting() === 0;
+        // So is a search on the local network (REL-253): a replaced daemon would lose what it found.
+        const ok = sockets.has(ws) && !closing && !drainedBy && inFlight <= 1 && !workUnderWay(manager.list()) && mcp.loginsWaiting() === 0 && lanRun === null;
         if (ok) {
           drainedBy = ws;
           drainTimer = setTimeout(undrain, DRAIN_LEASE_MS);

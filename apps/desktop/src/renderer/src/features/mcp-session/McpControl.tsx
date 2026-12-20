@@ -135,12 +135,10 @@ export interface McpControlOptions {
   onChange?: (off: string[]) => void;
   /** Called when the menu opens (to read the list again). */
   onOpen?: () => void;
-  /** A line under the list (an open session: the change applies from the next message). */
-  note?: string;
   placement?: "above" | "below";
 }
 
-export function useMcpControl({ picks, off, onChange, onOpen, note, placement = "above" }: McpControlOptions): McpControl {
+export function useMcpControl({ picks, off, onChange, onOpen, placement = "above" }: McpControlOptions): McpControl {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -189,7 +187,6 @@ export function useMcpControl({ picks, off, onChange, onOpen, note, placement = 
       aria-haspopup={active ? "menu" : undefined}
       aria-expanded={active ? open : undefined}
       aria-label={t("mcpSession.label", { on, all: picks.length })}
-      title={t("mcpSession.title")}
       onClick={
         active
           ? () =>
@@ -220,9 +217,8 @@ export function useMcpControl({ picks, off, onChange, onOpen, note, placement = 
           className={placement === "above" ? ms.above : ms.below}
           width={300}
           maxHeight={maxHeight}
-          items={note ? [...items, { kind: "separator", id: "sep" }, { id: "note", label: note, disabled: true }] : items}
+          items={items}
           onSelect={(key) => {
-            if (key === "note") return;
             onChange(offSet.has(key) ? off.filter((k) => k !== key) : [...off, key]);
           }}
           onClose={() => {

@@ -46,10 +46,12 @@ export function placeOf(url: string): ServerPlace | null {
 
 /**
  * What is sent to this connection stays on this Mac: a loopback address, and not one the user marked as cloud (a
- * tunnel to a provider).
+ * tunnel to a provider). An OpenAI-compatible server the user did not mark (no `ownKind`) counts by its address alone
+ * (REL-253): a daemon before protocol 61 lists one at an IPv4-mapped loopback address (`[::ffff:127.0.0.1]`) as cloud.
  */
-export function onThisMac(c: { kind: string; url?: string }): boolean {
-  return c.kind === "local" && placeOf(c.url ?? "") === "mac";
+export function onThisMac(c: { kind: string; url?: string; type?: string; ownKind?: string }): boolean {
+  if (placeOf(c.url ?? "") !== "mac") return false;
+  return c.kind === "local" || (c.type === "openai-compatible" && c.ownKind === undefined);
 }
 
 /** `0.0.0.0` or `[::]`: "every address of this computer" where a server listens, no address to connect to. */

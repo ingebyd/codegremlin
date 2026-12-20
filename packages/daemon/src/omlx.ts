@@ -16,7 +16,7 @@
 // Checked against oMLX 0.8.5 (its OpenAPI and server source, read only).
 import { urlOf, type ConnectionConfig } from "./connections.ts";
 import { DaemonError } from "./errors.ts";
-import { limitedJson, within } from "./http-body.ts";
+import { directFetch, limitedJson, within } from "./http-body.ts";
 import { bearer, guessedWindow, positiveInt } from "./models.ts";
 import type { ModelInfo } from "./protocol.ts";
 
@@ -38,10 +38,8 @@ export function isOmlxHealth(body: unknown): boolean {
 /** oMLX answers at `http://<host>:<port>` (its `GET /health`, which needs no key; 200 or 503 while it preloads). */
 export async function detectOmlx(host: string, port: number, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
   try {
-    const res = await fetch(`${rootOf(host, port)}/health`, {
-      redirect: "manual",
-      signal: within(timeoutMs, signal),
-    });
+    // Never through a proxy (REL-253): only discovery asks, also for servers on the local network.
+    const res = await directFetch(`${rootOf(host, port)}/health`, { signal: within(timeoutMs, signal), readBody: (s) => s === 200 || s === 503 });
     if (res.status !== 200 && res.status !== 503) {
       await res.body?.cancel().catch(() => {});
       return false;
