@@ -35,6 +35,7 @@ import { parseArgs } from "node:util";
 import { AGENTS_GUIDE, forSystem } from "./cli-agents-guide.ts";
 import { BAD_ARGUMENT_CODES, EXIT, MachineReport, QUESTION_DENIED_TEXT, denialText, jsonLine, permissionDenial, questionDenial, roleSwitchDenial, type MachineFormat, type MachineResult } from "./cli-machine.ts";
 import { parseReviewArgs, runReview, type ReviewRun } from "./cli-review.ts";
+import { MCP_USAGE, parseMcpArgs, runMcp } from "./cli-mcp.ts";
 import { DaemonStartError, DaemonWaitInterrupted, DaemonWaitTimeout, ensureDaemon, type EnsureOptions, type EnsuredDaemon, type StartFailure } from "./cli-daemon.ts";
 import { InvalidDaemonInfo, daemonInfoPath, processAlive, readDaemonInfo } from "./daemon-info.ts";
 import { appVersion } from "./version.ts";
@@ -144,6 +145,11 @@ const USAGE = `Usage:
   gremlin --mcp-login <server> [--project <folder>]             sign in to an HTTP MCP server: prints the URL
                                                                 to open in a browser and waits until it is done
   gremlin --mcp-logout <server> [--project <folder>]            sign out of an HTTP MCP server
+  gremlin mcp list | get <name> | remove <name>                 the global MCP servers of the settings
+  gremlin mcp add [--env KEY=VALUE]... <name> -- <command> [args...]
+                                                                add a global stdio MCP server (as claude mcp add;
+                                                                --transport http|sse <name> <url> for HTTP); the
+                                                                app and sessions see it at once (gremlin mcp --help)
   gremlin --version                                             print the version
   gremlin --help                                                print this help
   gremlin help agents                                           print a compact guide for other agents and scripts
@@ -265,7 +271,7 @@ export function parseCli(argv: string[], baseDir: string): { command: CliCommand
     // After `--` every word is the task's.
     const first = tokens.find((t) => t.kind === "option-terminator" || (t.kind === "positional" && t.value.trim() !== ""));
     const word = first?.kind === "positional" ? first.value.trim() : "";
-    if (word === "help" || word === "review") throw new Error(`"${word}" is a command: ${word === "help" ? "it takes no options" : "it goes first"}; to send it as a task, put the whole task in quotes`);
+    if (word === "help" || word === "review" || word === "mcp") throw new Error(`"${word}" is a command: ${word === "help" ? "it takes no options" : "it goes first"}; to send it as a task, put the whole task in quotes`);
     // One word is more likely a mistyped command than a task: it never starts a session.
     if (!/\s/.test(text.trim())) throw new Error(`no command "${text.trim()}"; a task needs more than one word, or pass --cwd <folder>`);
     values.cwd = baseDir;
@@ -1766,6 +1772,8 @@ export async function main(argv: string[], opts: MainOptions): Promise<number> {
   }
   // `review` (CLI-236) as the first word is the review command; elsewhere it stays a word of the task.
   if (argv[0] === "review") return mainReview(argv.slice(1), opts, env, out, err);
+  // `mcp` (CLI-260) as the first word manages the global MCP servers; elsewhere it stays a word of the task.
+  if (argv[0] === "mcp") return mainMcp(argv.slice(1), opts, env, out, err);
   // Machine mode as asked on the command line (CLI-235): a failure before the run still prints its result.
   // Options only: after `--` the words are the task's.
   const options = argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv;
@@ -1914,4 +1922,31 @@ if (import.meta.main) {
   // `pnpm cli` runs from the repo root; INIT_CWD is where the user typed the command.
   // exitCode, not exit(): exit() drops output still buffered for a slow pipe.
   process.exitCode = await main(process.argv.slice(2), { baseDir: process.env.INIT_CWD || process.cwd() });
+}
+
+/** `gremlin mcp ...` (CLI-260): the global MCP servers through the daemon (cli-mcp.ts). */
+async function mainMcp(argv: string[], opts: MainOptions, env: NodeJS.ProcessEnv, out: (s: string) => void, err: (s: string) => void): Promise<number> {
+  // Only before `--`: after it the words are the server's own (`-- server -h localhost`).
+  const own = argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv;
+  if (argv.length === 0 || own.includes("--help") || own.includes("-h") || argv[0] === "help") {
+    out(`${forSystem(MCP_USAGE)}\n`);
+    return argv.length === 0 ? EXIT.badArguments : 0;
+  }
+  let parsed: ReturnType<typeof parseMcpArgs>;
+  try {
+    parsed = parseMcpArgs(argv);
+  } catch (e) {
+    err(usageError(e instanceof Error ? e.message : String(e)).replace("gremlin --help", "gremlin mcp --help"));
+    return EXIT.badArguments;
+  }
+  let connection: Connection;
+  try {
+    connection = await connectDaemon(parsed.url, env, opts.ensure, (line) => err(`${line}\n`));
+  } catch (e) {
+    err(`${escapeControl(e instanceof CliError ? formatError(e) : `error: daemon_unreachable\n  detail: ${e instanceof Error ? e.message : String(e)}`)}\n`);
+    // A token for another address is the caller's mistake, as in machine mode: retrying cannot help.
+    return e instanceof CliError && e.code === "token_required" ? EXIT.badArguments : EXIT.daemonUnreachable;
+  }
+  const safeErr = (s: string): void => err(escapeControl(s));
+  return runMcp(parsed.command, connection.url, connection.token, (s) => out(escapeControl(s)), safeErr, protocolWarner(safeErr));
 }
