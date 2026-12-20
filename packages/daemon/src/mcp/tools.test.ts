@@ -205,6 +205,41 @@ describe("settings and the threshold", () => {
     expect([useCodeMode({ mode: "code", threshold: 20 }, 0), useCodeMode({ mode: "auto", threshold: 20 }, 21), useCodeMode({ mode: "auto", threshold: 20 }, 20)]).toEqual([false, true, false]);
   });
 
+  test("a server marked direct (MCP-183): its tools stay the model's own in Code Mode and do not count toward the threshold", () => {
+    const list = (n: number, p: string) => Array.from({ length: n }, (_, i) => ({ name: `${p}${i}`, inputSchema: { type: "object" } }));
+    const build = (mode: "auto" | "direct" | "code", threshold: number, other = list(3, "o")) =>
+      buildMcpTools(
+        [
+          { name: "game", scope: "global", direct: true, tools: list(2, "g") },
+          { name: "big", scope: "global", tools: other },
+        ],
+        folder,
+        async () => ({ content: [] }),
+        { mode, threshold },
+        () => {},
+      );
+    const names = (set: ReturnType<typeof build>) => set.tools.map((t) => t.name);
+    // Over the threshold: the others go through Code Mode, the game's tools stay direct and out of the search.
+    const over = build("auto", 2);
+    expect(names(over)).toEqual(["mcp_search", "mcp_describe", "mcp__game__g0", "mcp__game__g1"]);
+    expect(over.code!.map((t) => t.name)).toEqual(["mcp__big__o0", "mcp__big__o1", "mcp__big__o2"]);
+    expect([...over.direct!.keys()]).toEqual(["mcp__big__o0", "mcp__big__o1", "mcp__big__o2"]);
+    expect(over.calls.get("mcp__game__g0")).toMatchObject({ server: "game", tool: "g0" });
+    // Five tools, threshold 3: only the three others count, so no Code Mode at all.
+    expect(names(build("auto", 3))).toEqual(["mcp__big__o0", "mcp__big__o1", "mcp__big__o2", "mcp__game__g0", "mcp__game__g1"]);
+    expect(build("auto", 3).code).toBeUndefined();
+    // Mode code with only direct servers: nothing to search, the tools as they are.
+    expect(names(build("code", 20, []))).toEqual(["mcp__game__g0", "mcp__game__g1"]);
+    expect(names(build("code", 20))).toEqual(["mcp_search", "mcp_describe", "mcp__game__g0", "mcp__game__g1"]);
+  });
+
+  test("direct in a global entry (MCP-183): a boolean, kept only when true; not in a project entry", () => {
+    expect(parseGlobalEntry({ command: "node", direct: true }).direct).toBe(true);
+    expect(parseGlobalEntry({ command: "node", direct: false }).direct).toBeUndefined();
+    expect(() => parseGlobalEntry({ command: "node", direct: "yes" })).toThrow();
+    expect(parseProjectEntry({ command: "node", direct: true }).direct).toBeUndefined();
+  });
+
   test("a Code Mode tool calls its server with the turn's expectation; the script gets structured content or text", async () => {
     const seen: unknown[] = [];
     const set = buildMcpTools(

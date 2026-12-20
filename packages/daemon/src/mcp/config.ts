@@ -59,6 +59,12 @@ export interface McpServerConfig {
    * Absent: every session (global). Not part of what runs: a change of it restarts nothing (`entryKey`).
    */
   projects?: string[];
+  /**
+   * Global only (MCP-183): the server's tools always reach the model as its own tools, also when the rest go through
+   * Code Mode, and they do not count toward its threshold. For a server a small model must find without
+   * `mcp_search` (a game client's tools). Not part of what runs: a change of it restarts nothing (`entryKey`).
+   */
+  direct?: true;
 }
 
 /** Most projects one entry may name. */
@@ -85,9 +91,9 @@ export function availableIn(c: McpServerConfig, project: string | null): boolean
   return c.projects === undefined || (project !== null && c.projects.some((p) => paths.key(p) === paths.key(project)));
 }
 
-/** What the entry runs: the entry without `projects` (who may use it changes nothing in a running server). */
+/** What the entry runs: the entry without `projects` and `direct` (who may use it and how the model sees its tools change nothing in a running server). */
 export function entryKey(c: McpServerConfig): string {
-  const { projects: _projects, ...rest } = c;
+  const { projects: _projects, direct: _direct, ...rest } = c;
   return JSON.stringify(rest);
 }
 
@@ -195,6 +201,10 @@ export function parseGlobalEntry(raw: unknown): McpServerConfig {
     out.connector = r.connector;
   }
   if (r.projects !== undefined) out.projects = checkProjects(r.projects);
+  if (r.direct !== undefined) {
+    if (typeof r.direct !== "boolean") throw invalid("direct");
+    if (r.direct) out.direct = true;
+  }
   checkOverlap(out);
   return out;
 }
@@ -230,6 +240,7 @@ export function serializeEntry(c: McpServerConfig): Record<string, unknown> {
   if (c.timeoutMs !== undefined) out.timeoutMs = c.timeoutMs;
   if (c.connector !== undefined) out.connector = c.connector;
   if (c.projects !== undefined) out.projects = c.projects;
+  if (c.direct) out.direct = true;
   return out;
 }
 
@@ -313,6 +324,13 @@ export function applyInput(base: McpServerConfig | undefined, input: McpServerIn
   if (input.projects !== undefined) {
     if (input.projects === null) delete entry.projects;
     else entry.projects = checkProjects(input.projects);
+  }
+  // How the model sees its tools is not the transport's either (MCP-183).
+  if (base?.direct) entry.direct = true;
+  if (input.direct !== undefined) {
+    if (input.direct === null || input.direct === false) delete entry.direct;
+    else if (input.direct === true) entry.direct = true;
+    else throw invalid("direct");
   }
   // The names the entry will have as secrets once the changes are in (for the overlap check).
   const after: McpServerConfig = { ...entry };

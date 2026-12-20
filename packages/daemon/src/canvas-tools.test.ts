@@ -254,9 +254,14 @@ describe("codex round 1", () => {
     const ctrl = new AbortController();
     const user = canvases.update("s1", DEFAULT_CANVAS, [{ op: "add", node: { id: "u", kind: "block", shape: "note", x: 0, y: 0, w: 220, h: 140 } }]);
     const agent = list.find((t) => t.name === "canvas_add_node")!.execute("c", { kind: "box", label: "late" } as never, ctrl.signal);
+    // Handled from the start: the stopped call may reject before the user's edit is done.
+    const outcome = agent.then(
+      () => "written",
+      (err: unknown) => err,
+    );
     ctrl.abort();
     await user;
-    await expect(agent).rejects.toThrow();
+    expect(await outcome).toBeInstanceOf(Error);
     expect((await doc()).nodes.map((n) => n.id)).toEqual(["u"]);
   });
 

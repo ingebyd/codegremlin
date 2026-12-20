@@ -1,7 +1,7 @@
 {
   "name": "@code-gremlin/desktop",
   "productName": "Code Gremlin",
-  "version": "0.11.6",
+  "version": "0.11.7",
   "description": "Code Gremlin: a desktop coding agent for local LLMs.",
   "private": true,
   "type": "module",

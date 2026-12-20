@@ -37,6 +37,10 @@ test("an older daemon gets no projects: refused before anything is sent", async 
   (c as unknown as { state: ClientState }).state = { ...c.getState(), protocol: { daemon: 43, client: 44, match: "daemon_outdated" } };
   await expect(c.addMcpServer("fs", { command: "npx", projects: ["/w/p"] })).rejects.toMatchObject({ command: "mcp.add", error: { code: "unsupported_by_daemon" } });
   await expect(c.updateMcpServer("fs", { projects: null })).rejects.toMatchObject({ command: "mcp.update", error: { code: "unsupported_by_daemon" } });
+  // `direct` to a daemon before protocol 62 (MCP-183): refused the same way.
+  (c as unknown as { state: ClientState }).state = { ...c.getState(), protocol: { daemon: 61, client: 62, match: "daemon_outdated" } };
+  await expect(c.addMcpServer("fs", { command: "npx", direct: true })).rejects.toMatchObject({ command: "mcp.add", error: { code: "unsupported_by_daemon" } });
+  await expect(c.updateMcpServer("fs", { direct: null })).rejects.toMatchObject({ command: "mcp.update", error: { code: "unsupported_by_daemon" } });
   // Without the field it still goes (and fails as the daemon says: no such server).
   await expect(c.updateMcpServer("fs", { timeoutMs: 5000 })).rejects.toMatchObject({ error: { code: "unknown_mcp_server" } });
 });

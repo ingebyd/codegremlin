@@ -53,7 +53,7 @@ import type {
   ChipProposal,
 } from "@code-gremlin/daemon/src/protocol.ts";
 import { PROTOCOL_VERSION } from "@code-gremlin/daemon/src/protocol.ts";
-import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
+import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpDirect, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
 import type {
   BackoffOptions,
   DeleteOptions,
@@ -326,7 +326,7 @@ const EMPTY_STATE: ClientState = {
   canvasShow: null,
 };
 
-export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove };
+export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpDirect, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove };
 
 /** Key of a model of a connection in `ClientState.modelLoads` (CONN-120). */
 export function modelLoadKey(connectionId: string, modelId: string): string {
@@ -2112,11 +2112,14 @@ export class DaemonClient {
   }
 
   /**
-   * `projects` to a daemon before protocol 44 (MCP-181): refused with `unsupported_by_daemon`, as the daemon would
-   * ignore it and the server would be global.
+   * `projects` to a daemon before protocol 44 (MCP-181), or `direct` to one before protocol 62 (MCP-183): refused with
+   * `unsupported_by_daemon`, as the daemon would ignore it (the server global, or not direct) and report success.
    */
   private refuseProjects(input: McpServerInput, kind: "mcp.add" | "mcp.update", reject: (e: CommandError) => void): boolean {
-    if (input.projects === undefined || !this.isReady() || supportsMcpProjects(this.state.protocol)) return false;
+    if (!this.isReady()) return false;
+    const projects = input.projects !== undefined && !supportsMcpProjects(this.state.protocol);
+    const direct = input.direct !== undefined && !supportsMcpDirect(this.state.protocol);
+    if (!projects && !direct) return false;
     reject(new CommandError(kind, { code: "unsupported_by_daemon" }));
     return true;
   }

@@ -139,6 +139,14 @@ describe("parseServersJson", () => {
     expect(back.get("fs")).toEqual({ type: "stdio", command: "npx", env: { A: "b" }, secretEnv: { TOKEN: "ref-1" }, projects: ["/repo"] });
     expect(back.get("web")).toEqual({ type: "http", url: "https://e.test/", secretHeaders: { Authorization: "ref-2" }, timeoutMs: 5000 });
   });
+
+  test("direct (MCP-183) survives a round trip of the editor; a non-boolean is refused", () => {
+    const text = renderServersJson([["game", { type: "stdio", command: "node", direct: true }]]);
+    expect(text).toContain('"direct": true');
+    const opts = { secretRef: () => undefined, reserved: () => false };
+    expect(parseServersJson(text, opts).get("game")).toEqual({ type: "stdio", command: "node", direct: true });
+    expect(() => parseServersJson('{ "mcpServers": { "game": { "command": "node", "direct": "yes" } } }', opts)).toThrow();
+  });
 });
 
 describe("McpRegistry.saveJson", () => {

@@ -5,11 +5,12 @@
 //
 //   gremlin mcp list
 //   gremlin mcp get <name>
-//   gremlin mcp add [--env KEY=VALUE]... [--secret-env KEY=VALUE]... <name> -- <command> [args...]
-//   gremlin mcp add --transport http|sse [--header "Name: value"]... <name> <url>
+//   gremlin mcp add [--direct] [--env KEY=VALUE]... [--secret-env KEY=VALUE]... <name> -- <command> [args...]
+//   gremlin mcp add [--direct] --transport http|sse [--header "Name: value"]... <name> <url>
 //
 // Header values and --secret-env values go to the key store (`secretHeaders`, `secretEnv`): config.json, the app
-// and `mcp get` see only their names. --env values are plain, as in .mcp.json.
+// and `mcp get` see only their names. --env values are plain, as in .mcp.json. --direct (MCP-183) gives the model the
+// server's tools as its own tools, never through Code Mode: for a client a small model must find without a search.
 //   gremlin mcp remove <name>
 import { parseArgs } from "node:util";
 import { isServerName } from "./mcp/config.ts";
@@ -24,14 +25,18 @@ export type McpCommand =
 export const MCP_USAGE = `Usage:
   gremlin mcp list                                              list the global MCP servers of the settings
   gremlin mcp get <name>                                        show one server (exit 1 when there is none)
-  gremlin mcp add [--env KEY=VALUE]... [--secret-env KEY=VALUE]... <name> -- <command> [args...]
+  gremlin mcp add [--direct] [--env KEY=VALUE]... [--secret-env KEY=VALUE]... <name> -- <command> [args...]
                                                                 add a stdio server, global (every session)
-  gremlin mcp add --transport http|sse [--header "Name: value"]... <name> <url>
+  gremlin mcp add [--direct] --transport http|sse [--header "Name: value"]... <name> <url>
                                                                 add an HTTP or SSE server
 --secret-env values and every --header value are kept in the key store, never in config.json; --env values are plain.
+--direct: the model always gets the server's tools as its own tools, also when the rest go through Code Mode.
   gremlin mcp remove <name>                                     remove a server
 Options: --url <ws-url> (daemon address, as for a run). Changes go through the daemon: the app and running sessions
 see them at once. Project servers (.mcp.json) are not changed here.`;
+
+/** First protocol whose daemon keeps `direct` of a server (MCP-183). */
+export const DIRECT_PROTOCOL = 62;
 
 const ENV = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
 const HEADER = /^([!#$%&'*+.^_`|~0-9A-Za-z-]+):\s*(.*)$/s;
@@ -50,6 +55,7 @@ export function parseMcpArgs(argv: string[]): { command: McpCommand; url?: strin
       transport: { type: "string", short: "t" },
       scope: { type: "string", short: "s" },
       url: { type: "string" },
+      direct: { type: "boolean" },
     },
     allowPositionals: true,
   });
@@ -58,8 +64,8 @@ export function parseMcpArgs(argv: string[]): { command: McpCommand; url?: strin
   // `claude mcp add --scope user` is the same place as ours; any other scope is not.
   if (values.scope !== undefined && values.scope !== "user" && values.scope !== "global") throw new Error("only global servers are managed here: --scope user");
   const [action, ...rest] = positionals;
-  const addOnly = values.env?.length || values["secret-env"]?.length || values.header?.length || values.transport !== undefined || tail.length;
-  if (action !== "add" && addOnly) throw new Error(`mcp ${action ?? ""}: --env, --secret-env, --header, --transport and a command work only with add`.replace("  ", " "));
+  const addOnly = values.env?.length || values["secret-env"]?.length || values.header?.length || values.transport !== undefined || values.direct || tail.length;
+  if (action !== "add" && addOnly) throw new Error(`mcp ${action ?? ""}: --env, --secret-env, --header, --transport, --direct and a command work only with add`.replace("  ", " "));
   const nameOf = (word: string | undefined): string => {
     if (word === undefined || !word.trim()) throw new Error("a server name is missing");
     if (!isServerName(word)) throw new Error(`bad server name "${word}": letters, digits, - and _ only, up to 64, no __`);
@@ -92,6 +98,7 @@ export function parseMcpArgs(argv: string[]): { command: McpCommand; url?: strin
           secretValues("--secret-env", secrets);
           server.secretEnv = secrets;
         }
+        if (values.direct) server.direct = true;
         return { command: { kind: "add", name, server }, url };
       }
       if (transport !== "http" && transport !== "sse") throw new Error("--transport must be stdio, http or sse");
@@ -104,6 +111,7 @@ export function parseMcpArgs(argv: string[]): { command: McpCommand; url?: strin
         secretValues("--header", secrets);
         server.secretHeaders = secrets;
       }
+      if (values.direct) server.direct = true;
       return { command: { kind: "add", name, server }, url };
     }
     case undefined:
@@ -158,6 +166,7 @@ export function formatServer(s: McpServerInfo): string {
   for (const k of s.secretHeaders ?? []) lines.push(`  header: ${k}: (secret)`);
   if (s.connector !== undefined) lines.push(`  connector: ${s.connector}`);
   if (s.projects?.length) lines.push(`  projects: ${s.projects.join(", ")}`);
+  if (s.direct) lines.push("  direct: true");
   return `${lines.join("\n")}\n`;
 }
 
@@ -211,6 +220,11 @@ export function runMcp(
       switch (msg.t) {
         case "init":
           onProtocol(msg.protocolVersion);
+          // A daemon before protocol 62 drops `direct` without a word: the server would be added without it.
+          if (command.kind === "add" && command.server.direct && !(typeof msg.protocolVersion === "number" && msg.protocolVersion >= DIRECT_PROTOCOL)) {
+            err("gremlin: this Code Gremlin is too old for --direct (it needs protocol 62); update the app, then add the server again\n");
+            return finish(1);
+          }
           sent = true;
           if (command.kind === "add") ws.send(JSON.stringify({ t: "mcp.add", reqId, name: command.name, server: command.server }));
           else if (command.kind === "remove") ws.send(JSON.stringify({ t: "mcp.remove", reqId, name: command.name }));

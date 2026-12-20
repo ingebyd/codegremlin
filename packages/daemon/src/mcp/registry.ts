@@ -196,7 +196,7 @@ export class McpRegistry {
     return this.serial(async () => {
       const base = this.servers.get(name);
       if (!base) throw new DaemonError("unknown_mcp_server", { name });
-      const accessOnly = !!input && typeof input === "object" && Object.keys(input).every((k) => k === "projects");
+      const accessOnly = !!input && typeof input === "object" && Object.keys(input).every((k) => k === "projects" || k === "direct");
       if (base.connector !== undefined && !opts.managed && !accessOnly) throw new DaemonError("connector_managed", { name });
       if (opts.expect !== undefined && JSON.stringify(serializeEntry(opts.expect)) !== JSON.stringify(serializeEntry(base))) throw new DaemonError("mcp_config_changed", { name });
       // `projects` alone: the rest of the entry as it is, a connector's mark included (`applyInput` drops it from a
@@ -394,6 +394,8 @@ export class McpRegistry {
         const kept: McpServerConfig = { ...was };
         if (now.projects === undefined) delete kept.projects;
         else kept.projects = now.projects;
+        if (now.direct) kept.direct = true;
+        else delete kept.direct;
         next.set(name, kept);
       }
       const stored: string[] = [];
@@ -553,11 +555,14 @@ export class McpRegistry {
   }
 }
 
-/** Whether two entries are the same whatever the order of their fields and map keys; `run`: what runs only (no `projects`). */
+/** Whether two entries are the same whatever the order of their fields and map keys; `run`: what runs only (no `projects`, no `direct`). */
 function sameEntry(a: McpServerConfig, b: McpServerConfig, run = false): boolean {
   const strip = (c: McpServerConfig) => {
     const out = serializeEntry(c);
-    if (run) delete out.projects;
+    if (run) {
+      delete out.projects;
+      delete out.direct;
+    }
     return out;
   };
   return entryHash(strip(a)) === entryHash(strip(b));

@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 61;
+export const PROTOCOL_VERSION = 62;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -2591,6 +2591,8 @@ export interface McpServerInfo {
    * of another project, a chat and a session without a folder do not get it; the settings list it anyway.
    */
   projects?: string[];
+  /** Global servers (MCP-183, protocol 62): the model gets its tools as its own tools, also when the rest go through Code Mode. */
+  direct?: boolean;
   /** Project servers: approved for this project with exactly this entry (any other version needs its own approval). */
   approved?: boolean;
   /** Project servers: hash of the entry as `.mcp.json` has it now; `mcp.approveProject` passes it back. */
@@ -2685,6 +2687,11 @@ export interface McpServerInput {
    * field `mcp.update` takes for a connector's entry.
    */
   projects?: string[] | null;
+  /**
+   * Global servers (MCP-183, protocol 62): `true` gives the model this server's tools as its own tools, never through
+   * Code Mode, and they do not count toward its threshold; `false` or `null` clears it. Restarts nothing.
+   */
+  direct?: boolean | null;
 }
 
 /** MCP tool annotations (hints from the server, not guarantees). */

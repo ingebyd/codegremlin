@@ -40,6 +40,12 @@ describe("parseMcpArgs", () => {
     expect(parseMcpArgs(["list"]).command).toEqual({ kind: "list" });
   });
 
+  test("--direct (MCP-183): stdio and HTTP, add only", () => {
+    expect(parseMcpArgs(["add", "--direct", "game", "--", "node", "p.mjs"]).command).toEqual({ kind: "add", name: "game", server: { type: "stdio", command: "node", args: ["p.mjs"], direct: true } });
+    expect(parseMcpArgs(["add", "-t", "http", "--direct", "web", "https://e.com/mcp"]).command).toEqual({ kind: "add", name: "web", server: { type: "http", url: "https://e.com/mcp", direct: true } });
+    expect(() => parseMcpArgs(["get", "--direct", "game"])).toThrow("only with add");
+  });
+
   test("bad input", () => {
     expect(() => parseMcpArgs([])).toThrow("an action");
     expect(() => parseMcpArgs(["drop", "x"])).toThrow('no mcp action "drop"');
@@ -149,6 +155,15 @@ describe("gremlin mcp against the daemon", () => {
       expect(output).toBe("web:\n  scope: global\n  type: http\n  url: https://example.com/mcp\n  header: Authorization: (secret)\n");
       expect(await run({ kind: "remove", name: "web" })).toBe(0);
 
+      // --direct (MCP-183): stored in config.json, shown by get.
+      output = "";
+      expect(await run(parseMcpArgs(["add", "--direct", "duel", "--", "/bin/node", "d.js"]).command)).toBe(0);
+      expect(JSON.parse(await readFile(configPath, "utf8")).mcpServers.duel).toEqual({ command: "/bin/node", args: ["d.js"], direct: true });
+      output = "";
+      expect(await run({ kind: "get", name: "duel" })).toBe(0);
+      expect(output).toBe('duel:\n  scope: global\n  type: stdio\n  command: /bin/node\n  args: ["d.js"]\n  direct: true\n');
+      expect(await run({ kind: "remove", name: "duel" })).toBe(0);
+
       output = "";
       expect(await run({ kind: "list" })).toBe(0);
       expect(output).toBe('game  stdio  ["/bin/node","/p/play.mjs","mcp","--client","gremlin","--origin","https://example.com"]\n');
@@ -199,5 +214,29 @@ test("a daemon that never answers: exit 5 after the timeout, and a change is tol
     expect(errors).not.toContain("may or may not");
   } finally {
     silent.stop(true);
+  }
+});
+
+test("--direct to a daemon before protocol 62: refused before any change, the server is not added without it (MCP-183)", async () => {
+  const sent: string[] = [];
+  const old = Bun.serve({
+    port: 0,
+    fetch: (req, srv) => (srv.upgrade(req) ? undefined : new Response("no")),
+    websocket: {
+      message(ws, data) {
+        sent.push(String(data));
+        if (JSON.parse(String(data)).t === "hello") ws.send(JSON.stringify({ t: "init", protocolVersion: 61 }));
+      },
+    },
+  });
+  try {
+    let errors = "";
+    const { command } = parseMcpArgs(["add", "--direct", "game", "--", "node"]);
+    const code = await runMcp(command, `ws://127.0.0.1:${old.port}`, "t", () => {}, (s) => void (errors += s), () => {}, 2000);
+    expect(code).toBe(1);
+    expect(errors).toContain("too old for --direct");
+    expect(sent.map((s) => JSON.parse(s).t)).toEqual(["hello"]);
+  } finally {
+    old.stop(true);
   }
 });

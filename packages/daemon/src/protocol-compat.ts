@@ -471,3 +471,14 @@ export const LAN_PROTOCOL = 61;
 export function supportsLan(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= LAN_PROTOCOL;
 }
+
+/** First protocol whose daemon keeps `direct` of a global MCP server (MCP-183). */
+export const MCP_DIRECT_PROTOCOL = 62;
+
+/**
+ * Whether a daemon of this protocol version keeps `direct` of an MCP server (MCP-183). An older one drops the field
+ * without a word: the server would be saved without it.
+ */
+export function supportsMcpDirect(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= MCP_DIRECT_PROTOCOL;
+}

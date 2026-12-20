@@ -61,6 +61,8 @@ export interface McpSessionServerTools {
   scope: McpScope;
   tools: McpToolInfo[];
   error?: UserError;
+  /** A global server marked `direct` (MCP-183): its tools reach the model as its own tools, never through Code Mode. */
+  direct?: boolean;
   /** The entry the tools come from: `callTool` with `expect` refuses a call once the server is another. */
   revision?: string;
 }
@@ -427,6 +429,7 @@ export class McpManager {
     if (c.timeoutMs !== undefined) out.timeoutMs = c.timeoutMs;
     if (e.scope === "global" && c.connector !== undefined) out.connector = c.connector;
     if (e.scope === "global" && c.projects !== undefined) out.projects = [...c.projects];
+    if (e.scope === "global" && c.direct) out.direct = true;
     const target = this.targetOf(e, folder);
     if (target) {
       const signedIn = this.oauth.signedIn(target);
@@ -813,7 +816,7 @@ export class McpManager {
         try {
           const instance = this.instanceOf(e, folder);
           await instance.ready();
-          return { name, scope, tools: instance.tools, revision: revisionOf(e.config) };
+          return { name, scope, tools: instance.tools, revision: revisionOf(e.config), ...(scope === "global" && e.config.direct ? { direct: true } : {}) };
         } catch (err) {
           return { name, scope, tools: [], error: toUserError(err) };
         }
@@ -872,7 +875,7 @@ function nameOfKey(key: string): string {
   return key.slice(key.lastIndexOf("\0") + 1);
 }
 
-/** What an instance runs (`entryKey`: `projects` left out, MCP-181). */
+/** What an instance runs (`entryKey`: `projects` and `direct` left out, MCP-181, MCP-183). */
 function configKey(c: McpServerConfig): string {
   return entryKey(c);
 }

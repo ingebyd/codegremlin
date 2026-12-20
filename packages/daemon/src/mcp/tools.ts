@@ -388,7 +388,8 @@ function warnOnce(line: string): void {
 /**
  * The pi tools of a session's MCP servers for one turn. Up to the threshold (mode `auto`) or in mode
  * `direct` each tool is a tool of the model; in mode `code`, or `auto` over the threshold, the model gets
- * Code Mode (`mcp_search`, `mcp_describe`, and `script` from the session) and the tools are in `code`.
+ * Code Mode (`mcp_search`, `mcp_describe`, and `script` from the session) and the tools are in `code`. A server
+ * marked `direct` (MCP-183) is outside both: its tools are always the model's own and do not count toward the threshold.
  */
 export function buildMcpTools(
   servers: McpSessionServerTools[],
@@ -399,6 +400,8 @@ export function buildMcpTools(
 ): McpToolSet {
   const tools: AgentTool<any>[] = [];
   const code: McpCodeTool[] = [];
+  // Tools of servers marked `direct` (MCP-183): the model's own tools in Code Mode too, out of its search and threshold.
+  const pinned: AgentTool<any>[] = [];
   const calls = new Map<string, McpCallInfo>();
   for (const s of servers) {
     if (s.error) log(`[mcp] ${folder.root}: server ${s.name} has no tools this turn: ${s.error.code}${s.error.detail ? `: ${s.error.detail}` : ""}`);
@@ -411,12 +414,16 @@ export function buildMcpTools(
       calls.set(name, { server: s.name, scope: s.scope, tool: t.name, readOnly: t.annotations?.readOnlyHint === true, ...(s.revision ? { revision: s.revision } : {}) });
       const expect: McpCallExpectation = { scope: s.scope, ...(s.revision ? { revision: s.revision } : {}), ...(t.annotations?.readOnlyHint === true ? { readOnly: true } : {}) };
       const direct = agentTool(name, s.name, t, folder, call, log, expect);
+      if (s.direct) {
+        pinned.push(direct);
+        continue;
+      }
       tools.push(direct);
       code.push(codeTool(name, s.name, s.scope, t, direct.parameters as Record<string, unknown>, folder, call, expect));
     }
   }
-  if (!useCodeMode(settings, tools.length)) return { tools, calls };
-  return { tools: [createMcpSearchTool(code), createMcpDescribeTool(code)], calls, code, direct: new Map(tools.map((t) => [t.name, t])) };
+  if (!useCodeMode(settings, tools.length)) return { tools: [...tools, ...pinned], calls };
+  return { tools: [createMcpSearchTool(code), createMcpDescribeTool(code), ...pinned], calls, code, direct: new Map(tools.map((t) => [t.name, t])) };
 }
 
 function codeTool(

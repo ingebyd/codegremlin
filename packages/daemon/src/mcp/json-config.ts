@@ -26,8 +26,8 @@ const PLACEHOLDER = /^<secret:([^/>]+)\/([^>]+)>$/;
 /** Most text `mcp.saveJson` takes. */
 export const MAX_JSON_TEXT = 1024 * 1024;
 
-const STDIO_FIELDS = ["type", "command", "args", "env", "timeoutMs", "projects"] as const;
-const HTTP_FIELDS = ["type", "url", "headers", "timeoutMs", "projects"] as const;
+const STDIO_FIELDS = ["type", "command", "args", "env", "timeoutMs", "projects", "direct"] as const;
+const HTTP_FIELDS = ["type", "url", "headers", "timeoutMs", "projects", "direct"] as const;
 
 /** The text of the editable entries (`entries`: name and entry, in the order shown). */
 export function renderServersJson(entries: readonly (readonly [string, McpServerConfig])[]): string {
@@ -46,6 +46,7 @@ export function renderServersJson(entries: readonly (readonly [string, McpServer
     if (Object.keys(headers).length) out.headers = headers;
     if (c.timeoutMs !== undefined) out.timeoutMs = c.timeoutMs;
     if (c.projects !== undefined) out.projects = c.projects;
+    if (c.direct) out.direct = true;
     servers[name] = out;
   }
   return `${JSON.stringify({ [SERVERS_KEY]: servers }, null, 2)}\n`;
@@ -139,7 +140,7 @@ function parseEntry(name: string, raw: Record<string, unknown>, at: Path, opts: 
     return { plain, ...(Object.keys(refs).length ? { refs } : {}) };
   };
   const entry: Record<string, unknown> = { type };
-  for (const k of ["command", "args", "url", "timeoutMs", "projects"]) if (raw[k] !== undefined) entry[k] = raw[k];
+  for (const k of ["command", "args", "url", "timeoutMs", "projects", "direct"]) if (raw[k] !== undefined) entry[k] = raw[k];
   if (raw.env !== undefined) {
     const { plain, refs } = split("env");
     entry.env = plain;
