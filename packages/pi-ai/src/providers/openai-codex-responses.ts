@@ -42,6 +42,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { headersToRecord } from "../utils/headers.js";
 import { convertResponsesMessages, convertResponsesTools, processResponsesStream } from "./openai-responses-shared.js";
 import { buildBaseOptions } from "./simple-options.js";
+import { settleToolCallBuffers } from "../utils/open-tool-calls.js";
 
 // ============================================================================
 // Configuration
@@ -301,10 +302,7 @@ export const streamOpenAICodexResponses: StreamFunction<"openai-codex-responses"
 			stream.push({ type: "done", reason: output.stopReason as "stop" | "length" | "toolUse", message: output });
 			stream.end();
 		} catch (error) {
-			for (const block of output.content) {
-				// partialJson is only a streaming scratch buffer; never persist it.
-				delete (block as { partialJson?: string }).partialJson;
-			}
+			settleToolCallBuffers(output);
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			output.errorMessage = error instanceof Error ? error.message : String(error);
 			stream.push({ type: "error", reason: output.stopReason, error: output });
@@ -511,10 +509,18 @@ async function* mapCodexEvents(events: AsyncIterable<Record<string, unknown>>): 
 		}
 
 		if (type === "response.done" || type === "response.completed" || type === "response.incomplete") {
-			const response = (event as { response?: { status?: unknown } }).response;
-			const normalizedResponse = response
-				? { ...response, status: normalizeCodexStatus(response.status) }
-				: response;
+			const response = (event as { response?: { status?: unknown; incomplete_details?: { reason?: string } } }).response;
+			// Code Gremlin: the server's refusal, not a transport failure (which would turn WebSocket off).
+			if (response?.incomplete_details?.reason === "content_filter") {
+				throw new CodexApiError("Response incomplete: content_filter", { code: "content_filter", payload: event });
+			}
+			// Code Gremlin: the event is renamed below, so its status has to say that the reply is incomplete.
+			const normalizedResponse =
+				type === "response.incomplete"
+					? { ...response, status: "incomplete" }
+					: response
+						? { ...response, status: normalizeCodexStatus(response.status) }
+						: response;
 			yield { ...event, type: "response.completed", response: normalizedResponse } as ResponseStreamEvent;
 			return;
 		}

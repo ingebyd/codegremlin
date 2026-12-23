@@ -2,7 +2,7 @@
 // The turn still ends `done`, but the cut reply is marked (`ChatMessage.lengthCut`, saved with the transcript) and so is
 // the turn's outcome (`SessionMeta.lengthCut`, saved with the session); a chip's report says so too.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage, Model } from "@mariozechner/pi-ai";
@@ -234,6 +234,53 @@ describe("length cut: the session manager", () => {
     // `localModel` asks for 8192 tokens a reply (pi's default for its ceiling).
     expect(session.lengthCut).toEqual({ tokens: 8192, reasoning: true });
     expect(assistants(await snapshot(d, session.id))[0]!.lengthCut).toEqual({ tokens: 8192, reasoning: true });
+  });
+
+  test("a write cut at the limit does not run: the file stays, the model is told and may retry", async () => {
+    await mkdir(project, { recursive: true });
+    await writeFile(join(project, "a.ts"), "original\n");
+    const llm = createFakeLlm();
+    llm.reply({ toolCalls: [{ name: "write", args: { path: "a.ts", content: "line 1\nlin" } }], length: true }, { text: ["Sorry"] });
+    const d = await startDaemon(llm);
+    const session = await turn(d, "go");
+    expect(await readFile(join(project, "a.ts"), "utf8")).toBe("original\n");
+    expect(JSON.stringify(await snapshot(d, session.id))).toContain("was not executed");
+  });
+
+  test("one cut reply with many calls does not stop the turn", async () => {
+    await mkdir(project, { recursive: true });
+    const llm = createFakeLlm();
+    const toolCalls = Array.from({ length: 6 }, (_, i) => ({ name: "write", args: { path: `f${i}.ts`, content: "x" } }));
+    llm.reply({ toolCalls, length: true }, { text: ["Smaller steps then"] });
+    const d = await startDaemon(llm);
+    const session = await turn(d, "go");
+    expect(session.error).toBeUndefined();
+  });
+
+  test("a cut reply starts the count of equal calls again", async () => {
+    await mkdir(project, { recursive: true });
+    await writeFile(join(project, "a.ts"), "text\n");
+    const read = { toolCalls: [{ name: "read", args: { path: "a.ts" } }] };
+    const llm = createFakeLlm();
+    llm.reply(read, read, { toolCalls: [{ name: "write", args: { path: "b.ts", content: "x" } }], length: true }, read, { text: ["ok"] });
+    const d = await startDaemon(llm);
+    const session = await turn(d, "go");
+    const results = JSON.stringify(await snapshot(d, session.id));
+    expect(results).toContain("was not executed");
+    expect(results).not.toContain("in a row");
+  });
+
+  test("a model that keeps hitting the limit in a tool call stops, though each cut is elsewhere", async () => {
+    await mkdir(project, { recursive: true });
+    const llm = createFakeLlm();
+    for (let i = 0; i < 8; i++) llm.reply({ toolCalls: [{ name: i % 2 ? "write" : "bash", args: { path: "a.ts", content: "x".repeat(i + 1) } }], length: true });
+    const d = await startDaemon(llm);
+    d.client.send({ t: "create", inPlace: true, reqId: "r1", cwd: project, prompt: "go" });
+    const { id } = await d.client.waitFor("created");
+    const { session } = await d.client.waitFor("session", (m) => m.session.id === id && !["running", "queued"].includes(m.session.status));
+    expect(JSON.stringify(session.error)).toContain("tool_loop");
+    expect(JSON.stringify(session.error)).toContain('"reason":"length"');
+    expect(assistants(await snapshot(d, id)).filter((m) => m.toolCalls?.length).length).toBe(5);
   });
 
   test("a normal end has no cut, and the next normal turn clears the last one's", async () => {

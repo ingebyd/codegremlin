@@ -424,7 +424,8 @@ export type ErrorCode =
   /**
    * The daemon stopped the turn: the model made the same tool call (same tool, same arguments) several
    * times in a row (MCP-056). The session takes new prompts as usual. params: { tool (the pi name), count },
-   * and for a direct MCP tool also { server, mcpTool } (its server and its own name, POLISH-068)
+   * and for a direct MCP tool also { server, mcpTool } (its server and its own name, POLISH-068). With
+   * reason `length`: `count` replies in a row were cut by the reply length limit inside a call, `tool` is the last one
    */
   | "tool_loop"
   /**

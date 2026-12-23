@@ -29,7 +29,8 @@ import type {
 } from "../types.js";
 import type { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { shortHash } from "../utils/hash.js";
-import { parseStreamingJson } from "../utils/json-parse.js";
+import { isCompleteJson, parseStreamingJson, previewToolArguments } from "../utils/json-parse.js";
+import { CUT_TOOL_CALL_ERROR, closeOpenToolCalls } from "../utils/open-tool-calls.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { transformMessages } from "./transform-messages.js";
 
@@ -294,6 +295,10 @@ export async function processResponsesStream<TApi extends Api>(
 	let currentBlock: ThinkingContent | TextContent | (ToolCall & { partialJson: string }) | null = null;
 	const blocks = output.content;
 	const blockIndex = () => blocks.length - 1;
+	// Code Gremlin: whether the server ended the reply itself, sent a call it marked incomplete, or one that does not parse.
+	let ended = false;
+	let incompleteItem = false;
+	let malformedCall = false;
 
 	for await (const event of openaiStream) {
 		if (event.type === "response.created") {
@@ -412,7 +417,7 @@ export async function processResponsesStream<TApi extends Api>(
 		} else if (event.type === "response.function_call_arguments.delta") {
 			if (currentItem?.type === "function_call" && currentBlock?.type === "toolCall") {
 				currentBlock.partialJson += event.delta;
-				currentBlock.arguments = parseStreamingJson(currentBlock.partialJson);
+				currentBlock.arguments = previewToolArguments(currentBlock, currentBlock.partialJson);
 				stream.push({
 					type: "toolcall_delta",
 					contentIndex: blockIndex(),
@@ -464,10 +469,11 @@ export async function processResponsesStream<TApi extends Api>(
 				});
 				currentBlock = null;
 			} else if (item.type === "function_call") {
-				const args =
-					currentBlock?.type === "toolCall" && currentBlock.partialJson
-						? parseStreamingJson(currentBlock.partialJson)
-						: parseStreamingJson(item.arguments || "{}");
+				const json =
+					(currentBlock?.type === "toolCall" ? currentBlock.partialJson : undefined) || item.arguments || "{}";
+				const args = parseStreamingJson(json);
+				incompleteItem ||= item.status === "incomplete";
+				malformedCall ||= !isCompleteJson(json);
 
 				let toolCall: ToolCall;
 				if (currentBlock?.type === "toolCall") {
@@ -488,7 +494,8 @@ export async function processResponsesStream<TApi extends Api>(
 				currentBlock = null;
 				stream.push({ type: "toolcall_end", contentIndex: blockIndex(), toolCall, partial: output });
 			}
-		} else if (event.type === "response.completed") {
+		} else if (event.type === "response.completed" || event.type === "response.incomplete") {
+			ended = true;
 			const response = event.response;
 			if (response?.id) {
 				output.responseId = response.id;
@@ -513,7 +520,13 @@ export async function processResponsesStream<TApi extends Api>(
 				options.applyServiceTierPricing(output.usage, serviceTier);
 			}
 			// Map status to stop reason
-			output.stopReason = mapStopReason(response?.status);
+			// Code Gremlin: `response.incomplete` ends a reply cut by the output token limit or by the content filter;
+			// its `status` is optional.
+			const incomplete = event.type === "response.incomplete" || response?.status === "incomplete";
+			if (incomplete && response?.incomplete_details?.reason === "content_filter") {
+				throw new Error("Response incomplete: content_filter");
+			}
+			output.stopReason = incomplete ? "length" : mapStopReason(response?.status);
 			if (output.content.some((b) => b.type === "toolCall") && output.stopReason === "stop") {
 				output.stopReason = "toolUse";
 			}
@@ -530,6 +543,12 @@ export async function processResponsesStream<TApi extends Api>(
 			throw new Error(msg);
 		}
 	}
+
+	// Code Gremlin: a cut call must not run with part of its arguments. The calls of a `length` reply do not run.
+	if (output.stopReason !== "length" && (incompleteItem || (!ended && malformedCall))) {
+		throw new Error(CUT_TOOL_CALL_ERROR);
+	}
+	closeOpenToolCalls(output, stream);
 }
 
 function mapStopReason(status: OpenAI.Responses.ResponseStatus | undefined): StopReason {

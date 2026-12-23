@@ -449,6 +449,52 @@ describe("agentLoop with AgentMessage", () => {
 		expect(executed).toEqual([[{ oldText: "before", newText: "after" }]]);
 	});
 
+	it("should not execute the tool calls of a reply cut by the output token limit", async () => {
+		const executed: string[] = [];
+		const parameters = Type.Object({ value: Type.String() });
+		const tool: AgentTool<typeof parameters> = {
+			name: "write",
+			label: "Write",
+			description: "Write",
+			parameters,
+			async execute(_id, params) {
+				executed.push(params.value);
+				return { content: [{ type: "text", text: "ok" }], details: {} };
+			},
+		};
+		const context: AgentContext = { systemPrompt: "", messages: [], tools: [tool] };
+		const config: AgentLoopConfig = { model: createModel(), convertToLlm: identityConverter };
+		let calls = 0;
+		const stream = agentLoop([createUserMessage("go")], context, config, undefined, () => {
+			const mockStream = new MockAssistantStream();
+			const first = calls++ === 0;
+			queueMicrotask(() => {
+				const message = first
+					? createAssistantMessage(
+							[
+								{ type: "toolCall", id: "tool-1", name: "write", arguments: { value: "a" } },
+								{ type: "toolCall", id: "tool-2", name: "write", arguments: { value: "half of" } },
+							],
+							"length",
+						)
+					: createAssistantMessage([{ type: "text", text: "done" }]);
+				mockStream.push({ type: "done", reason: first ? "length" : "stop", message });
+			});
+			return mockStream;
+		});
+		for await (const _event of stream) {
+			// drain
+		}
+		const results = (await stream.result()).filter((m) => m.role === "toolResult");
+		expect(executed).toEqual([]);
+		expect(calls).toBe(2);
+		expect(results.map((m) => [m.toolCallId, m.isError])).toEqual([
+			["tool-1", true],
+			["tool-2", true],
+		]);
+		expect(JSON.stringify(results[1]!.content)).toContain("was not executed");
+	});
+
 	it("should emit tool_execution_end in completion order but persist tool results in source order", async () => {
 		const toolSchema = Type.Object({ value: Type.String() });
 		let firstResolved = false;

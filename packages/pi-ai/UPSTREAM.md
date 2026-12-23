@@ -69,6 +69,29 @@ The source code (`src/`, `test/`, `scripts/`, README, CHANGELOG) is byte-identic
   unsigned block keeps `msg_<index>`, the next ones get `msg_<index>_<n>`; signed blocks are unchanged.
   - `test/openai-responses-foreign-text-ids.test.ts` (new): an Anthropic reply with thinking and text gives two
     message items with distinct ids.
+- **Streamed tool-call arguments are not parsed again on every delta.** Every delta parsed all the arguments
+  so far, quadratic in their size: 22 s of CPU for a 100 KB file in 4-character deltas.
+  - `src/utils/json-parse.ts`: `previewToolArguments` parses a call past 2 KB again only after it has grown by a
+    fifth, so `arguments` of a call still streaming may lag behind the text. A finished call is parsed whole, as before.
+    `isCompleteJson` is new too.
+  - The delta handlers of `anthropic.ts`, `openai-completions.ts`, `openai-responses-shared.ts`, `mistral.ts` and
+    `amazon-bedrock.ts` use it. `test/preview-tool-arguments.test.ts` (new).
+- **A tool call cut in the middle is not a finished one.** Its partial arguments still parse, so `write` could
+  replace a file with half of it.
+  - `openai-completions.ts`: a stream that ends without `finish_reason` and with incomplete call arguments fails.
+    With complete ones it is accepted as before: some servers never send `finish_reason`.
+  - `openai-responses-shared.ts`: `response.incomplete` (it was ignored) ends the reply with the stop reason `length`,
+    or fails it when the reason is `content_filter`; a stream that ends without either event after a cut call, still
+    open or closed, fails. `openai-codex-responses.ts` keeps the incomplete status when it renames the event, and reports
+    `content_filter` as an API error, not a transport failure.
+  - `src/utils/open-tool-calls.ts` (new): `closeOpenToolCalls` runs before `done` in the Responses, Anthropic and
+    Bedrock providers. A call whose end event never came gets its arguments parsed in full, or fails the reply.
+    `settleToolCallBuffers` replaces the scratch cleanup in the `catch` of every provider with streamed arguments: a
+    failed or stopped reply keeps all the arguments that arrived.
+  - A call cut by the limit gets no `toolcall_end` when its arguments are incomplete, unless the server closed the call
+    itself before the reply ended (Responses, Anthropic, Bedrock).
+  - `amazon-bedrock.ts`: a stream without `messageStop` fails.
+  - `test/openai-cut-tool-calls.test.ts`, `test/open-tool-calls.test.ts` (new). The agent loop's part is in `packages/pi-agent-core/UPSTREAM.md`.
 
 ## Local changes (build wiring)
 

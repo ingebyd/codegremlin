@@ -19,6 +19,11 @@ export const polish068Ru = {
     script_few: "Ход остановлен: модель {{count}} раза подряд запустила один и тот же скрипт",
     script_many: "Ход остановлен: модель {{count}} раз подряд запустила один и тот же скрипт",
     script_other: "Ход остановлен: модель {{count}} раза подряд запустила один и тот же скрипт",
+    /** Replies cut by the length limit in the middle of a tool call. */
+    cut_one: "Ход остановлен: {{count}} ответ подряд не поместился в лимит длины, вызов инструмента обрывался",
+    cut_few: "Ход остановлен: {{count}} ответа подряд не поместились в лимит длины, вызов инструмента обрывался",
+    cut_many: "Ход остановлен: {{count}} ответов подряд не поместились в лимит длины, вызов инструмента обрывался",
+    cut_other: "Ход остановлен: {{count}} ответа подряд не поместились в лимит длины, вызов инструмента обрывался",
   },
 };
 
@@ -30,5 +35,7 @@ export const polish068En = {
     mcp_other: "Turn stopped: the model called “{{mcpTool}}” of the MCP server “{{server}}” {{count}} times in a row with the same input",
     script_one: "Turn stopped: the model ran the same script {{count}} time in a row",
     script_other: "Turn stopped: the model ran the same script {{count}} times in a row",
+    cut_one: "Turn stopped: {{count}} reply in a row hit the length limit in the middle of a tool call",
+    cut_other: "Turn stopped: {{count}} replies in a row hit the length limit in the middle of a tool call",
   },
 };

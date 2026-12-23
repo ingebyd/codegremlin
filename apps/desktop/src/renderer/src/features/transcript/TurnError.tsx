@@ -81,11 +81,13 @@ export function turnErrorText(t: TFunction, error: Pick<ClientError, "code" | "p
 
 /**
  * A turn the daemon stopped for repeats (`tool_loop`, POLISH-068): which tool and how many times; a direct
- * MCP call by its server and its own name, `script` as a script. `null` when the params do not say.
+ * MCP call by its server and its own name, `script` as a script; or how many replies in a row the length limit cut. `null` when the params do not say.
  */
 function toolLoopText(t: TFunction, params: ClientError["params"]): string | null {
   const tool = params?.tool;
   const count = params?.count;
+  // A reply may be cut before the call has its name.
+  if (params?.reason === "length" && typeof count === "number") return t("toolLoop.cut", { count });
   if (typeof tool !== "string" || !tool || typeof count !== "number") return null;
   const { server, mcpTool } = params ?? {};
   if (typeof server === "string" && server && typeof mcpTool === "string" && mcpTool) return t("toolLoop.mcp", { count, server, mcpTool });

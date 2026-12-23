@@ -2,7 +2,8 @@
 
 This package is a vendored fork of `packages/agent` from pi-mono. The package name stays
 `@mariozechner/pi-agent-core` so imports in `packages/daemon` do not change. License: MIT, see
-`LICENSE` (copied from the pi-mono repository root, Copyright (c) 2025 Mario Zechner).
+`LICENSE` (copied from the pi-mono repository root, Copyright (c) 2025 Mario Zechner; the copyright line of the code
+taken from later Pi is added).
 
 | | |
 |---|---|
@@ -13,10 +14,19 @@ This package is a vendored fork of `packages/agent` from pi-mono. The package na
 | Commit date | 2026-05-07 |
 | Imported | 2026-11-20, unmodified, in the commit "Vendor pi-ai and pi-agent-core from pi-mono v0.73.1" |
 
-## Local changes (build wiring only)
+## Local changes to the source
 
-The source code (`src/`, `test/`, README, CHANGELOG) is byte-identical to the tag. Only these build
-files differ:
+The source code (`src/`, `test/`, README, CHANGELOG) is byte-identical to the tag, except:
+
+- **Tool calls of a reply cut by the output token limit do not run.** With stop reason `length` the arguments may
+  be truncated and still parse, so `write` could replace a file with half of it. `src/agent-loop.ts`:
+  `failToolCallsFromTruncatedMessage` answers every call of such a reply with an error that asks for the call again.
+  Taken from Pi (https://github.com/earendil-works/pi, commit `351efc828`, #6285); the advice to split a long
+  call is ours. Test in `test/agent-loop.test.ts`.
+
+## Local changes (build wiring)
+
+These build files differ:
 
 - `package.json`
   - `main` and `types` point at `./src/index.ts` instead of `./dist/*`: Bun imports the TypeScript
@@ -50,7 +60,7 @@ git -C /tmp/pi-mono checkout v0.73.1
 diff -r /tmp/pi-mono/packages/agent packages/pi-agent-core -x node_modules -x package.json -x 'tsconfig*.json' -x LICENSE -x UPSTREAM.md
 ```
 
-Empty output means the vendored code matches the tag.
+The output should show only the source changes listed above.
 
 ## Pulling upstream updates
 

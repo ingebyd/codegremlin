@@ -162,7 +162,7 @@ import { renderGroupDoc } from "./prompts/index.ts";
 import { gremlinHome } from "./store.ts";
 import { ToolProgressTracker } from "./tool-progress.ts";
 import { isOutput, outputTokensOf, summarizeTurn, turnStatsOf, type RequestTiming } from "./turn-stats.ts";
-import { loopHintText, loopStopText, ToolLoopGuard, type LoopVerdict } from "./tool-loop.ts";
+import { LOOP_STOP_AT, loopHintText, loopStopText, ToolLoopGuard, type LoopVerdict } from "./tool-loop.ts";
 import { guardTextLoop } from "./text-loop.ts";
 import { throwIfAborted } from "./tools/common.ts";
 import { reviewAllows, reviewDeniedText } from "./review-tools.ts";
@@ -881,7 +881,9 @@ interface LiveSession {
    * The repeated call that stops the turn: the next model call of the run fails with `tool_loop`. `mcp`: the
    * server and tool of a direct MCP call, for the client's text (POLISH-068).
    */
-  loopStop?: { tool: string; count: number; mcp?: McpToolRef };
+  loopStop?: { tool: string; count: number; mcp?: McpToolRef; cut?: boolean };
+  /** Replies in a row cut by the reply length limit in the middle of their tool calls, which do not run. */
+  cutReplies: number;
   /**
    * The next request would be over the model's window even with the latest step's results cut as far as they
    * go (COMPACT-063): the next model call fails with `context_overflow` instead of going out (a server would
@@ -4016,6 +4018,15 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
    */
   private countLoop(s: LiveSession, m: AssistantMessage): void {
     if (m.stopReason === "error" || m.stopReason === "aborted") return;
+    // The calls of a reply cut by the reply length limit do not run (pi's agent loop), and each cut is elsewhere, so
+    // their arguments say nothing about a repeat: such replies in a row count, however many calls each has.
+    const last = m.content.findLast((c) => c.type === "toolCall");
+    if (m.stopReason === "length" && last) {
+      s.loop.reset();
+      if (++s.cutReplies >= LOOP_STOP_AT) s.loopStop = { tool: last.name, count: s.cutReplies, cut: true };
+      return;
+    }
+    s.cutReplies = 0;
     for (const c of m.content) {
       if (c.type !== "toolCall") continue;
       if (s.loopStop) {
@@ -5584,6 +5595,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       unsubscribe: () => {},
       runSeq: 0,
       loop: new ToolLoopGuard(),
+      cutReplies: 0,
       toolProgress: new ToolProgressTracker((p) => {
         if (!s.deleted) this.emit({ t: "toolCallProgress", id: s.meta.id, ...p });
       }, this.opts.toolProgressIntervalMs, undefined, () => s.meta.chat === true),
@@ -6026,6 +6038,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     // A new turn starts without the tools an earlier one described (MCP-110); a turn its server cut keeps them.
     if (!carry) this.clearDescribed(s);
     s.loop.reset();
+    s.cutReplies = 0;
     s.loopStop = undefined;
     // The web data in the context stays (WEB-137): only the user's card answers of the last turn go.
     if (!carry) {
@@ -7481,6 +7494,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
         // one again, and a stop the guard had marked is off, so the model answers the message (MCP-056).
         if (event.message.role === "user") {
           s.loop.reset();
+          s.cutReplies = 0;
           s.loopStop = undefined;
         }
         break;
@@ -8147,9 +8161,9 @@ function scriptCalls(details: unknown): NestedToolCall[] {
 }
 
 /** A server and tool read back from disk (checked field by field). */
-/** Params of `tool_loop`: the pi name and the count, and for a direct MCP call its server and tool. */
-function loopParams(loop: { tool: string; count: number; mcp?: McpToolRef }): Params {
-  return { tool: loop.tool, count: loop.count, ...(loop.mcp ? { server: loop.mcp.server, mcpTool: loop.mcp.tool } : {}) };
+/** Params of `tool_loop`: the pi name and the count, for a direct MCP call its server and tool, for cut replies why. */
+function loopParams(loop: { tool: string; count: number; mcp?: McpToolRef; cut?: boolean }): Params {
+  return { tool: loop.tool, count: loop.count, ...(loop.cut ? { reason: "length" } : {}), ...(loop.mcp ? { server: loop.mcp.server, mcpTool: loop.mcp.tool } : {}) };
 }
 
 function mcpRefOf(v: unknown): McpToolRef | undefined {

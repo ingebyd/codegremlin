@@ -32,12 +32,13 @@ import type {
 } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { headersToRecord } from "../utils/headers.js";
-import { parseStreamingJson } from "../utils/json-parse.js";
+import { isCompleteJson, parseStreamingJson, previewToolArguments } from "../utils/json-parse.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { isCloudflareProvider, resolveCloudflareBaseUrl } from "./cloudflare.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.js";
 import { buildBaseOptions } from "./simple-options.js";
 import { transformMessages } from "./transform-messages.js";
+import { settleToolCallBuffers } from "../utils/open-tool-calls.js";
 
 /**
  * Check if conversation messages contain tool calls or tool results.
@@ -174,6 +175,7 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions", OpenA
 			// Code Gremlin: ids that several calls of this reply share (POLISH-070).
 			const sharedToolCallIds = new Set<string>();
 			const blocks = output.content as StreamingBlock[];
+			let hasFinishReason = false;
 			const getContentIndex = (block: StreamingBlock) => blocks.indexOf(block);
 			const finishBlock = (block: StreamingBlock) => {
 				const contentIndex = getContentIndex(block);
@@ -195,11 +197,14 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions", OpenA
 						partial: output,
 					});
 				} else if (block.type === "toolCall") {
+					// Code Gremlin: a call cut by the limit or by a dropped connection is not announced as finished.
+					const cut = (!hasFinishReason || output.stopReason === "length") && !isCompleteJson(block.partialArgs);
 					block.arguments = parseStreamingJson(block.partialArgs);
 					// Finalize in-place and strip the scratch buffers so replay only
 					// carries parsed arguments.
 					delete block.partialArgs;
 					delete block.streamIndex;
+					if (cut) return;
 					stream.push({
 						type: "toolcall_end",
 						contentIndex,
@@ -297,6 +302,7 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions", OpenA
 				}
 
 				if (choice.finish_reason) {
+					hasFinishReason = true;
 					const finishReasonResult = mapStopReason(choice.finish_reason);
 					output.stopReason = finishReasonResult.stopReason;
 					if (finishReasonResult.errorMessage) {
@@ -364,7 +370,7 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions", OpenA
 							if (toolCall.function?.arguments) {
 								delta = toolCall.function.arguments;
 								block.partialArgs = (block.partialArgs ?? "") + toolCall.function.arguments;
-								block.arguments = parseStreamingJson(block.partialArgs);
+								block.arguments = previewToolArguments(block, block.partialArgs);
 							}
 							stream.push({
 								type: "toolcall_delta",
@@ -391,6 +397,10 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions", OpenA
 				}
 			}
 
+			// Code Gremlin: without a finish_reason the connection may have dropped in the middle of a tool call, which
+			// must not run with half of its arguments. Some servers never send one, so only an incomplete call fails.
+			const cutToolCall =
+				!hasFinishReason && blocks.some((block) => block.type === "toolCall" && !isCompleteJson(block.partialArgs));
 			for (const block of blocks) {
 				finishBlock(block);
 			}
@@ -404,14 +414,16 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions", OpenA
 			if (output.stopReason === "error") {
 				throw new Error(output.errorMessage || "Provider returned an error stop reason");
 			}
+			if (cutToolCall) {
+				throw new Error("Stream ended without finish_reason in the middle of a tool call");
+			}
 
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {
+			settleToolCallBuffers(output);
 			for (const block of output.content) {
 				delete (block as { index?: number }).index;
-				// Streaming scratch buffers are only used during parsing; never persist them.
-				delete (block as { partialArgs?: string }).partialArgs;
 				delete (block as { streamIndex?: number }).streamIndex;
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";

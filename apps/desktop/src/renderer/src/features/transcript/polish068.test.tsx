@@ -54,6 +54,14 @@ describe("the stop for repeats in the transcript", () => {
     expect(screen.getByRole("alert").textContent).toContain("Turn stopped: the model called “read” 5 times in a row with the same input");
   });
 
+  test("replies cut by the length limit: no word about the same input", async () => {
+    const error = loop({ tool: "write", count: 5, reason: "length" });
+    await mount(stopped(error));
+    expect(screen.getByRole("alert").textContent).toContain("5 ответов подряд не поместились в лимит длины");
+    expect(turnErrorText(en.t, error)).toBe("Turn stopped: 5 replies in a row hit the length limit in the middle of a tool call");
+    expect(turnErrorText(en.t, loop({ tool: "", count: 5, reason: "length" }))).toContain("5 replies in a row");
+  });
+
   test("a direct MCP call by its server and its own name, not mcp__server__tool", async () => {
     const error = loop({ tool: "mcp__github__list_issues", count: 5, server: "github", mcpTool: "list_issues" });
     await mount(stopped(error));
