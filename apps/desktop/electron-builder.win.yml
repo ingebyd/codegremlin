@@ -5,7 +5,7 @@ appId: dev.codegremlin.app
 # The version of the Windows app, apart from the macOS one (`version` in package.json): this is its only place. The
 # packed package.json gets it, so the app reports it, and packages/daemon/scripts/compile.ts builds it into the daemon.
 extraMetadata:
-  version: 0.1.0
+  version: 0.1.1
 productName: Code Gremlin
 directories:
   output: dist/win
