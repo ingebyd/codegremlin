@@ -83,7 +83,7 @@ import {
   worktreePaths,
 } from "./git.ts";
 import { cleanMcpOff, type McpToolSet } from "./mcp/tools.ts";
-import { callLines, createMcpDescribeTool, findTool, MAX_DESCRIBED_DIRECT, MCP_DESCRIBE_TOOL, promoteDescribed, type DescribePlan, type McpCodeTool } from "./mcp/codemode.ts";
+import { createMcpDescribeTool, MAX_DESCRIBED_DIRECT, MCP_DESCRIBE_TOOL, promoteDescribed, type DescribePlan, type McpCodeTool } from "./mcp/codemode.ts";
 import { DEFAULT_CONTEXT_WINDOW, LOCAL_CONNECTION_ID, localModel } from "./models.ts";
 import { browserNavigateTarget, chatProtectedPaths, decide, type CallContext, type Decision } from "./permissions/policy.ts";
 import { isPermissionMode, PermissionRules } from "./permissions/store.ts";
@@ -162,7 +162,6 @@ import { renderGroupDoc } from "./prompts/index.ts";
 import { gremlinHome } from "./store.ts";
 import { ToolProgressTracker } from "./tool-progress.ts";
 import { isOutput, outputTokensOf, summarizeTurn, turnStatsOf, type RequestTiming } from "./turn-stats.ts";
-import { LOOP_STOP_AT, loopHintText, loopStopText, ToolLoopGuard, type LoopVerdict } from "./tool-loop.ts";
 import { guardTextLoop } from "./text-loop.ts";
 import { throwIfAborted } from "./tools/common.ts";
 import { reviewAllows, reviewDeniedText } from "./review-tools.ts";
@@ -641,6 +640,9 @@ export interface MergeResult {
 
 type Listener = (msg: ServerMessage) => void;
 
+/** Replies in a row cut inside a tool call at which the turn stops (`tool_loop`, reason `length`). */
+const CUT_REPLIES_STOP_AT = 5;
+
 interface LiveSession {
   meta: SessionMeta;
   agent: QueuedAgent;
@@ -833,8 +835,6 @@ interface LiveSession {
   unsubscribe: () => void;
   /** Counts runs, so a run's late save cannot overwrite the status of a later run. */
   runSeq: number;
-  /** Identical tool calls in a row of the model (MCP-056). */
-  loop: ToolLoopGuard;
   /** The tool call the model is writing, for `toolCallProgress` (POLISH-175). */
   toolProgress: ToolProgressTracker;
   /** Its context compactions (M6), oldest first, as saved with the record. */
@@ -877,11 +877,8 @@ interface LiveSession {
   autoCompactFailed?: { run: number; at: number; retry: boolean };
   /** The error of the session's last failed compaction. */
   lastCompactError?: UserError;
-  /**
-   * The repeated call that stops the turn: the next model call of the run fails with `tool_loop`. `mcp`: the
-   * server and tool of a direct MCP call, for the client's text (POLISH-068).
-   */
-  loopStop?: { tool: string; count: number; mcp?: McpToolRef; cut?: boolean };
+  /** The tool whose cut reply stops the turn: the next model call of the run fails with `tool_loop`. */
+  loopStop?: { tool: string; count: number };
   /** Replies in a row cut by the reply length limit in the middle of their tool calls, which do not run. */
   cutReplies: number;
   /**
@@ -890,12 +887,6 @@ interface LiveSession {
    * refuse it, or cut it silently).
    */
   overWindow?: boolean;
-  /**
-   * The guard's verdict on each tool call of the latest reply, by the call itself (some servers give every
-   * call the id ""): counted when the reply ends, in its order, before pi looks the tool up or checks the
-   * arguments (a repeated unknown call counts too).
-   */
-  loopVerdicts: WeakMap<object, { verdict: LoopVerdict; tool: string }>;
   /**
    * The finished run's outcome while its save is pending (it reaches `meta` only after the save).
    * Other saves in that window (e.g. `rename`) write it too, so they never put back `running`.
@@ -4013,59 +4004,14 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
   }
 
   /**
-   * The loop guard (MCP-056) for the tool calls of a reply that just ended: each is counted in order; the
-   * one that stops the turn marks it (the next model call fails), and calls after it are refused too.
+   * The calls of a reply cut by the reply length limit do not run (pi's agent loop): such replies in a row
+   * count, however many calls each has, and the `CUT_REPLIES_STOP_AT`-th stops the turn.
    */
-  private countLoop(s: LiveSession, m: AssistantMessage): void {
+  private countCutReply(s: LiveSession, m: AssistantMessage): void {
     if (m.stopReason === "error" || m.stopReason === "aborted") return;
-    // The calls of a reply cut by the reply length limit do not run (pi's agent loop), and each cut is elsewhere, so
-    // their arguments say nothing about a repeat: such replies in a row count, however many calls each has.
     const last = m.content.findLast((c) => c.type === "toolCall");
-    if (m.stopReason === "length" && last) {
-      s.loop.reset();
-      if (++s.cutReplies >= LOOP_STOP_AT) s.loopStop = { tool: last.name, count: s.cutReplies, cut: true };
-      return;
-    }
-    s.cutReplies = 0;
-    for (const c of m.content) {
-      if (c.type !== "toolCall") continue;
-      if (s.loopStop) {
-        s.loopVerdicts.set(c, { verdict: { action: "stop", count: s.loopStop.count }, tool: s.loopStop.tool });
-        continue;
-      }
-      const verdict = s.loop.check(c.name, c.arguments);
-      s.loopVerdicts.set(c, { verdict, tool: c.name });
-      if (verdict.action === "stop") {
-        const m = s.mcp?.calls.get(c.name);
-        s.loopStop = { tool: c.name, count: verdict.count, ...(m ? { mcp: { server: m.server, tool: m.tool } } : {}) };
-      }
-    }
-  }
-
-  /**
-   * The loop guard's answer for a call (`countLoop`): `undefined` lets it on to the permission check; a
-   * repeat is refused with a hint, the call that stopped the turn and the ones after it with why.
-   */
-  private guardLoop(s: LiveSession, ctx: BeforeToolCallContext): Promise<BeforeToolCallResult> | undefined {
-    const v = s.loopVerdicts.get(ctx.toolCall);
-    if (!v || v.verdict.action === "run") return undefined;
-    if (v.verdict.action === "block") return Promise.resolve({ block: true, reason: loopHintText(v.tool, v.verdict.count, this.describeCalls(s, v.tool, ctx.args)) });
-    return Promise.resolve({ block: true, reason: loopStopText(v.tool, v.verdict.count) });
-  }
-
-  /**
-   * The ready calls for a repeated `mcp_describe` (MCP-110): of the tools it names that exist, as its result
-   * gave them; none for other tools or outside Code Mode.
-   */
-  private describeCalls(s: LiveSession, tool: string, args: unknown): string | undefined {
-    const code = s.mcp?.code;
-    if (tool !== MCP_DESCRIBE_TOOL || !code) return undefined;
-    const names = (args as { tools?: unknown } | undefined)?.tools;
-    if (!Array.isArray(names)) return undefined;
-    // As the describe ordered them: each tool at its last mention.
-    const all = names.filter((n): n is string => typeof n === "string").map((n) => findTool(code, n)).filter((t) => t !== undefined);
-    const found = all.filter((t, i) => all.lastIndexOf(t) === i);
-    return found.length > 0 ? callLines(found, this.describePlan(s, found)) : undefined;
+    if (m.stopReason !== "length" || !last) s.cutReplies = 0;
+    else if (++s.cutReplies >= CUT_REPLIES_STOP_AT) s.loopStop = { tool: last.name, count: s.cutReplies };
   }
 
   /** What a direct tool of `name` costs in the request (as the «Контекст» block estimates it), in tokens. */
@@ -5487,7 +5433,6 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
         };
         if (run?.temperature !== undefined) extra.temperature = run.temperature;
         if (run?.maxTokens !== undefined) extra.maxTokens = run.maxTokens;
-        // A loop the guard stopped (MCP-056): the turn ends here, with a failed reply that says why.
         const live = this.sessions.get(meta.id);
         // Over the window even with the latest step cut (COMPACT-063): the turn ends here, nothing goes out.
         if (live?.overWindow) {
@@ -5506,7 +5451,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
         const loop = live?.loopStop;
         if (live && loop) {
           live.loopStop = undefined;
-          return failedReply(model, encodeUserError(new DaemonError("tool_loop", loopParams(loop))));
+          return failedReply(model, encodeUserError(new DaemonError("tool_loop", { tool: loop.tool, count: loop.count, reason: "length" })));
         }
         // A reply that loops (POLISH-088) is stopped by the daemon: its own signal next to the run's.
         const stopLoop = new AbortController();
@@ -5539,8 +5484,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       getApiKey: () => this.sessions.get(meta.id)?.apiKey ?? apiKey,
       sessionId: meta.id,
       // Every tool call passes the permission check of the session's mode (SPEC 7).
-      // Repeats of one call are refused before they are asked about (MCP-056).
-      beforeToolCall: (ctx, signal) => this.guardLoop(s, ctx) ?? this.beforeTool(s, ctx, signal),
+      beforeToolCall: (ctx, signal) => this.beforeTool(s, ctx, signal),
       afterToolCall: async ({ toolCall, result, isError }) => {
         if (toolCall.name === MCP_DESCRIBE_TOOL) {
           if (!isError) this.addDescribed(s, (result.details as { described?: unknown } | undefined)?.described);
@@ -5594,12 +5538,10 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       emitted: new WeakSet(agent.state.messages),
       unsubscribe: () => {},
       runSeq: 0,
-      loop: new ToolLoopGuard(),
       cutReplies: 0,
       toolProgress: new ToolProgressTracker((p) => {
         if (!s.deleted) this.emit({ t: "toolCallProgress", id: s.meta.id, ...p });
       }, this.opts.toolProgressIntervalMs, undefined, () => s.meta.chat === true),
-      loopVerdicts: new WeakMap(),
       compactions,
       modelChanges,
       roleChanges,
@@ -6037,7 +5979,6 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     s.turnResult = undefined;
     // A new turn starts without the tools an earlier one described (MCP-110); a turn its server cut keeps them.
     if (!carry) this.clearDescribed(s);
-    s.loop.reset();
     s.cutReplies = 0;
     s.loopStop = undefined;
     // The web data in the context stays (WEB-137): only the user's card answers of the last turn go.
@@ -6373,7 +6314,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     if (s.abortRequested || s.deleted || this.closed) return false;
     const last = s.agent.state.messages.at(-1);
     if (!last || last.role !== "assistant" || last.stopReason !== "error") return false;
-    // An error the daemon recorded itself (a stopped loop): the server is fine.
+    // An error the daemon recorded itself: the server is fine.
     if (isOwnError(last.errorMessage)) return false;
     const unreachable = llmError(last.errorMessage, s.agent.state.model.baseUrl).code === "llm_unreachable";
     if (!unreachable && !STREAM_CUT.test(last.errorMessage ?? "")) return false;
@@ -7490,10 +7431,8 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     switch (event.type) {
       case "message_start":
         if (event.message.role === "assistant") this.emit({ t: "streamStart", id });
-        // A user message (a prompt, a follow-up mid-run, a parent's message to a chip): repeats count from
-        // one again, and a stop the guard had marked is off, so the model answers the message (MCP-056).
+        // A user message (a prompt, a follow-up, a parent's message): cut replies count from none again.
         if (event.message.role === "user") {
-          s.loop.reset();
           s.cutReplies = 0;
           s.loopStop = undefined;
         }
@@ -7545,7 +7484,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
             s.turnRequests.push({ ...s.request, endAt: Date.now(), outputTokens: tokens, estimated });
             s.request = undefined;
           }
-          this.countLoop(s, event.message);
+          this.countCutReply(s, event.message);
           // Once the turn has a summary, its `changed` is the recap (CHAT-100): a closing reply does not replace it.
           const recap = currentSummary(s.agent.state.messages, s.runStart) ? "" : makeRecap(assistantText(event.message));
           if (recap) s.meta.recap = recap;
@@ -7674,7 +7613,7 @@ function withRepeatPenalty(request: SimpleStreamOptions, model: Model<any>, pena
   };
 }
 
-/** A model reply that fails at once with `errorMessage`, without asking the server (a stopped loop). */
+/** A model reply that fails at once with `errorMessage`, without asking the server. */
 function failedReply(model: Model<any>, errorMessage: string) {
   const stream = createAssistantMessageEventStream();
   const message: AssistantMessage = {
@@ -8161,11 +8100,6 @@ function scriptCalls(details: unknown): NestedToolCall[] {
 }
 
 /** A server and tool read back from disk (checked field by field). */
-/** Params of `tool_loop`: the pi name and the count, for a direct MCP call its server and tool, for cut replies why. */
-function loopParams(loop: { tool: string; count: number; mcp?: McpToolRef; cut?: boolean }): Params {
-  return { tool: loop.tool, count: loop.count, ...(loop.cut ? { reason: "length" } : {}), ...(loop.mcp ? { server: loop.mcp.server, mcpTool: loop.mcp.tool } : {}) };
-}
-
 function mcpRefOf(v: unknown): McpToolRef | undefined {
   const r = v as Partial<McpToolRef> | null | undefined;
   return r && typeof r === "object" && typeof r.server === "string" && typeof r.tool === "string" ? { server: r.server, tool: r.tool } : undefined;

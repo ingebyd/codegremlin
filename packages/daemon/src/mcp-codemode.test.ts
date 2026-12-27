@@ -472,20 +472,6 @@ describe("described tools as direct tools (MCP-110)", () => {
     expect(direct(calls[3])).toEqual(names(["shaped", "write_note", "slow", "crash", "env", "cwd", "big", "echo"]));
   });
 
-  test("the third same mcp_describe is refused with the ready call and the direct name", async () => {
-    const { manager, llm } = await setup({ mode: "code" }, { modelFactory: (id) => localModel(id, 8192, "http://llm.test/v1") });
-    const again = { toolCalls: [{ name: "mcp_describe", args: { tools: ["mcp.fake.echo"] } }] };
-    llm("again").reply(again, again, again, { text: ["ok"] });
-    const s = await create(manager, "again");
-    expect((await settled(manager, s.id)).status).toBe("done");
-    const third = toolResults(manager, s.id)[2]!;
-    expect(third.isError).toBe(true);
-    expect(third.text).toStartWith("Not run: this is call 3 in a row of mcp_describe with the same arguments");
-    expect(third.text).toContain("The description is already above; do not describe the tool again, call it now.");
-    expect(third.text).toContain('return await mcp.fake.echo({ text: "<text>" });');
-    expect(third.text).toContain("call it directly as the tool mcp__fake__echo");
-  });
-
   test("without mcp_describe Code Mode stays as it was: the same tools in every request", async () => {
     const { manager, llm } = await setup({ mode: "code" }, { modelFactory: (id) => localModel(id, 8192, "http://llm.test/v1") });
     llm("plain").reply(

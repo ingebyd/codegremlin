@@ -422,10 +422,10 @@ export type ErrorCode =
   /** The user stopped the run. */
   | "aborted"
   /**
-   * The daemon stopped the turn: the model made the same tool call (same tool, same arguments) several
-   * times in a row (MCP-056). The session takes new prompts as usual. params: { tool (the pi name), count },
-   * and for a direct MCP tool also { server, mcpTool } (its server and its own name, POLISH-068). With
-   * reason `length`: `count` replies in a row were cut by the reply length limit inside a call, `tool` is the last one
+   * The daemon stopped the turn: `count` replies in a row were cut by the reply length limit inside a tool
+   * call, `tool` is the last one. params: { tool, count, reason: "length" }. Without `reason` it comes only
+   * from older transcripts: identical calls in a row (MCP-056, removed), for a direct MCP tool with
+   * { server, mcpTool } (POLISH-068)
    */
   | "tool_loop"
   /**
