@@ -31,6 +31,8 @@ export interface ChipTabViewProps {
   model: string;
   branch: string;
   worktree: string;
+  /** A chip without a worktree (a folder without git commits): its folder, shown instead of branch and worktree; no merge. */
+  folder?: string;
   mode: string;
   canMerge: boolean;
   merging?: boolean;
@@ -60,22 +62,32 @@ export function ChipTabView(p: ChipTabViewProps) {
         <Row label={t("chipTab.model")}>
           <span className={`${s.mono} ${s.strong}`}>{p.model}</span>
         </Row>
-        <Row label={t("chipTab.branch")}>
-          <span className={`${s.mono} ${s.strong}`}>{p.branch}</span>
-        </Row>
-        <Row label={t("chipTab.worktree")}>
-          <span className={s.mono}>{p.worktree}</span>
-        </Row>
+        {p.folder === undefined ? (
+          <>
+            <Row label={t("chipTab.branch")}>
+              <span className={`${s.mono} ${s.strong}`}>{p.branch}</span>
+            </Row>
+            <Row label={t("chipTab.worktree")}>
+              <span className={s.mono}>{p.worktree}</span>
+            </Row>
+          </>
+        ) : (
+          <Row label={t("chipTab.folder")}>
+            <span className={s.mono}>{p.folder}</span>
+          </Row>
+        )}
         <Row label={t("chipTab.mode")}>
           <span className={s.dim}>{p.mode}</span>
         </Row>
       </dl>
       <div className={s.spacer} />
       <div className={s.actions} data-stroke="line" data-edge="top">
-        <button type="button" className={s.merge} data-stroke={p.canMerge ? "line-strong" : "line"} disabled={!p.canMerge} onClick={p.onMerge}>
-          <Icon icon={GitMerge} size={14} />
-          <span>{p.merging ? t("chipTab.merging") : t("chipTab.merge")}</span>
-        </button>
+        {p.folder === undefined && (
+          <button type="button" className={s.merge} data-stroke={p.canMerge ? "line-strong" : "line"} disabled={!p.canMerge} onClick={p.onMerge}>
+            <Icon icon={GitMerge} size={14} />
+            <span>{p.merging ? t("chipTab.merging") : t("chipTab.merge")}</span>
+          </button>
+        )}
         {p.hint && (
           <div className={p.hint.error ? `${s.hint} ${s.hintError}` : s.hint} role={p.hint.error ? "alert" : undefined}>
             {p.hint.text}
@@ -159,9 +171,12 @@ export function ConnectedChipTab({ chip }: { chip: SessionMeta }) {
   };
 
   const parentTitle = parent?.title ?? t("chips.unknown");
+  // Only a chip in a folder without git commits is in place: nothing to merge.
+  const shared = chip.isolation === "in-place";
   let hint: ChipTabHint | undefined;
   // Why merge is unavailable now comes before the result of an earlier attempt.
-  if (busy) hint = { text: t("chipTab.hintChipBusy") };
+  if (shared) hint = { text: t("chipTab.hintShared") };
+  else if (busy) hint = { text: t("chipTab.hintChipBusy") };
   else if (parentBusy) hint = { text: t("chipTab.hintParentBusy", { parent: parentTitle }) };
   else if (merge.phase === "failed") {
     hint =
@@ -188,6 +203,7 @@ export function ConnectedChipTab({ chip }: { chip: SessionMeta }) {
       model={chip.model.modelId}
       branch={chip.branch ?? ""}
       worktree={chip.worktree ? shortPath(chip.worktree) : shortPath(chip.cwd)}
+      {...(shared ? { folder: shortPath(chip.cwd) } : {})}
       mode={t("chipTab.modeInherited", { mode: t(`composer.mode.${chip.permissionMode}`) })}
       canMerge={canMerge}
       merging={merge.phase === "pending"}

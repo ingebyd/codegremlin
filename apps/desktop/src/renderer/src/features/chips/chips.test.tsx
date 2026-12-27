@@ -493,6 +493,19 @@ test("a deleted chip's row says so and does not open; merge into an in-place par
   expect((screen.getByRole("button", { name: "Слить в ветку сессии" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
+test("a chip without a worktree (a folder without git): its folder, no branch and no merge", async () => {
+  const d = new FakeDaemon({ sessions: [parent({ isolation: "in-place", branch: null, worktree: undefined }), chip("c2", { status: "done", isolation: "in-place", branch: null, worktree: undefined })] });
+  mount(d);
+  await settle();
+  await openWith(d, "p", parentMessages);
+  fireEvent.click(within(screen.getByRole("table")).getByText("Парсер ответа llama.app"));
+  await settle();
+  await d.push({ t: "snapshot", id: "c2", messages: [] });
+  expect(screen.queryByRole("button", { name: "Слить в ветку сессии" })).toBeNull();
+  expect(screen.getByText("Чип работает прямо в папке, без git: сливать нечего")).toBeTruthy();
+  expect(screen.queryByText("Ветка")).toBeNull();
+});
+
 test("helpers", () => {
   expect(formatDuration(134_000)).toBe("2:14");
   expect(formatDuration(3_725_000)).toBe("1:02:05");

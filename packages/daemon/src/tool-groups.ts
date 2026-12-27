@@ -33,7 +33,7 @@ export const TOOL_GROUPS: readonly ToolGroupDef[] = [
     has: named(DESIGN_LIST_TOOL, DESIGN_READ_TOOL, DESIGN_WRITE_TOOL, DESIGN_EDIT_TOOL, DESIGN_INSERT_TOOL, DESIGN_REMOVE_TOOL, DESIGN_SHOW_TOOL),
   },
   { name: "canvas", line: "a canvas: screens side by side, flows, diagrams of blocks", has: named(...CANVAS_TOOLS) },
-  { name: "tasks", line: "background tasks: other agents in their own branches", has: named("start_task", "message_task", "list_tasks") },
+  { name: "tasks", line: "background tasks: other agents doing independent work", has: named("start_task", "message_task", "list_tasks") },
   { name: "memory", line: "save to and read your memory of the user and projects", has: named("memory_read", "memory_write") },
   { name: "dev_server", line: "run a web project's dev server and get its URL", has: named("dev_server") },
   { name: "image_gen", line: "generate pictures on a local ComfyUI or Draw Things", has: named(...IMAGE_GEN_TOOLS) },

@@ -42,7 +42,7 @@ export function createProposeChipTool(host: ChipProposalHost, sessionId: string)
     label: "Propose chip",
     description:
       "Suggest to the user that a separate piece of work runs as a background task (a chip: another agent in its own " +
-      "git worktree) without starting it. The user sees a card and starts it or not; you do not wait for the answer. " +
+      "git worktree, or right in your folder without git commits) without starting it. The user sees a card and starts it or not; you do not wait for the answer. " +
       "The brief must stand alone, the chip does not see this conversation.",
     parameters: params,
     executionMode: "sequential",
