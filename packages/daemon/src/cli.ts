@@ -161,7 +161,7 @@ const USAGE = `Usage:
 Options:
   --connection <id>  connection of the model, from config.json (default: the daemon's default one; for
                      review only when it is local)
-  --in-place         work right in <folder> on its current branch (default: a new git worktree)
+  --in-place         work right in <folder> on its current branch (default: a new git worktree; without git commits it always does)
   --wait-tasks       wait until the session's chips (start_task) and subagents end and their reports are handled
   --mode <mode>      permission mode of a new session: ask, auto or bypass (default: the daemon's)
   --answer <d>       answer every permission request of the session (and its chips) with once, always

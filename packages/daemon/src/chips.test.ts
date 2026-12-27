@@ -188,7 +188,7 @@ describe("start_task", () => {
     expect((await settled(manager, c!.id)).recap).toBe("Added b.txt.\nAll good.");
   });
 
-  test("the model argument wins; a blank brief or an in-place folder outside git is a tool error", async () => {
+  test("the model argument wins; a blank brief is a tool error; a folder outside git runs its task in place", async () => {
     const outside = join(root, "plain");
     await mkdir(outside);
     const { manager, parent } = setup();
@@ -207,8 +207,8 @@ describe("start_task", () => {
     const plain = await manager.create({ cwd: outside, prompt: "go", model: "big", inPlace: true });
     await settled(manager, plain.id);
     const [r] = toolResults(manager, plain.id, "start_task");
-    expect(r!.isError).toBe(true);
-    expect(r!.text).toContain("not in a git repository");
+    expect(r!.isError).toBe(false);
+    expect(manager.listTasks(plain.id)).toMatchObject([{ isolation: "in-place", cwd: outside, branch: null }]);
   });
 
   test("the session's chip model is the default; the model argument still wins; chips keep no chip model", async () => {

@@ -225,14 +225,12 @@ describe("create", () => {
     expect(await gitOk(repo, ["branch", "--list"])).toBe("* main\n");
   });
 
-  test("a folder outside git: not_git_repo, nothing created; in-place still works", async () => {
-    const { manager, create } = setup();
+  test("a folder outside git: the session works right in it, with or without in-place", async () => {
+    const { create } = setup();
     const plain = join(root, "plain");
     await mkdir(plain);
-    await expect(create({ cwd: plain })).rejects.toMatchObject({ code: "not_git_repo", params: { path: plain } });
-    expect(manager.list()).toEqual([]);
-    const meta = await create({ cwd: plain, inPlace: true });
-    expect(meta).toMatchObject({ isolation: "in-place", cwd: plain });
+    expect(await create({ cwd: plain })).toMatchObject({ isolation: "in-place", cwd: plain, repoRoot: plain, branch: null });
+    expect(await create({ cwd: plain, inPlace: true })).toMatchObject({ isolation: "in-place", cwd: plain });
 
     await expect(create({ cwd: join(root, "missing") })).rejects.toMatchObject({ code: "cwd_not_found" });
   });
@@ -268,12 +266,12 @@ describe("create", () => {
     await expect(manager.gitInit(join(root, "missing"))).rejects.toMatchObject({ code: "cwd_not_found" });
   });
 
-  test("a repository the user made without commits is no_commits", async () => {
+  test("a repository without commits has nothing to branch from: the session works right in it", async () => {
     const { create } = setup();
     const fresh = join(root, "fresh");
     await mkdir(fresh);
     await gitOk(fresh, ["init", "-q"]);
-    await expect(create({ cwd: fresh })).rejects.toMatchObject({ code: "no_commits" });
+    expect(await create({ cwd: fresh })).toMatchObject({ isolation: "in-place", cwd: fresh });
   });
 
   test("a gitInit whose commit fails leaves no .git behind", async () => {
@@ -632,8 +630,8 @@ describe("over WebSocket", () => {
     void llm;
     const plain = join(root, "plain");
     await mkdir(plain);
-    client.send({ t: "create", reqId: "c1", cwd: plain, prompt: "x" });
-    expect(await client.waitFor("error", (m) => m.reqId === "c1")).toMatchObject({ code: "not_git_repo", params: { path: plain } });
+    client.send({ t: "create", reqId: "c1", cwd: join(root, "missing"), prompt: "x", model: "m" });
+    expect(await client.waitFor("error", (m) => m.reqId === "c1")).toMatchObject({ code: "cwd_not_found" });
 
     client.send({ t: "gitInit", reqId: "g1", cwd: plain });
     expect(await client.waitFor("gitInitialized")).toMatchObject({ t: "gitInitialized", reqId: "g1", cwd: plain });

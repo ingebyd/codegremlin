@@ -64,6 +64,7 @@ import {
   currentBranch,
   deleteBranch,
   headCommit,
+  gitOk,
   repoTopLevel,
   findRepo,
   freeBranchName,
@@ -73,6 +74,8 @@ import {
   initRepo,
   inspectRepo,
   isDirectory,
+  hasRepository,
+  isUnborn,
   branchTip,
   mergeBranch,
   removeFolder,
@@ -1507,69 +1510,74 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       }
       place = { repoRoot: dir, cwd: dir, branch: null, isolation: "in-place", scratch: true };
     } else if (parent || input.inPlace !== true) {
-      const repo = await inspectRepo(picked);
-      // Named after the project, also for a chip whose parent's worktree is named after its session id.
-      const { root, cwd } = worktreePaths(this.worktreesDir, (await mainWorktree(repo.top)) ?? repo.top, id, repo.subdir);
-      /** Leaves the repository as it was. Errors are only logged: the caller reports its own. */
-      const discard = async (name: string | null) => {
-        try {
-          await removeWorktree(repo.top, root);
-          if (name) await deleteBranch(repo.top, name);
-        } catch (err) {
-          console.error(`cannot clean up worktree ${root}:`, err);
-        }
-      };
       const stillWanted = () => {
         if (this.closed) throw new DaemonError("shutting_down");
-        if (parent?.deleting) throw new DaemonError("unknown_session", { id: parent.meta.id });
+        if (parent?.deleting || parent?.deleted) throw new DaemonError("unknown_session", { id: parent.meta.id });
         throwIfCancelled(input.signal, input.deadline);
       };
-      // One git operation, cleanup included, so `shutdown` waits for all of it.
-      // What the changes view compares the session with (PANEL-093): the branch of the folder it forked from.
-      let baseBranch: string | null = null;
-      const branch = await this.withGit(async () => {
-        stillWanted();
-        baseBranch = await currentBranch(repo.top).catch(() => null);
-        // A root session gets its branch at its first change of files (CHIP-112): until then a detached HEAD.
-        const name = parent ? await freeBranchName(repo.top, title) : null;
-        let added = false;
-        try {
-          // Inside the cleanup: a failing post-checkout hook leaves the checkout and branch behind.
-          await addWorktree(repo.top, root, name, repo.head).catch(async (err) => {
-            // Rolled back only when this request made the checkout: a branch of that name that another
-            // git process made meanwhile (the add then fails without a checkout) is not ours.
-            added = await isDirectory(root);
-            throw err;
-          });
-          added = true;
-          // A picked folder with only untracked or ignored files is not in the checkout: the agent still works there.
-          await mkdir(cwd, { recursive: true });
-          // HEAD may hold a symlink where the user has a real folder: the agent must stay inside its worktree.
-          const real = await realpath(cwd);
-          const realRoot = await realpath(root);
-          if (!paths.inside(real, realRoot)) {
-            throw new DaemonError("git_failed", undefined, `${cwd} leads out of the worktree (${real})`);
+      // No repository to make a worktree from: the session stays right in the folder.
+      const repo = await repoForWorktree(picked);
+      // `shutdown` or the parent's delete may have begun while git looked.
+      stillWanted();
+      if (repo) {
+        // Named after the project, also for a chip whose parent's worktree is named after its session id.
+        const { root, cwd } = worktreePaths(this.worktreesDir, (await mainWorktree(repo.top)) ?? repo.top, id, repo.subdir);
+        /** Leaves the repository as it was. Errors are only logged: the caller reports its own. */
+        const discard = async (name: string | null) => {
+          try {
+            await removeWorktree(repo.top, root);
+            if (name) await deleteBranch(repo.top, name);
+          } catch (err) {
+            console.error(`cannot clean up worktree ${root}:`, err);
           }
+        };
+        // One git operation, cleanup included, so `shutdown` waits for all of it.
+        // What the changes view compares the session with (PANEL-093): the branch of the folder it forked from.
+        let baseBranch: string | null = null;
+        const branch = await this.withGit(async () => {
           stillWanted();
-        } catch (err) {
-          if (added) await discard(name);
-          throw err;
+          baseBranch = await currentBranch(repo.top).catch(() => null);
+          // A root session gets its branch at its first change of files (CHIP-112): until then a detached HEAD.
+          const name = parent ? await freeBranchName(repo.top, title) : null;
+          let added = false;
+          try {
+            // Inside the cleanup: a failing post-checkout hook leaves the checkout and branch behind.
+            await addWorktree(repo.top, root, name, repo.head).catch(async (err) => {
+              // Rolled back only when this request made the checkout: a branch of that name that another
+              // git process made meanwhile (the add then fails without a checkout) is not ours.
+              added = await isDirectory(root);
+              throw err;
+            });
+            added = true;
+            // A picked folder with only untracked or ignored files is not in the checkout: the agent still works there.
+            await mkdir(cwd, { recursive: true });
+            // HEAD may hold a symlink where the user has a real folder: the agent must stay inside its worktree.
+            const real = await realpath(cwd);
+            const realRoot = await realpath(root);
+            if (!paths.inside(real, realRoot)) {
+              throw new DaemonError("git_failed", undefined, `${cwd} leads out of the worktree (${real})`);
+            }
+            stillWanted();
+          } catch (err) {
+            if (added) await discard(name);
+            throw err;
+          }
+          return name;
+        });
+        // `shutdown` may have begun while this awaited: it waits for git again, so this cleanup is covered.
+        if (this.closed || parent?.deleting || input.signal?.aborted || pastDeadline(input.deadline)) {
+          await this.withGit(() => discard(branch));
+          stillWanted();
         }
-        return name;
-      });
-      // `shutdown` may have begun while this awaited: it waits for git again, so this cleanup is covered.
-      if (this.closed || parent?.deleting || input.signal?.aborted || pastDeadline(input.deadline)) {
-        await this.withGit(() => discard(branch));
-        stillWanted();
+        place = {
+          repoRoot: parent ? parent.meta.repoRoot : picked,
+          cwd,
+          branch,
+          isolation: "worktree",
+          worktree: root,
+          base: { branch: baseBranch, commit: repo.head },
+        };
       }
-      place = {
-        repoRoot: parent ? parent.meta.repoRoot : picked,
-        cwd,
-        branch,
-        isolation: "worktree",
-        worktree: root,
-        base: { branch: baseBranch, commit: repo.head },
-      };
     }
 
     // The last look at the deadline (REL-240): from here to the queued turn nothing awaits, so a create that took too long
@@ -1954,7 +1962,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
 
   /**
    * Starts a chip the user asked for (POLISH-080 by hand, CHAT-099 from a proposal) under `parent`: the worktree
-   * check, the 4-chip limit (`chip_limit`), the repository check, then `title()` and `create`.
+   * check, the 4-chip limit (`chip_limit`), then `title()` and `create`.
    */
   private async launchChip(parent: LiveSession, brief: string, title: () => Promise<string>, onCreated?: (id: string) => void, briefWeb?: WebTaintSource[]): Promise<SessionMeta> {
     const id = parent.meta.id;
@@ -1964,9 +1972,9 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     // Held from now: the title request takes a while, and a second start meanwhile counts this one.
     const release = this.holdTaskPlace(id);
     try {
-      // A folder outside git or a repository without commits cannot have a chip: said before the model is asked
-      // (its tokens may cost). `create` inspects the repository again for the worktree.
-      await inspectRepo(parent.meta.cwd);
+      // A folder that is gone or a repository git cannot read cannot have a chip: said before the model is asked
+      // for a title (its tokens may cost).
+      await repoForWorktree(parent.meta.cwd);
       const name = await title();
       return await this.create({ cwd: parent.meta.cwd, prompt: brief, parentId: id, title: name, ...this.chipModelOf(parent, null), ...(briefWeb ? { briefWeb } : {}) }, onCreated);
     } finally {
@@ -8099,6 +8107,25 @@ function scriptCalls(details: unknown): NestedToolCall[] {
   return out;
 }
 
+/**
+ * `inspectRepo` for a new worktree; `undefined` for a folder outside git or a repository without commits, where
+ * the session works right in the folder instead. Only when that is certain: a repository git cannot read (another
+ * owner, broken files) is `git_failed`, so a session never loses its isolation to an error.
+ */
+async function repoForWorktree(dir: string) {
+  try {
+    return await inspectRepo(dir);
+  } catch (err) {
+    if (err instanceof DaemonError && err.code === "not_git_repo" && !(await hasRepository(dir))) return undefined;
+    if (err instanceof DaemonError && err.code === "no_commits" && (await isUnborn(dir))) return undefined;
+    if (err instanceof DaemonError && err.code === "not_git_repo") {
+      // git's own words for why.
+      await gitOk(dir, ["rev-parse", "--verify", "HEAD^{commit}"]);
+    }
+    throw err;
+  }
+}
+
 /** A server and tool read back from disk (checked field by field). */
 function mcpRefOf(v: unknown): McpToolRef | undefined {
   const r = v as Partial<McpToolRef> | null | undefined;
@@ -8550,8 +8577,11 @@ function chatRulesKey(id: string): string {
 }
 
 /** The place flags the prompt and MCP hooks take: `chat`, `scratch` or none. */
-function placeOf(meta: Pick<SessionMeta, "scratch" | "chat">): { chat: true } | { scratch: true } | Record<string, never> {
-  return meta.chat ? { chat: true } : meta.scratch ? { scratch: true } : {};
+function placeOf(meta: Pick<SessionMeta, "scratch" | "chat" | "parentId" | "isolation">): { chat?: true; scratch?: true; shared?: true } {
+  if (meta.chat) return { chat: true };
+  if (meta.scratch) return { scratch: true };
+  // A chip in a folder without git commits: no worktree of its own.
+  return meta.parentId !== null && meta.isolation === "in-place" ? { shared: true } : {};
 }
 
 /** The role part of a session's prompt context (ROLE-186): absent for a base role, so its prompt stays as it was. */

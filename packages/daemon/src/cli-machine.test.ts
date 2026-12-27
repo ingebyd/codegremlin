@@ -575,9 +575,9 @@ describe("codex round 1 against the daemon", () => {
   });
 
   test("a folder or session the command cannot start in is exit 2; continuing an idle session streams its statuses", async () => {
-    // Not git, without --in-place: no worktree.
-    expect(await runCli({ kind: "create", cwd: dir, task: "t", machine: "json" }, { url: server.url, token: TEST_TOKEN, ...io })).toBe(2);
-    expect(JSON.parse(output)).toMatchObject({ outcome: "bad_arguments", errors: [{ code: "not_git_repo" }] });
+    // A folder that is not there.
+    expect(await runCli({ kind: "create", cwd: join(dir, "missing"), task: "t", machine: "json" }, { url: server.url, token: TEST_TOKEN, ...io })).toBe(2);
+    expect(JSON.parse(output)).toMatchObject({ outcome: "bad_arguments", errors: [{ code: "cwd_not_folder" }] });
     llm.reply({ text: ["one"] }, { text: ["two"] });
     output = "";
     expect(await runCli({ kind: "create", cwd: dir, task: "t", inPlace: true }, { url: server.url, token: TEST_TOKEN, ...io })).toBe(0);

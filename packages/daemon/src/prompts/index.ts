@@ -52,6 +52,8 @@ export interface PromptVars {
   platform?: string;
   /** What `bash` is, where the platform's name does not say it (Windows, WIN-247). Default: the platform's; null: its line goes. */
   shell?: string | null;
+  /** A chip without a worktree of its own: keeps `{{#shared}}` text, else `{{#own}}`. Default false. */
+  shared?: boolean;
   /** The session is a chip (CHIP-023): keeps `{{#chip}}` sections, drops `{{#root}}` ones. Default false. */
   isChip?: boolean;
   /**
@@ -136,6 +138,7 @@ export function renderPrompt(template: string, vars: PromptVars): string {
     .replace(/^- Shell of .*\{\{shell\}\}\n/m, (line) => (shell ? line : ""))
     .replace(section("root|chip|scratch|subagent"), pick)
     .replace(section("main"), pick)
+    .replace(/\{\{#(own|shared)\}\}([\s\S]*?)\{\{\/\1\}\}/g, (_m, kind: string, body: string) => ((kind === "shared") === !!vars.shared ? body : ""))
     .replace(section("edit|write"), pick)
     .replace(section("files|chat"), pick)
     .replace(section("groups"), pick)
@@ -162,6 +165,8 @@ export function renderPrompt(template: string, vars: PromptVars): string {
 /** What `systemPromptBuilder` builds a prompt from. `memory`: the digest (MEM-128), absent without memory. */
 export interface PromptContext {
   cwd: string;
+  /** A chip without a worktree of its own. */
+  shared?: boolean;
   isChip?: boolean;
   /** A background subagent (CHIP-217). */
   subagent?: boolean;
@@ -247,12 +252,12 @@ export function systemPromptBuilder(
       const text = renderPrompt(own, { cwd: ctx.cwd, memory: ctx.memory });
       return ctx.role?.trim() ? insertSection(text, ctx.role).trimEnd() : text;
     }
-    const { cwd, isChip, subagent, editMode, codeMode, scratch, chat: isChat, memory, search, web, browser } = ctx;
+    const { cwd, shared, isChip, subagent, editMode, codeMode, scratch, chat: isChat, memory, search, web, browser } = ctx;
     const groups = ctx.groups?.map((g) => `- \`${g.name}\`: ${g.line}`).join("\n");
     const groupDocs = docsOf(ctx);
     const text = isChat
       ? renderPrompt(codeMode ? chatWithCode : chat, { cwd: "", ...(ctx.home !== undefined ? { home: ctx.home } : {}), editMode, chat: true, memory, search: !!search, web: !!web, browser: !!browser, groups, groupDocs })
-      : renderPrompt(codeMode ? withCode : template, { cwd, isChip, subagent, editMode, scratch, memory, web: !!web, browser: !!browser, groups, groupDocs });
+      : renderPrompt(codeMode ? withCode : template, { cwd, shared, isChip, subagent, editMode, scratch, memory, web: !!web, browser: !!browser, groups, groupDocs });
     return ctx.role?.trim() ? insertSection(text, ctx.role).trimEnd() : text;
   };
 }

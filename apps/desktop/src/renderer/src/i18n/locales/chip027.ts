@@ -5,12 +5,12 @@
 
 export const chip027Ru = {
   newSessionM3: {
-    subtitle: "Агент работает в своём worktree и своей ветке, ваша рабочая копия не меняется",
+    subtitle: "Агент работает в своём worktree и своей ветке, ваша рабочая копия не меняется (без коммитов git - прямо в папке)",
     chipModel: "Модель для чипов",
     chipModelDefault: "как у сессии",
     branch: "Ветка",
     inPlace: "Работать в текущей ветке",
-    inPlaceOff: "Выключено: новый worktree от текущей ветки, ветка agent/<slug> появится с первой правкой файлов",
+    inPlaceOff: "Выключено: новый worktree от текущей ветки, ветка agent/<slug> появится с первой правкой файлов; без коммитов git - прямо в папке",
     inPlaceOn: "Включено: агент работает прямо в папке, в текущей ветке",
     notGitRepo: "Папка не git-репозиторий, агенту негде создать свой worktree",
     noCommits: "В репозитории ещё нет коммитов, агенту не от чего создать свой worktree",
@@ -28,12 +28,12 @@ export const chip027Ru = {
 
 export const chip027En: typeof chip027Ru = {
   newSessionM3: {
-    subtitle: "The agent works in its own worktree and branch, your working copy stays as it is",
+    subtitle: "The agent works in its own worktree and branch, your working copy stays as it is (without git commits, right in the folder)",
     chipModel: "Model for chips",
     chipModelDefault: "same as session",
     branch: "Branch",
     inPlace: "Work in the current branch",
-    inPlaceOff: "Off: a new worktree from the current branch, its branch agent/<slug> comes with the first file change",
+    inPlaceOff: "Off: a new worktree from the current branch, its branch agent/<slug> comes with the first file change; without git commits, right in the folder",
     inPlaceOn: "On: the agent works right in the folder, on the current branch",
     notGitRepo: "The folder is not a git repository, so the agent has nowhere to make its worktree",
     noCommits: "The repository has no commits yet, so the agent has nothing to branch its worktree from",

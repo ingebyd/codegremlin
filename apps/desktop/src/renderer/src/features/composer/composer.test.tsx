@@ -371,8 +371,8 @@ describe("new session fields and git errors (CHIP-027)", () => {
     expect(screen.getByRole("button", { name: /как у сессии/ })).toBeTruthy();
     const toggle = screen.getByRole("switch", { name: "Работать в текущей ветке" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByText("Выключено: новый worktree от текущей ветки, ветка agent/<slug> появится с первой правкой файлов")).toBeTruthy();
-    expect(screen.getByText("Агент работает в своём worktree и своей ветке, ваша рабочая копия не меняется")).toBeTruthy();
+    expect(screen.getByText("Выключено: новый worktree от текущей ветки, ветка agent/<slug> появится с первой правкой файлов; без коммитов git - прямо в папке")).toBeTruthy();
+    expect(screen.getByText("Агент работает в своём worktree и своей ветке, ваша рабочая копия не меняется (без коммитов git - прямо в папке)")).toBeTruthy();
     startWith("задача");
     const [msg] = d.of("create");
     expect(msg).toMatchObject({ cwd: CWD, model: "qwen3.8-27b", prompt: "задача" });
@@ -390,7 +390,7 @@ describe("new session fields and git errors (CHIP-027)", () => {
     expect(screen.getByText("Контекст 32k")).toBeTruthy();
     fireEvent.click(screen.getByRole("switch", { name: "Работать в текущей ветке" }));
     expect(screen.getByText("Включено: агент работает прямо в папке, в текущей ветке")).toBeTruthy();
-    expect(screen.queryByText("Агент работает в своём worktree и своей ветке, ваша рабочая копия не меняется")).toBeNull();
+    expect(screen.queryByText("Агент работает в своём worktree и своей ветке, ваша рабочая копия не меняется (без коммитов git - прямо в папке)")).toBeNull();
     startWith("задача");
     expect(d.of("create")[0]).toMatchObject({ inPlace: true, chipModel: "gemma-4-12b-it-q6", model: "qwen3.8-27b" });
 

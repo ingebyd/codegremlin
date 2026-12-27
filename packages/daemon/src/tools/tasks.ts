@@ -53,7 +53,7 @@ export function createTaskTools(host: TaskHost, sessionId: string): AgentTool<an
     name: "start_task",
     label: "Start task",
     description:
-      "Start a background task (a chip): a separate agent in its own git worktree and branch, from this session's HEAD. " +
+      "Start a background task (a chip): a separate agent in its own git worktree and branch, from this session's HEAD (in a folder without git commits it works right in this session's folder). " +
       "Returns its id at once; when its turn ends you get a message with its result. The task does not see this conversation.",
     parameters: startParams,
     executionMode: "sequential",

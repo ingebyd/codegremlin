@@ -67,7 +67,7 @@ async function rejection(p: Promise<unknown>): Promise<CommandError> {
 }
 
 describe("worktree commands", () => {
-  test("create in a worktree by default or in place; not_git_repo and gitInit", async () => {
+  test("create in a worktree by default or in place; a folder outside git in place; gitInit", async () => {
     const id = await c.create({ cwd: repo, prompt: "Worktree task" });
     const s = (await waitFor(c, done(id))).sessions.find((x) => x.id === id)!;
     // No branch before its first change of files (CHIP-112).
@@ -87,9 +87,9 @@ describe("worktree commands", () => {
 
     const plain = join(home.home, "plain");
     await mkdir(plain, { recursive: true });
-    const err = await rejection(c.create({ cwd: plain, prompt: "x" }));
-    expect(err.command).toBe("create");
-    expect(err.error).toEqual({ code: "not_git_repo", params: { path: plain } });
+    const outside = await c.create({ cwd: plain, prompt: "x" });
+    expect(c.getState().sessions.find((x) => x.id === outside)).toMatchObject({ isolation: "in-place", cwd: plain });
+    await waitFor(c, done(outside));
     expect(await c.gitInit(plain)).toMatchObject({ cwd: plain, commit: expect.stringMatching(/^[0-9a-f]{40}$/) });
     expect(existsSync(join(plain, ".git"))).toBe(true);
     const again = await rejection(c.gitInit(plain));
@@ -194,15 +194,7 @@ describe("startChip (POLISH-080)", () => {
     expect(d.manager.snapshot(chipId)[0]).toMatchObject({ role: "user", text: "> the cache is rebuilt\n\nfix it" });
   });
 
-  test("errors reject with the daemon's code and params: not_git_repo, nested_chip, chip_limit", async () => {
-    const plain = join(home.home, "plain");
-    await mkdir(plain, { recursive: true });
-    const inPlace = await c.create({ cwd: plain, prompt: "here", inPlace: true });
-    await waitFor(c, done(inPlace));
-    const err = await rejection(c.startChip(inPlace, "q", "t"));
-    expect(err.command).toBe("startChip");
-    expect(err.error).toEqual({ code: "not_git_repo", params: { path: plain } });
-
+  test("errors reject with the daemon's code and params: nested_chip, chip_limit", async () => {
     // One run at a time on the connection (a daemon of its own for that): the first chip hangs in its run, the others wait in the queue.
     // The replies go in request order: a title, the first chip's turn, then the other titles.
     c.stop();

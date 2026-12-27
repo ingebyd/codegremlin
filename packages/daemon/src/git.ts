@@ -2,8 +2,8 @@
 // Every call runs the `git` binary with arguments (no shell) and a fixed, non-interactive environment.
 import { spawn } from "node:child_process";
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
-import { lstat, rm, stat } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { lstat, realpath, rm, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { DaemonError } from "./errors.ts";
 import { programEnv } from "./platform/command-env.ts";
 import { platform } from "./platform/index.ts";
@@ -193,6 +193,30 @@ export async function repoTopLevel(dir: string): Promise<string | null> {
 export async function headCommit(dir: string): Promise<string | null> {
   const r = await git(dir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
   return r.code === 0 ? r.stdout.trim() || null : null;
+}
+
+/** Whether something at `dir` is meant to be a repository: a bare one, or a `.git` entry here or above. */
+export async function hasRepository(dir: string): Promise<boolean> {
+  if ((await git(dir, ["rev-parse", "--git-dir"])).code === 0) return true;
+  for (let at = await realpath(dir); ; at = dirname(at)) {
+    try {
+      await lstat(join(at, ".git"));
+      return true;
+    } catch (err) {
+      // Anything but "not there" (no access) counts as there: the caller must not assume there is none.
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") return true;
+    }
+    if (dirname(at) === at) return false;
+  }
+}
+
+/** A repository without commits for certain: HEAD names a branch that does not exist yet, and no ref has a commit. */
+export async function isUnborn(dir: string): Promise<boolean> {
+  const head = await git(dir, ["symbolic-ref", "-q", "HEAD"]);
+  if (head.code !== 0) return false;
+  if ((await git(dir, ["show-ref", "--verify", "-q", head.stdout.trim()])).code !== 1) return false;
+  const any = await git(dir, ["rev-list", "-n1", "--all"]);
+  return any.code === 0 && !any.stdout.trim();
 }
 
 /** Name of the checked-out branch, null for a detached HEAD. */

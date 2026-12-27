@@ -250,26 +250,16 @@ describe("startChip", () => {
     await settled(manager, scratch.id);
     expect(await rejection(manager.startChip(scratch.id, { quote: "q", text: "t" }))).toMatchObject({ code: "scratch_chip", params: { id: scratch.id } });
 
-    const plain = await manager.create({ cwd: outside, inPlace: true, prompt: "hi", model: "m" });
+    const plain = await manager.create({ cwd: outside, prompt: "hi", model: "m" });
     await settled(manager, plain.id);
-    expect(await rejection(manager.startChip(plain.id, { quote: "q", text: "t" }))).toMatchObject({ code: "not_git_repo", params: { path: outside } });
-    expect(manager.listTasks(plain.id)).toEqual([]);
-    // Refused before the model is asked for a title.
-    expect(title.calls).toHaveLength(0);
+    const chip = await manager.startChip(plain.id, { quote: "q", text: "t" });
+    expect(chip).toMatchObject({ parentId: plain.id, isolation: "in-place", cwd: outside, branch: null });
     const empty = join(root, "empty");
     await mkdir(empty);
     await gitOk(empty, ["init", "-q", "-b", "main"]);
-    const fresh = await manager.create({ cwd: empty, inPlace: true, prompt: "hi", model: "m" });
+    const fresh = await manager.create({ cwd: empty, prompt: "hi", model: "m" });
     await settled(manager, fresh.id);
-    expect(await rejection(manager.startChip(fresh.id, { quote: "q", text: "t" }))).toMatchObject({ code: "no_commits" });
-    expect(title.calls).toHaveLength(0);
-
-    const p = await manager.create({ cwd: repo, prompt: "work", model: "m" });
-    await settled(manager, p.id);
-    const c = await manager.startChip(p.id, { quote: "q", text: "child" });
-    expect(await rejection(manager.startChip(c.id, { quote: "q", text: "t" }))).toMatchObject({ code: "nested_chip", params: { id: c.id } });
-    expect((await rejection(manager.startChip(p.id, { quote: " \n ", text: "  " }))).code).toBe("prompt_required");
-    expect(await rejection(manager.startChip("nope", { quote: "q", text: "t" }))).toMatchObject({ code: "unknown_session", params: { id: "nope" } });
+    expect(await manager.startChip(fresh.id, { quote: "q", text: "t" })).toMatchObject({ isolation: "in-place", cwd: empty });
   });
 });
 

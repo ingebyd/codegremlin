@@ -14,7 +14,7 @@ How it runs
   - One daemon serves the app and the CLI. With no daemon running, gremlin starts one in the
     background (it stops after 30 minutes with no client and no work). No app window needed.
   - Every run is an ordinary session: the app shows it in its sidebar with a "CLI" mark.
-  - A new session works in a new git worktree of <folder> unless --in-place is given.
+  - A new session gets a git worktree of <folder>, except with --in-place or without git commits.
   - Nobody answers prompts in a --json run: permission requests are denied (see --mode),
     questions to the user get "no one can answer", a role switch gets "no".
 
