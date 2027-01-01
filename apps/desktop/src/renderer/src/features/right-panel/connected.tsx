@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Cable, Cpu, Diff, FileCode2, Folder, FolderGit2, GitBranch, Globe, Laptop, List, Split, Terminal, Workflow } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { supportsCanvas, supportsConnectors, type SessionMeta } from "@code-gremlin/client";
+import { supportsCanvas, supportsCompactAt, supportsConnectors, type SessionMeta } from "@code-gremlin/client";
 import { useConnection, useDaemonClient, useDaemonState, useSession } from "@code-gremlin/client/react";
 import { reconnectCount } from "@/features/settings/connectors/phase";
 import { useConnectorLogins } from "@/features/settings/connectors/starts";
@@ -199,6 +199,7 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
   const client = useDaemonClient();
   const connected = useConnection().status === "connected";
   const compactionSupported = useDaemonState((st) => st.compaction.settings !== null);
+  const compactAtSupported = useDaemonState((st) => supportsCompactAt(st.protocol));
   const tab = usePanelTab();
   const { width, max } = useRightPanelWidth();
   // Connectors the service no longer takes (LINK-105): a line in «Среда» leads to «Коннекторы».
@@ -320,12 +321,15 @@ export function ConnectedRightPanel({ offline }: ConnectedRightPanelProps) {
         )}
         {session?.context && (
           <ContextBlock
+            key={session.id}
             context={session.context}
             collapsed={contextCollapsed}
             onToggle={() => panelActions.toggleBlock("context")}
             // The session menu's «Сжать контекст»: the same command, active when it is.
             canCompact={canCompact(session, connected, compactionSupported)}
             onCompact={() => void compactSession(client, session.id)}
+            onCompactAt={compactAtSupported ? (percent) => client.setCompactAt(session.id, percent) : undefined}
+            compactAtDisabled={!connected}
           />
         )}
         {toolGroups.length > 0 && (

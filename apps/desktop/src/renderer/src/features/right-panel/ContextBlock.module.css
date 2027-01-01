@@ -40,6 +40,59 @@
   box-shadow: inset -1px 0 var(--raised);
 }
 
+/*
+ * The bar with the handle of the auto-compaction threshold over it. The range input covers the part of the bar it can
+ * reach (50 to 90%), wider by half a handle on each side: the handle's middle stands on its percent of the window.
+ */
+.track {
+  position: relative;
+}
+.handle {
+  --handle: 10px;
+  position: absolute;
+  top: 50%;
+  left: calc(50% - var(--handle) / 2);
+  width: calc(40% + var(--handle));
+  height: 18px;
+  margin: 0;
+  transform: translateY(-50%);
+  appearance: none;
+  background: none;
+  cursor: ew-resize;
+}
+.handle::-webkit-slider-runnable-track {
+  height: 18px;
+  background: none;
+}
+.handle::-webkit-slider-thumb {
+  box-sizing: border-box;
+  width: var(--handle);
+  height: 16px;
+  margin-top: 1px;
+  appearance: none;
+  border: 2px solid var(--card);
+  border-radius: 5px;
+  background: var(--text-1);
+}
+.handle:focus-visible {
+  outline: none;
+}
+.handle:focus-visible::-webkit-slider-thumb {
+  outline: var(--focus-ring);
+}
+.handle:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.threshold {
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 12.5px;
+}
+.threshold[data-failed] {
+  color: var(--error-text);
+}
+
 /* «Legend»: rows 22 tall, gap 2, 4 above. */
 .legend {
   display: flex;

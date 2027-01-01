@@ -6,6 +6,10 @@ export const panel090Ru = {
     title: "Контекст",
     used: "Использовано {{percent}}",
     untilCompact: "До автосжатия {{tokens}}",
+    compactAt: "Автосжатие при {{percent}}",
+    compactAtHint: "Порог автосжатия этой сессии, от 50 до 90 %",
+    compactAtFailed: "Порог не сохранился",
+    compactAtHeld: "Порог не записан на диск, действует до перезапуска",
     compact: "Сжать сессию",
     categories: {
       messages: "Сообщения",
@@ -24,6 +28,10 @@ export const panel090En: typeof panel090Ru = {
     title: "Context",
     used: "{{percent}} used",
     untilCompact: "{{tokens}} until auto-compaction",
+    compactAt: "Auto-compaction at {{percent}}",
+    compactAtHint: "Auto-compaction threshold of this session, 50 to 90%",
+    compactAtFailed: "The threshold was not saved",
+    compactAtHeld: "The threshold is not on disk, it holds until a restart",
     compact: "Compact session",
     categories: {
       messages: "Messages",

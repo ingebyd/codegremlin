@@ -53,7 +53,7 @@ import type {
   ChipProposal,
 } from "@code-gremlin/daemon/src/protocol.ts";
 import { PROTOCOL_VERSION } from "@code-gremlin/daemon/src/protocol.ts";
-import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpDirect, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove, supportsSessionMcp, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
+import { compareProtocol, supportsChanges, supportsChapters, supportsConnectionKind, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsContextUsage, supportsPlan, supportsChipProposals, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsConnectors, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpDirect, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove, supportsSessionMcp, supportsCompactAt, unsupportedCreateFields } from "@code-gremlin/daemon/src/protocol-compat.ts";
 import type {
   BackoffOptions,
   DeleteOptions,
@@ -183,6 +183,7 @@ type Pending =
   /** Answered by `roleSet` once saved (ROLE-186). */
   | { kind: "setRole"; seq: number; sessionId: string; resolve: (r: RoleSetResult) => void; reject: (e: CommandError) => void }
   /** Answered by `mcpOffSet` once saved (MCP-184). */
+  | { kind: "setCompactAt"; seq: number; sessionId: string; resolve: (percent: number) => void; reject: (e: CommandError) => void }
   | { kind: "setMcpOff"; seq: number; sessionId: string; resolve: (off: string[]) => void; reject: (e: CommandError) => void }
   /** Answered by `modelSet` once saved (POLISH-085). */
   | { kind: "setModel"; seq: number; sessionId: string; resolve: (r: ModelSetResult) => void; reject: (e: CommandError) => void }
@@ -333,7 +334,7 @@ const EMPTY_STATE: ClientState = {
   canvasShow: null,
 };
 
-export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpDirect, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove, supportsSessionMcp };
+export { compareProtocol, supportsChanges, supportsChapters, supportsChipProposals, supportsConnectors, supportsContextUsage, supportsPlan, supportsQuestions, supportsScratch, supportsChat, supportsSetModel, supportsStartChip, supportsTurnStats, supportsTurnSummary, supportsTurnChanges, supportsCancelLogin, supportsModelAutoload, supportsMemorySearch, supportsMemoryFiles, supportsServerRecheck, supportsLan, supportsWeb, supportsBrowser, supportsCanvas, supportsCanvasTools, supportsToolGroups, supportsImages, supportsMcpProjects, supportsMcpDirect, supportsMcpJson, supportsRoles, supportsRoleSwitch, supportsImageGen, supportsImageServers, supportsSubagents, supportsKeptStopPrompts, supportsWaitingRemove, supportsSessionMcp, supportsCompactAt };
 
 /** Key of a model of a connection in `ClientState.modelLoads` (CONN-120). */
 export function modelLoadKey(connectionId: string, modelId: string): string {
@@ -782,6 +783,11 @@ export class DaemonClient {
       case "permissionModeSet": {
         const p = this.takePending(msg.reqId);
         if (p?.kind === "setPermissionMode") p.resolve();
+        return;
+      }
+      case "compactAtSet": {
+        const p = this.takePending(msg.reqId);
+        if (p?.kind === "setCompactAt") p.resolve(msg.percent);
         return;
       }
       case "mcpOffSet": {
@@ -1535,6 +1541,7 @@ export class DaemonClient {
       case "setPermissionMode":
       case "setModel":
       case "setMcpOff":
+      case "setCompactAt":
       case "setRole":
       case "questionReply":
       case "roleSwitchReply":
@@ -2709,6 +2716,22 @@ export class DaemonClient {
       const msg: ClientMessage = { t: "setMcpOff", reqId: "", id, off };
       const sent = this.sendCommand(msg, (seq) => ({ kind: "setMcpOff", seq, sessionId: id, resolve, reject }));
       if (sent === null) reject(new CommandError("setMcpOff", { code: "not_connected" }));
+    });
+  }
+
+  /**
+   * Sets the threshold of session `id`'s automatic compaction, percent of the window (`COMPACT_AT_MIN` to `COMPACT_AT_MAX`).
+   * A daemon before protocol 64 does not know it: check `supportsCompactAt(state.protocol)`.
+   */
+  setCompactAt(id: string, percent: number): Promise<number> {
+    return new Promise((resolve, reject) => {
+      if (this.isReady() && !supportsCompactAt(this.state.protocol)) {
+        reject(new CommandError("setCompactAt", { code: "unsupported_by_daemon" }));
+        return;
+      }
+      const msg: ClientMessage = { t: "setCompactAt", reqId: "", id, percent };
+      const sent = this.sendCommand(msg, (seq) => ({ kind: "setCompactAt", seq, sessionId: id, resolve, reject }));
+      if (sent === null) reject(new CommandError("setCompactAt", { code: "not_connected" }));
     });
   }
 

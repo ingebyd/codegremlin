@@ -12,7 +12,7 @@
  * (counted as older than 1). A client compares it with the version it was built for: an older daemon
  * gets the «daemon outdated» strip, a newer one the «app outdated» strip.
  */
-export const PROTOCOL_VERSION = 63;
+export const PROTOCOL_VERSION = 64;
 
 import type { CanvasDoc, CanvasFileInfo, CanvasOp } from "./canvas/format.ts";
 export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, CanvasFrame, CanvasNode, CanvasOp } from "./canvas/format.ts";
@@ -89,7 +89,12 @@ export type { BlockShape, CanvasBlock, CanvasDoc, CanvasEdge, CanvasFileInfo, Ca
 // 61 CONN-252 (`discovery.lan`, `discovery.lanCancel` and the `lanScan` event: model servers on the local network; an
 // OpenAI-compatible server at a private address is local by default; `localOnly` means a connection on this Mac, a
 // loopback address; `create.ownServersOnly` and `SessionMeta.ownServersOnly`: any local connection, no cloud). 62 MCP-183 (`direct` of a global MCP server);
-// 63 MCP-184 (`create.mcpOff`, `SessionMeta.mcpOff`, `setMcpOff` and its `mcpOffSet` answer: MCP servers turned off for one session).
+// 63 MCP-184 (`create.mcpOff`, `SessionMeta.mcpOff`, `setMcpOff` and its `mcpOffSet` answer: MCP servers turned off for one session);
+// 64 (`SessionMeta.compactAt`, `setCompactAt` and its `compactAtSet` answer: a compaction threshold of one session).
+
+/** The range of `SessionMeta.compactAt`, percent of the window (user decision 2027-01-01). */
+export const COMPACT_AT_MIN = 50;
+export const COMPACT_AT_MAX = 90;
 
 /** Who made a root session (CLI-234): `cli`, the command line (`code-gremlin-daemon cli`). */
 export type SessionOrigin = "cli";
@@ -1351,6 +1356,12 @@ export interface SessionMeta {
    * a chip gets its parent's. Applies from the next turn. Saved with the session. Absent: every server is on.
    */
   mcpOff?: string[];
+  /**
+   * The threshold of this session's automatic compaction (protocol 64), percent of the window, from `COMPACT_AT_MIN` to
+   * `COMPACT_AT_MAX`. Set by `setCompactAt`; a chip does not get its parent's. Saved with the session. Absent: the threshold
+   * of the settings.
+   */
+  compactAt?: number;
   /**
    * The chapters of the session (PANEL-092), oldest first: stages of the agent's work the model marked with
    * `chapter`. Saved with the session; every new one comes in a `session` event. Absent: none yet, or a daemon
@@ -2899,6 +2910,13 @@ export type ClientMessage =
    */
   | { t: "setMcpOff"; reqId: string; id: string; off: string[] }
   /**
+   * Sets the threshold of the automatic compaction of session `id` (protocol 64), a root session or a chip: a whole number
+   * of percent from `COMPACT_AT_MIN` to `COMPACT_AT_MAX`, from the next request to the model on, also of a turn under way.
+   * Answered by `compactAtSet` once saved. Errors: `unknown_session`, `invalid_message`, `save_failed` (the change holds in
+   * memory), `shutting_down`.
+   */
+  | { t: "setCompactAt"; reqId: string; id: string; percent: number }
+  /**
    * The changes of session `id` (PANEL-093, protocol 8): a worktree session against where it forked from its base
    * branch (`SessionMeta.base`), an in-place one against HEAD, uncommitted and untracked files included. Answered by
    * `changes`. Errors: `unknown_session`, `scratch_changes` (a session without a folder), `not_git_repo` (an
@@ -3542,6 +3560,8 @@ export type ServerMessage =
   | { t: "roleSet"; reqId: string; id: string; role: RoleId; pending: boolean }
   /** `setMcpOff` saved (MCP-184): the servers off for the session now. */
   | { t: "mcpOffSet"; reqId: string; id: string; off: string[] }
+  /** `setCompactAt` saved: the session's compaction threshold, percent of the window. */
+  | { t: "compactAtSet"; reqId: string; id: string; percent: number }
   /** The request `requestId` of session `id` ended. Broadcast. */
   | { t: "permissionResolved"; id: string; requestId: string; outcome: PermissionOutcome }
   /**

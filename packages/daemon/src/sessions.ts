@@ -155,7 +155,7 @@ import type {
   ToolGroupName,
   ToolGroupUsage,
 } from "./protocol.ts";
-import { ROLE_IDS, SMALL_WINDOW, TOOL_GROUP_NAMES, type RoleChangeReason, type RoleId } from "./protocol.ts";
+import { COMPACT_AT_MAX, COMPACT_AT_MIN, ROLE_IDS, SMALL_WINDOW, TOOL_GROUP_NAMES, type RoleChangeReason, type RoleId } from "./protocol.ts";
 import { MAX_LISTED_SUBAGENTS, type SubagentInfo, type SubagentStatus } from "./protocol.ts";
 import { pickSubagentName } from "./subagent-names.ts";
 import { createSubagentTools, MAX_ACTIVE_SUBAGENTS, MAX_RUNNING_SUBAGENTS, SUBAGENT_ROLES, type SubagentHost } from "./tools/subagents.ts";
@@ -2795,6 +2795,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
         if (off && off.length > 0) meta.mcpOff = off;
         else delete meta.mcpOff;
       }
+      if (meta.compactAt !== undefined && !isCompactAt(meta.compactAt)) delete meta.compactAt;
       if (meta.status === "running" || meta.status === "queued" || meta.status === "waiting") {
         meta.status = "stopped";
         delete meta.error;
@@ -3812,6 +3813,28 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
   }
 
   /**
+   * Sets the threshold of session `id`'s automatic compaction, percent of the window. It is read before every request to the
+   * model, so it applies to a turn under way too. Clients get the `session` event with the context measured by it at once; the
+   * promise settles after the save and fails with `save_failed` if it did not land (the change holds in memory).
+   */
+  async setCompactAt(id: string, percent: unknown): Promise<number> {
+    this.assertOpen();
+    const s = this.require(id);
+    if (s.deleting || s.deleted) throw new DaemonError("unknown_session", { id });
+    if (!isCompactAt(percent)) throw new DaemonError("invalid_message");
+    if (s.meta.compactAt !== percent) {
+      s.meta.compactAt = percent;
+      this.measureContext(s);
+      // Not activity: `updatedAt` stays, so the sidebar order does not jump.
+      this.emit({ t: "session", session: { ...s.meta } });
+    }
+    // Saved even when unchanged: retrying after a failed save must reach the disk.
+    const saveError = await this.persist(s);
+    if (saveError !== null) throw new DaemonError("save_failed", { id }, saveError);
+    return percent;
+  }
+
+  /**
    * Changes the role of session `id` (ROLE-186), a root session or a chip. Between turns it applies at once; while a
    * turn is under way it waits in `pendingRole` and applies when that ends. Refused for a role the session's kind or
    * model window does not allow (`role_unavailable`). Clients get the `session` event at once; the promise settles after
@@ -4613,8 +4636,9 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
     this.opts.compactionMethod = method;
   }
 
-  /** The threshold of the automatic compaction, percent of the window. */
-  private threshold(): number {
+  /** The threshold of the session's automatic compaction, percent of the window: its own, else the settings'. */
+  private threshold(s: LiveSession): number {
+    if (s.meta.compactAt !== undefined) return s.meta.compactAt;
     const t = this.opts.compactionThreshold?.() ?? DEFAULT_THRESHOLD;
     return Number.isFinite(t) && t > 0 ? t : DEFAULT_THRESHOLD;
   }
@@ -4943,7 +4967,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
    */
   private autoLevel(s: LiveSession, messages: readonly AgentMessage[], window: number): number {
     const noCut = this.opts.fitResults === false || latestStep(messages).length === 0;
-    return Math.min((window * this.threshold()) / 100, noCut ? Infinity : window - this.replyReserve(s, window));
+    return Math.min((window * this.threshold(s)) / 100, noCut ? Infinity : window - this.replyReserve(s, window));
   }
 
   /**
@@ -4975,7 +4999,7 @@ export class SessionManager implements SubagentHost, TaskHost, QuestionHost, Rol
       mcpTools: tools.filter(isMcp),
       tokens: fill.tokens,
       window,
-      threshold: this.threshold(),
+      threshold: this.threshold(s),
       ...(s.memory ? { memory: s.memory } : {}),
       ...(this.groupUsage(s) ?? {}),
     });
@@ -8680,3 +8704,8 @@ function mcpOffMeta(off: readonly string[] | null | undefined): { mcpOff?: strin
  * of protocol 61-63 that does not know the mark reads the session as held to this Mac: stricter, never looser.
  */
 const OWN_SERVERS_MARK = "localOnlyForOldDaemons";
+
+/** A session's own compaction threshold: a whole number of percent in its range. */
+function isCompactAt(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= COMPACT_AT_MIN && v <= COMPACT_AT_MAX;
+}

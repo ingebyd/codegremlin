@@ -1266,6 +1266,13 @@ export function startServer(opts: DaemonServerOptions): DaemonServer {
         send(ws, { t: "mcpOffSet", reqId: r, id: msg.id, off });
         return;
       }
+      case "setCompactAt": {
+        const r = requireReqId(msg.reqId);
+        if (typeof msg.id !== "string") throw new DaemonError("invalid_message");
+        const percent = await manager.setCompactAt(msg.id, msg.percent);
+        send(ws, { t: "compactAtSet", reqId: r, id: msg.id, percent });
+        return;
+      }
       case "setPermissionMode":
         await manager.setPermissionMode(msg.id, msg.mode);
         if (reqId !== undefined) send(ws, { t: "permissionModeSet", reqId, id: msg.id, mode: msg.mode });

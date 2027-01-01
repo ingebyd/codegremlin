@@ -490,3 +490,11 @@ export const SESSION_MCP_PROTOCOL = 63;
 export function supportsSessionMcp(protocol: ProtocolState | null): boolean {
   return (protocol?.daemon ?? 0) >= SESSION_MCP_PROTOCOL;
 }
+
+/** First protocol whose daemon keeps a compaction threshold of one session: `setCompactAt`. */
+export const COMPACT_AT_PROTOCOL = 64;
+
+/** Whether a daemon of this protocol version takes `setCompactAt`. An older one answers `unknown_message_type`. */
+export function supportsCompactAt(protocol: ProtocolState | null): boolean {
+  return (protocol?.daemon ?? 0) >= COMPACT_AT_PROTOCOL;
+}

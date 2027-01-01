@@ -293,6 +293,45 @@ describe("in a session", () => {
     expect(usageEvents(events, s.id).at(-1)!.threshold).toBe(50);
   });
 
+  test("a session's own threshold: only for it, over the settings', kept after a restart", async () => {
+    const store = memoryStore();
+    const { manager, events, create } = setup({ store, compactionThreshold: () => 60 });
+    const s = await create("task");
+    const other = await create("other");
+    await settled(manager, s.id);
+    await settled(manager, other.id);
+    expect(await manager.setCompactAt(s.id, 90)).toBe(90);
+    expect(manager.get(s.id)).toMatchObject({ compactAt: 90, context: { threshold: 90, autoCompactAt: 90_000 } });
+    expect(usageEvents(events, s.id).at(-1)).toMatchObject({ threshold: 90, autoCompactAt: 90_000 });
+    expect(events.at(-1)).toMatchObject({ t: "session", session: { id: s.id, compactAt: 90, context: { threshold: 90 } } });
+    expect(manager.get(other.id)!.context!.threshold).toBe(60);
+    for (const bad of [49, 91, 72.5, "80", null]) await expect(manager.setCompactAt(s.id, bad)).rejects.toMatchObject({ code: "invalid_message" });
+    await manager.shutdown();
+    // A value out of the range in the file is dropped: the settings' threshold.
+    store.records.set(other.id, { ...store.records.get(other.id)!, compactAt: 5 });
+    const second = setup({ store, compactionThreshold: () => 60 });
+    await second.manager.restore();
+    expect(second.manager.get(s.id)!.context!.threshold).toBe(90);
+    expect(second.manager.get(other.id)!.compactAt).toBeUndefined();
+    expect(second.manager.get(other.id)!.context!.threshold).toBe(60);
+  });
+
+  test("the session's own threshold decides when it compacts", async () => {
+    const { manager, main, summary, events, create } = setup({ compactionThreshold: () => 60 });
+    for (const text of ["one", "two", "three"]) main.reply({ text: [text], usage: { input: 70_000, output: 10 } });
+    summary.reply({ text: ["SUMMARY"] });
+    const s = await create("task");
+    await settled(manager, s.id);
+    await manager.setCompactAt(s.id, 90);
+    manager.prompt(s.id, "again");
+    await settled(manager, s.id);
+    expect(events.some((e) => e.t === "compactionStart")).toBe(false);
+    await manager.setCompactAt(s.id, 50);
+    manager.prompt(s.id, "and again");
+    await settled(manager, s.id);
+    expect(events.some((e) => e.t === "compactionStart" && e.trigger === "auto")).toBe(true);
+  });
+
   test("never saved; measured again after a restart", async () => {
     const store = memoryStore();
     const first = setup({ store });
