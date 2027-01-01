@@ -10,8 +10,8 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatCompaction } from "./cli.ts";
-import { pairsIntact, type CompactionInput, type CompactionMethod } from "./compaction/core.ts";
-import { MIN_REDUCTION, createJevMethod, fromJevMessages, pinPendingBatch, selectCompactionMethod, toJevMessages } from "./compaction/jev.ts";
+import { estimateMessages, pairsIntact, type CompactionInput, type CompactionMethod } from "./compaction/core.ts";
+import { MIN_REDUCTION, createJevMethod, firstCalls, fromJevMessages, pinPendingBatch, selectCompactionMethod, toJevMessages } from "./compaction/jev.ts";
 import { OPENROUTER_KEY_ACCOUNT, OpenRouter } from "./compaction/openrouter.ts";
 import { CompactionSettingsStore } from "./compaction/settings.ts";
 import { SUMMARY_SYSTEM_PROMPT, summaryMessage } from "./compaction/summary.ts";
@@ -780,5 +780,81 @@ describe("codex round 2", () => {
     expect(summary.calls).toHaveLength(0);
     expect(out.messages).not.toContain(shot);
     expect(out.jev!.reduction).toBeGreaterThan(90);
+  });
+});
+
+describe("the first calls after a request", () => {
+  const estimate = (l: readonly AgentMessage[]) => l.reduce((n, m) => n + JSON.stringify((m as { content: unknown }).content).length / 4, 0);
+
+  test("a login and a join stay in a long game though Jev drops every call, and Jev is not asked about them", async () => {
+    const { seen, fetchFn } = fakeOpenRouter({ answer: () => 0 });
+    const summary = fakeSummary();
+    const method = createJevMethod({ openRouter: openRouterWith(fetchFn), summary: summary.method });
+    // As in the session that broke: one request, 111 calls, the join's result about 1600 tokens.
+    const messages = [user("Play battle ABC123"), reply("", [{ id: "whoami" }]), result("whoami", "id"), reply("", [{ id: "join" }]), result("join", "seat ".repeat(1300))];
+    for (let i = 0; i < 109; i++) messages.push(reply("", [{ id: `w${i}` }]), result(`w${i}`, "board ".repeat(450)));
+    const out = await method.compact(input(messages, { estimate, window: 131_072, tokens: 79_000 }));
+    expect(summary.calls).toHaveLength(0);
+    expect(out.messages.slice(0, 7)).toEqual(messages.slice(0, 7));
+    expect(out.messages.slice(7)).toEqual(messages.slice(-6));
+    expect(out.jev).toMatchObject({ calls: 111, kept: 6, callsDropped: 105 });
+    const asked = seen.flatMap((s) => Object.keys(s.body.questions));
+    expect(asked).not.toContain("call_t2");
+    expect(asked).toContain("call_t4");
+  });
+
+  test("each request's first three calls count; one over the budget is left to Jev", () => {
+    const messages = [
+      user("one"),
+      reply("", [{ id: "a" }, { id: "b" }]),
+      result("a", "x"),
+      result("b", "y".repeat(20_000)),
+      reply("", [{ id: "c" }]),
+      result("c", "x"),
+      reply("", [{ id: "d" }]),
+      result("d", "z".repeat(20_000)),
+      user("two"),
+      reply("", [{ id: "e" }]),
+      result("e", "x"),
+    ];
+    expect([...firstCalls(messages, estimate)]).toEqual(["m1c0", "m4c0", "m9c0"]);
+  });
+
+  test("no room for all: the first request's calls, then the newest request's", () => {
+    const turn = (n: number) => [user(`request ${n}`), reply("", [{ id: `r${n}` }]), result(`r${n}`, "x")];
+    const messages = [1, 2, 3, 4].flatMap(turn);
+    // 400 tokens in all: the 10% has room for two calls of 20.
+    const sized = (l: readonly AgentMessage[]) => (l.length === messages.length ? 400 : l.length * 10);
+    expect([...firstCalls(messages, sized)]).toEqual(["m1c0", "m10c0"]);
+  });
+
+  test("calls of one reply count each on their own, not the whole reply for each", () => {
+    const args = { p: "a".repeat(800) };
+    const messages = [
+      user("go"),
+      reply("", [{ id: "a", args }, { id: "b", args }, { id: "c", args }]),
+      ...["a", "b", "c"].map((id) => result(id, "ok")),
+      reply("", [{ id: "d" }]),
+      result("d", "x".repeat(28_000)),
+    ];
+    expect([...firstCalls(messages, estimateMessages)]).toEqual(["m1c0", "m1c1", "m1c2"]);
+  });
+
+  test("a summary and the daemon's own messages are no requests; a parent's to its chip is", () => {
+    const from = (kind: string): AgentMessage => ({ ...user(kind), origin: { kind } }) as unknown as AgentMessage;
+    const call = (id: string) => [reply("", [{ id }]), result(id, "x")];
+    const messages = [summaryMessage("SUMMARY"), ...call("s"), user("one"), ...call("a"), ...call("b"), from("resume"), ...call("c"), ...call("d"), from("parent"), ...call("e")];
+    const roomy = (l: readonly AgentMessage[]) => (l.length === messages.length ? 10_000 : l.length);
+    // The resume starts no new count: c is the third call of "one", d the fourth.
+    expect([...firstCalls(messages, roomy)]).toEqual(["m4c0", "m6c0", "m9c0", "m14c0"]);
+  });
+
+  test("only first calls left to judge: no request, a summary", async () => {
+    const { seen, fetchFn } = fakeOpenRouter();
+    const method = createJevMethod({ openRouter: openRouterWith(fetchFn), summary: fakeSummary().method });
+    const messages = [user("go"), reply("", [{ id: "a" }]), result("a", "x"), reply("ok"), user("b".repeat(4000)), reply("c"), user("d"), reply("e"), user("f")];
+    const out = await method.compact(input(messages, { estimate }));
+    expect(seen).toHaveLength(0);
+    expect(out.fallback?.error).toMatchObject({ code: "jev_low_gain", params: { reason: "no_calls" } });
   });
 });

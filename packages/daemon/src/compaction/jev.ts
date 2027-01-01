@@ -1,6 +1,7 @@
 // The `jev` compaction method (COMPACT-058): Jev through OpenRouter (`packages/fast-jev-compaction`) decides,
 // for every older tool call, whether the call and its result still matter; stale ones are removed together,
-// or the result is cut to its start. Every text of the user and the model stays verbatim. Without a key, on
+// or the result is cut to its start. The first calls after each request of the user stay whatever Jev says
+// (`firstCalls`). Every text of the user and the model stays verbatim. Without a key, on
 // an error of Jev, or when it removes less than 25%, the compaction is a summary instead (`fallback`).
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { AssistantMessage, ToolResultMessage } from "@mariozechner/pi-ai";
@@ -19,10 +20,14 @@ import { DaemonError, toUserError } from "../errors.ts";
 import type { CompactionFallback, JevCompactionStats, UserError } from "../protocol.ts";
 import { estimateMessages, pairsIntact, pendingStart, type CompactionInput, type CompactionMethod, type CompactionResult } from "./core.ts";
 import { openRouterError, type OpenRouter } from "./openrouter.ts";
-import { createSummaryMethod } from "./summary.ts";
+import { createSummaryMethod, type SummaryMark } from "./summary.ts";
 
 /** Below this share of the context removed, Jev did not help: a summary is made instead (user decision). */
 export const MIN_REDUCTION = 0.25;
+/** Calls right after a request of the user that stay: a login, ids and instructions the rest of the work needs. */
+export const FIRST_CALLS = 3;
+/** Share of the history those calls may take together; a call over what is left of it is Jev's to judge. */
+export const FIRST_CALLS_SHARE = 0.1;
 /** Characters of a removed call's arguments kept for the transcript bar. */
 const DROPPED_INPUT_CHARS = 160;
 /** Entries of the list of removed calls kept for the transcript bar. */
@@ -73,14 +78,26 @@ async function jevCompact(input: CompactionInput, opts: JevMethodOptions): Promi
   if (!key) throw new JevFallback({ code: "openrouter_no_key" });
   const { messages: source, ids } = toJevMessages(input.messages);
   const asker = opts.openRouter.asker(key, input.signal);
+  const options = pinPendingBatch(input.messages, opts.compact ?? {});
+  // The questions about the first calls are answered here (the package has no option to pin a call).
+  const first = firstCalls(input.messages, input.estimate);
+  const pinned = new Set<string>();
+  for (const c of collectToolCalls(source, resolveOptions(options).preserveRecentMessages)) {
+    if (first.has(c.tool_use_id)) pinned.add(`call_${c.id}`).add(`result_${c.id}`);
+  }
+  let asked = 0;
   // Each request checked first (`beforeRequest`): the history goes out only while the session may send it.
   const guarded: JevAsker = {
-    ask: (state, questions) => {
+    ask: async (state, questions) => {
+      const open = Object.entries(questions).filter(([name]) => !pinned.has(name));
+      const kept = Object.fromEntries(Object.keys(questions).filter((name) => pinned.has(name)).map((name) => [name, { noul: 1 }]));
+      if (open.length === 0) return { answers: kept };
       input.beforeRequest?.();
-      return asker.ask(state, questions);
+      asked++;
+      const reply = await asker.ask(state, Object.fromEntries(open));
+      return { ...reply, answers: { ...reply.answers, ...kept } };
     },
   };
-  const options = pinPendingBatch(input.messages, opts.compact ?? {});
   let result: CompactResult;
   try {
     result = await compact(source, guarded, options);
@@ -109,7 +126,7 @@ async function jevCompact(input: CompactionInput, opts: JevMethodOptions): Promi
   // `no_calls` (no older tool call Jev could judge, so it was not asked), `low` (under 25% removed),
   // `window` (enough removed, but the view still does not fit the window).
   if (!(ratio >= MIN_REDUCTION)) {
-    throw new JevFallback({ code: "jev_low_gain", params: { reduction, reason: result.stats.requests === 0 ? "no_calls" : "low" } });
+    throw new JevFallback({ code: "jev_low_gain", params: { reduction, reason: asked === 0 ? "no_calls" : "low" } });
   }
   // A view that still does not fit the window (an overflow, or a context far over it) would spend the one
   // retry for nothing: the summary gets its chance instead. Overhead: the prompt and tools, as measured.
@@ -133,7 +150,7 @@ async function jevCompact(input: CompactionInput, opts: JevMethodOptions): Promi
     resultsDropped: dropped.results,
     callsDropped: dropped.calls,
     reduction,
-    requests: result.stats.requests,
+    requests: asked,
     dropped: dropped.list,
   };
   if (asker.usage.input > 0 || asker.usage.output > 0) stats.usage = { ...asker.usage };
@@ -269,6 +286,50 @@ function signedReasoning(a: AssistantMessage): boolean {
   if (a.content.some((c) => c.type === "toolCall" && !!c.thoughtSignature)) return true;
   if (a.api === "openai-completions") return false;
   return a.content.some((c) => c.type === "thinking" && (!!c.thinkingSignature || c.redacted === true));
+}
+
+/**
+ * Whether a message is a request: the user's, or a parent session's to its chip. Not one: a compaction's summary and
+ * what the daemon wrote itself (a resume, a report, a note), which come with the same role.
+ */
+function isRequest(m: AgentMessage): boolean {
+  if (m.role !== "user" || (m as SummaryMark).compactionSummary) return false;
+  const origin = (m as { origin?: { kind?: string } }).origin;
+  return !origin || origin.kind === "parent";
+}
+
+/**
+ * The calls (by package id, `m<message>c<block>`) that stay whatever Jev says: the first `FIRST_CALLS` after each
+ * request of the user. Jev takes any call for one that can be run again, which a login or a join is not. Together
+ * they take at most `FIRST_CALLS_SHARE` of the history: the first request's come first, then the newest requests'.
+ */
+export function firstCalls(messages: readonly AgentMessage[], estimate: (m: readonly AgentMessage[]) => number): Set<string> {
+  const { ids } = toJevMessages(messages);
+  const requests: { sid: string; tokens: number }[][] = [];
+  messages.forEach((m, i) => {
+    if (isRequest(m)) requests.push([]);
+    const own = requests.at(-1);
+    if (m.role !== "assistant" || !own) return;
+    const a = m as AssistantMessage;
+    const calls = a.content.filter((c) => c.type === "toolCall");
+    for (const [n, sid] of ids[i]!.entries()) {
+      if (own.length >= FIRST_CALLS) break;
+      // Of a reply with several calls each counts alone; its text stays in any case.
+      const alone: AgentMessage = { ...a, content: [calls[n]!] };
+      const result = messages.find((r, k) => k > i && r.role === "toolResult" && ids[k]![0] === sid);
+      own.push({ sid, tokens: estimate(result ? [alone, result] : [alone]) });
+    }
+  });
+  let left = estimate(messages) * FIRST_CALLS_SHARE;
+  const out = new Set<string>();
+  for (const calls of [...requests.slice(0, 1), ...requests.slice(1).reverse()]) {
+    for (const c of calls) {
+      if (c.tokens > left) continue;
+      left -= c.tokens;
+      out.add(c.sid);
+    }
+  }
+  return out;
 }
 
 /**

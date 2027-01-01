@@ -88,6 +88,24 @@ export function clippingAncestor(el: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/**
+ * Keeps an open list inside the card that clips it, sideways: a list past an edge would give the card a horizontal
+ * scroll. It moves (`translate`, which leaves the caller's own `transform` alone), and gets narrower only when the card
+ * is narrower than the list.
+ */
+export function fitSideways(el: HTMLElement, clip: HTMLElement): void {
+  el.style.translate = "";
+  el.style.maxWidth = "";
+  // Inside the borders and without the vertical scrollbar.
+  const left = clip.getBoundingClientRect().left + clip.clientLeft + EDGE_GAP;
+  const right = left + clip.clientWidth - 2 * EDGE_GAP;
+  if (right <= left) return;
+  if (el.getBoundingClientRect().width > right - left) el.style.maxWidth = `${right - left}px`;
+  const r = el.getBoundingClientRect();
+  const shift = r.left < left ? left - r.left : r.right > right ? right - r.right : 0;
+  if (shift !== 0) el.style.translate = `${shift}px`;
+}
+
 const modelRow = (connectionId: string, modelId: string) => `model:${JSON.stringify([connectionId, modelId])}`;
 const setupRow = (groupId: string) => `setup:${groupId}`;
 
@@ -113,7 +131,8 @@ export function ModelMenu({ groups, selected, onSelect, onRediscover, onAddConne
     ref.current?.focus();
   }, []);
 
-  // A long list scrolls inside the space the card leaves it instead of running past the card. Measured
+  // A long list scrolls inside the space the card leaves it instead of running past the card, and a wide one moves
+  // to stay inside its sides (`fitSideways`). Measured
   // again when the list changes (rediscovery) and when the card is resized.
   const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined);
   useLayoutEffect(() => {
@@ -121,6 +140,7 @@ export function ModelMenu({ groups, selected, onSelect, onRediscover, onAddConne
     const clip = el && clippingAncestor(el);
     if (!el || !clip) return;
     const measure = () => {
+      fitSideways(el, clip);
       const r = el.getBoundingClientRect();
       const c = clip.getBoundingClientRect();
       const room = placement === "above" ? r.bottom - c.top - EDGE_GAP : c.bottom - r.top - EDGE_GAP;

@@ -6,7 +6,7 @@ import { forwardRef, useCallback, useLayoutEffect, useRef, useState, type ReactN
 import { ChevronDown, UserRound } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { RoleId, RoleInfo } from "@code-gremlin/client";
-import { clippingAncestor, EDGE_GAP } from "@/features/composer/ModelMenu";
+import { clippingAncestor, EDGE_GAP, fitSideways } from "@/features/composer/ModelMenu";
 import { useDismiss } from "@/features/composer/models";
 import { Icon, Menu } from "@/ui";
 import cs from "@/features/composer/Composer.module.css";
@@ -104,6 +104,7 @@ export function RoleMenu({ roles, role, window, onSelect, onClose, placement = "
     const clip = el && clippingAncestor(el);
     if (!el || !clip) return;
     const measure = () => {
+      fitSideways(el, clip);
       const r = el.getBoundingClientRect();
       const c = clip.getBoundingClientRect();
       const room = (placement === "above" ? r.bottom - c.top : c.bottom - r.top) - EDGE_GAP;
